@@ -346,8 +346,9 @@ func TestTickDoesNotBlockOnLongWork(t *testing.T) {
 	a.wait()
 }
 
-func TestTickRefreshesCacheEvery5s(t *testing.T) {
+func TestTickRefreshesCacheEvery5sWhileTheWindowIsOpen(t *testing.T) {
 	f := newFake()
+	f.windowOpen = true
 	a, _ := newApp(t, f, config.Config{})
 	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 	f.mu.Lock()
@@ -372,7 +373,7 @@ func TestUpdateCanBeRetriedAfterFailure(t *testing.T) {
 	for name, tc := range map[string]struct {
 		set   func(*fake)
 		clear func(*fake)
-		state string
+		state UpdateState
 	}{
 		"failed":      {func(f *fake) { f.swapErr = errors.New("busy") }, func(f *fake) { f.swapErr = nil }, "failed"},
 		"notWritable": {func(f *fake) { f.writableErr = update.ErrNotWritable }, func(f *fake) { f.writableErr = nil }, "notWritable"},
@@ -630,4 +631,38 @@ func TestPanicInUpdateFailsIt(t *testing.T) {
 		t.Errorf("cannot retry: %v", err)
 	}
 	a.wait()
+}
+
+func TestTickRefreshesCacheEveryMinuteWhileTheWindowIsClosed(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.mu.Lock()
+	f.now = f.now.Add(59 * time.Second)
+	f.mu.Unlock()
+	a.Tick()
+	a.wait()
+	if a.Snapshot().Addon.State != "missing" {
+		t.Error("refreshed before a minute with the window closed")
+	}
+	f.mu.Lock()
+	f.now = f.now.Add(time.Second)
+	f.mu.Unlock()
+	a.Tick()
+	a.wait()
+	if a.Snapshot().Addon.State != "ok" {
+		t.Error("not refreshed after a minute")
+	}
+}
+
+func TestUpdateAvailable(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	if a.UpdateAvailable() {
+		t.Error("available before any lookup")
+	}
+	b := availableApp(t, newFake(), config.Config{SetupDone: true})
+	if !b.UpdateAvailable() {
+		t.Error("not available after a lookup found a newer release")
+	}
 }

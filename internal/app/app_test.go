@@ -625,6 +625,8 @@ func TestNeedsConfirmClearsWhenNoLongerLinked(t *testing.T) {
 	if a.Snapshot().Update.NeedsConfirm {
 		t.Error("confirmation shown after the link ended")
 	}
+	a.Tick()
+	a.wait()
 	f.mu.Lock()
 	f.status = engine.Status{Phase: engine.Linked}
 	f.mu.Unlock()

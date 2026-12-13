@@ -261,7 +261,7 @@ func run() int {
 		default:
 			s = statusText(engine.Status{})
 		}
-		return tooltipText(s, a.Snapshot().Update.State == "available")
+		return tooltipText(s, a.UpdateAvailable())
 	}
 	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnReady: func() {
 		if *updated {

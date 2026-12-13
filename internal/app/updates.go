@@ -64,13 +64,13 @@ func (a *App) stoppedLocked(now time.Time) {
 	a.nextCheck = now.Add(retryAfter)
 	text := "Something went wrong."
 	switch a.upd.state {
-	case "checking":
-		a.upd.state = "idle"
+	case updChecking:
+		a.upd.state = updIdle
 		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
-			a.upd.state = "available"
+			a.upd.state = updAvailable
 		}
-	case "downloading", "installing":
-		a.upd.state = "failed"
+	case updDownloading, updInstalling:
+		a.upd.state = updFailed
 		a.setToastLocked(Toast{Text: text}, "", true)
 	default:
 		a.setToastLocked(Toast{Text: text}, "", true)
@@ -81,11 +81,9 @@ func (a *App) stoppedLocked(now time.Time) {
 
 // spawn runs fn on a tracked goroutine that is not a long job.
 func (a *App) spawn(fn func()) {
-	a.wg.Add(1)
-	go func() {
-		defer a.wg.Done()
+	a.wg.Go(func() {
 		fn()
-	}()
+	})
 }
 
 // Tick is cheap and never blocks: it only starts goroutines. The caller runs
@@ -97,7 +95,11 @@ func (a *App) Tick() {
 	linked := st.Phase == engine.Linked
 
 	a.mu.Lock()
-	doRefresh := !a.refreshing && now.Sub(a.refreshedAt) >= refreshEvery
+	every := refreshIdle
+	if a.d.WindowOpen() {
+		every = refreshOpen
+	}
+	doRefresh := !a.refreshing && now.Sub(a.refreshedAt) >= every
 	if doRefresh {
 		a.refreshing = true
 	}
@@ -107,9 +109,12 @@ func (a *App) Tick() {
 	}
 	if linked {
 		a.installHint = ""
+	} else {
+		// The question only makes sense while a game is linked.
+		a.upd.needsConfirm = false
 	}
 	doCheck := !a.busy && !now.Before(a.nextCheck)
-	doAuto := cfg.AutoUpdate && !a.busy && a.upd.state == "available" && st.Phase == engine.Asleep
+	doAuto := cfg.AutoUpdate && !a.busy && a.upd.state == updAvailable && st.Phase == engine.Asleep
 	a.mu.Unlock()
 
 	if doRefresh {
@@ -143,7 +148,7 @@ func (a *App) startCheck(manual bool) error {
 	return a.begin(func() error {
 		// A known newer release stays visible while the check runs.
 		if a.upd.rel == nil || !a.upd.rel.Newer(a.d.Version) {
-			a.upd.state = "checking"
+			a.upd.state = updChecking
 		}
 		a.upd.err = ""
 		return nil
@@ -161,14 +166,14 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	a.nextCheck = now.Add(checkEvery)
 	switch {
 	case errors.Is(err, update.ErrNotConfigured):
-		a.upd.state, a.upd.rel, a.upd.err = "unconfigured", nil, ""
+		a.upd.state, a.upd.rel, a.upd.err = updUnconfigured, nil, ""
 	case errors.Is(err, update.ErrNoRelease):
-		a.upd.state, a.upd.rel, a.upd.err = "idle", nil, ""
+		a.upd.state, a.upd.rel, a.upd.err = updIdle, nil, ""
 	case err != nil:
 		a.nextCheck = now.Add(retryAfter)
-		a.upd.state = "idle"
+		a.upd.state = updIdle
 		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
-			a.upd.state = "available"
+			a.upd.state = updAvailable
 		}
 		a.upd.needsConfirm = false
 		a.upd.err = errText(err)
@@ -179,10 +184,10 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 		a.upd.rel = &rel
 		a.upd.needsConfirm = false
 		if !rel.Newer(a.d.Version) {
-			a.upd.state = "idle"
+			a.upd.state = updIdle
 			break
 		}
-		a.upd.state = "available"
+		a.upd.state = updAvailable
 		switch {
 		case open:
 			if rel.Version != a.dismissed {
@@ -237,9 +242,9 @@ func (a *App) canUpdateLocked(retry bool) bool {
 		return false
 	}
 	switch a.upd.state {
-	case "available":
+	case updAvailable:
 		return true
-	case "failed", "notWritable":
+	case updFailed, updNotWritable:
 		return retry
 	}
 	return false
@@ -250,14 +255,14 @@ func (a *App) beginUpdate(retry bool) error {
 		if !a.canUpdateLocked(retry) {
 			return errors.New("there is no update to install")
 		}
-		a.upd.state = "downloading"
+		a.upd.state = updDownloading
 		a.upd.done, a.upd.total, a.upd.err = 0, 0, ""
 		a.upd.needsConfirm = false
 		return nil
 	}, a.runUpdate)
 }
 
-func (a *App) failUpdate(state string, err error, suffix string, cleanup func()) {
+func (a *App) failUpdate(state UpdateState, err error, suffix string, cleanup func()) {
 	cleanup()
 	text := errText(err) + suffix
 	a.mu.Lock()
@@ -277,16 +282,16 @@ func (a *App) runUpdate(ctx context.Context) {
 
 	cleanup := func() {}
 	if err := a.d.Writable(); err != nil {
-		state := "failed"
+		state := updFailed
 		if errors.Is(err, update.ErrNotWritable) {
-			state = "notWritable"
+			state = updNotWritable
 		}
 		a.failUpdate(state, err, "", cleanup)
 		return
 	}
 	dir, err := a.d.TempDir()
 	if err != nil {
-		a.failUpdate("failed", err, "", cleanup)
+		a.failUpdate(updFailed, err, "", cleanup)
 		return
 	}
 	cleanup = func() { _ = a.d.RemoveAll(dir) }
@@ -299,17 +304,17 @@ func (a *App) runUpdate(ctx context.Context) {
 
 	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
 	if err != nil {
-		a.failUpdate("failed", err, "", cleanup)
+		a.failUpdate(updFailed, err, "", cleanup)
 		return
 	}
 	a.mu.Lock()
-	a.upd.state = "installing"
+	a.upd.state = updInstalling
 	a.mu.Unlock()
 	installed, newFiles := false, false
 	if !skipAddon {
 		res, err := a.d.Install(zip, addonDir)
 		if err != nil && !errors.Is(err, addon.ErrDevInstall) {
-			a.failUpdate("failed", err, "", cleanup)
+			a.failUpdate(updFailed, err, "", cleanup)
 			return
 		}
 		installed = err == nil
@@ -329,7 +334,7 @@ func (a *App) runUpdate(ctx context.Context) {
 			a.refresh()
 			suffix = " The addon was already updated."
 		}
-		a.failUpdate("failed", err, suffix, cleanup)
+		a.failUpdate(updFailed, err, suffix, cleanup)
 		return
 	}
 	a.d.Log("update to %s installed", rel.Version)
@@ -385,7 +390,7 @@ func (a *App) runInstallAddon(ctx context.Context) {
 		rel, err = a.d.Latest(ctx)
 		if errors.Is(err, update.ErrNotConfigured) {
 			a.mu.Lock()
-			a.upd.state = "unconfigured"
+			a.upd.state = updUnconfigured
 			a.installHint = hintNoUpdates
 			a.setToastLocked(Toast{Text: hintNoUpdates}, "", true)
 			a.mu.Unlock()

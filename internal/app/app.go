@@ -94,22 +94,22 @@ type Snapshot struct {
 		Capture    string `json:"capture"`
 	} `json:"settings"`
 	Update struct {
-		// State is unconfigured|idle|checking|available|downloading|installing|failed|notWritable.
-		State        string `json:"state"`
-		Version      string `json:"version"`
-		Notes        string `json:"notes"`
-		Done         int64  `json:"done"`
-		Total        int64  `json:"total"`
-		Error        string `json:"error"`
-		PageURL      string `json:"pageUrl"`
-		NeedsConfirm bool   `json:"needsConfirm"`
+		State        UpdateState `json:"state"`
+		Version      string      `json:"version"`
+		Notes        string      `json:"notes"`
+		Done         int64       `json:"done"`
+		Total        int64       `json:"total"`
+		Error        string      `json:"error"`
+		PageURL      string      `json:"pageUrl"`
+		NeedsConfirm bool        `json:"needsConfirm"`
 	} `json:"update"`
 	Toast *Toast `json:"toast"`
 }
 
 const (
 	notesLimit      = 4000
-	refreshEvery    = 5 * time.Second
+	refreshOpen     = 5 * time.Second
+	refreshIdle     = time.Minute
 	workDeadline    = 10 * time.Minute
 	hintChooseGame  = "Choose the game folder first"
 	hintDev         = "Development install. WoWify will not change it"
@@ -157,8 +157,23 @@ type App struct {
 	nextCheck time.Time
 }
 
+// UpdateState is where the app is with a newer release. The values are the
+// strings the page reads.
+type UpdateState string
+
+const (
+	updUnconfigured UpdateState = "unconfigured"
+	updIdle         UpdateState = "idle"
+	updChecking     UpdateState = "checking"
+	updAvailable    UpdateState = "available"
+	updDownloading  UpdateState = "downloading"
+	updInstalling   UpdateState = "installing"
+	updFailed       UpdateState = "failed"
+	updNotWritable  UpdateState = "notWritable"
+)
+
 type updateState struct {
-	state        string
+	state        UpdateState
 	rel          *update.Release
 	done, total  int64
 	err          string
@@ -195,7 +210,7 @@ func New(d Deps) *App {
 		d.RemoveAll = func(string) error { return nil }
 	}
 	a := &App{d: d}
-	a.upd.state = "idle"
+	a.upd.state = updIdle
 	a.refresh()
 	return a
 }
@@ -231,6 +246,14 @@ func (a *App) refresh() {
 	}
 	a.refreshedAt = now
 	a.mu.Unlock()
+}
+
+// UpdateAvailable reports whether a newer release is known and not yet being
+// installed.
+func (a *App) UpdateAvailable() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.upd.state == updAvailable
 }
 
 // Snapshot returns the current state. It reads cached values only (plus
@@ -284,15 +307,12 @@ func (a *App) Snapshot() Snapshot {
 	u.State = a.upd.state
 	u.Done, u.Total = a.upd.done, a.upd.total
 	u.Error = a.upd.err
-	if r := a.upd.rel; r != nil && u.State != "unconfigured" && u.State != "idle" && u.State != "checking" {
+	if r := a.upd.rel; r != nil && u.State != updUnconfigured && u.State != updIdle && u.State != updChecking {
 		u.Version = r.Version
 		u.Notes = truncate(r.Notes, notesLimit)
 		u.PageURL = r.PageURL
 	}
-	if !linked {
-		a.upd.needsConfirm = false
-	}
-	u.NeedsConfirm = a.upd.needsConfirm
+	u.NeedsConfirm = a.upd.needsConfirm && linked
 
 	if a.toast != nil {
 		t := *a.toast
