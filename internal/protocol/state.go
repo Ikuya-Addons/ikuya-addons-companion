@@ -22,6 +22,7 @@ type State struct {
 	CanNext    bool
 	CanPrev    bool
 	CanLike    bool
+	ArtSlot    byte // 0 no cover, else the cover is in art file number ArtSlot
 	Source     string
 	CanShuffle bool
 	CanRepeat  bool
@@ -66,6 +67,7 @@ func EncodeState(s State) []byte {
 	boolean(0x0C, s.CanNext)
 	boolean(0x0D, s.CanPrev)
 	boolean(0x0E, s.CanLike)
+	b = append(b, 0x0F, s.ArtSlot)
 	str(0x10, s.Source)
 	boolean(0x11, s.CanShuffle)
 	boolean(0x12, s.CanRepeat)
