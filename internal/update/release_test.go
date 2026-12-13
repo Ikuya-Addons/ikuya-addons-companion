@@ -199,3 +199,70 @@ func TestParseChecksums(t *testing.T) {
 		}
 	}
 }
+
+func serveTag(tag string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"tag_name":"` + tag + `","assets":[]}`))
+	})
+}
+
+func TestLatestTagMustBePlainVersion(t *testing.T) {
+	for tag, ok := range map[string]bool{
+		"v1.0.0": true, "1.0.0": true, "v1.0.0-a:b": false, "vv1.0.0": false,
+		"1.0": false, "v1.0.0+x": false, "v1.0.0-rc1": false, "v1.0.0.0": false, "": false,
+	} {
+		c := setup(t, serveTag(tag))
+		r, err := c.Latest(context.Background())
+		if ok && (err != nil || r.Version != strings.TrimPrefix(tag, "v")) {
+			t.Errorf("%q: %v %q", tag, err, r.Version)
+		}
+		if !ok && err == nil {
+			t.Errorf("%q: want error", tag)
+		}
+	}
+}
+
+func TestLatestRepoMustBeOwnerSlashName(t *testing.T) {
+	for repo, ok := range map[string]bool{
+		"a/b": true, "a.b/c-d_e": true, "a/.github": true,
+		"a/": false, "/b": false, "a/.": false, "./b": false, "../b": false, "a/..": false,
+		"a/b/c": false, "a%2f/b": false, "a/b?x": false, "a b/c": false, "": false,
+	} {
+		c := setup(t, serveFile(t, "release.json"))
+		Repo = repo
+		_, err := c.Latest(context.Background())
+		if repo == "" {
+			if !errors.Is(err, ErrNotConfigured) {
+				t.Errorf("empty repo: %v", err)
+			}
+			continue
+		}
+		if ok && err != nil {
+			t.Errorf("%q: %v", repo, err)
+		}
+		if !ok && err == nil {
+			t.Errorf("%q: want error", repo)
+		}
+	}
+}
+
+func TestLatestReadsAssetSizes(t *testing.T) {
+	c := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"tag_name":"v1.0.0","assets":[{"name":"a.zip","size":42,"browser_download_url":"https://github.com/x"}]}`))
+	}))
+	r, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Sizes["a.zip"] != 42 {
+		t.Errorf("Sizes = %v", r.Sizes)
+	}
+}
+
+func TestParseChecksumsRejectsDuplicateName(t *testing.T) {
+	a := strings.Repeat("ab", 32)
+	b := strings.Repeat("cd", 32)
+	if _, err := ParseChecksums(a + "  f.exe\n" + b + "  f.exe\n"); err == nil {
+		t.Error("want error for a repeated name")
+	}
+}

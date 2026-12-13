@@ -36,6 +36,7 @@ type dlServer struct {
 	mu        sync.Mutex
 	requests  []*http.Request
 	slow      chan struct{}
+	chunked   bool // send the zip without a Content-Length
 }
 
 func (d *dlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +50,11 @@ func (d *dlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", strconv.Itoa(len(exeBody)))
 		w.Write(exeBody)
 	case "/dl/" + zipName:
-		w.Header().Set("Content-Length", strconv.Itoa(len(zipBody)))
+		if !d.chunked {
+			w.Header().Set("Content-Length", strconv.Itoa(len(zipBody)))
+		} else {
+			w.(http.Flusher).Flush()
+		}
 		if d.slow != nil {
 			w.(http.Flusher).Flush()
 			<-d.slow
@@ -70,6 +75,12 @@ func release(c *Client) Release {
 		zipName:         c.BaseURL + "/dl/" + zipName,
 		"checksums.txt": c.BaseURL + "/dl/checksums.txt",
 	}}
+}
+
+// sized fills in the asset sizes the way a release listing would.
+func sized(r Release) Release {
+	r.Sizes = map[string]int64{exeName: int64(len(exeBody)), zipName: int64(len(zipBody))}
+	return r
 }
 
 func emptyDir(t *testing.T, dir string) {
@@ -227,7 +238,7 @@ func TestFetchReportsProgress(t *testing.T) {
 	c := setup(t, &dlServer{checksums: goodChecksums()})
 	type call struct{ done, total int64 }
 	var calls []call
-	_, _, err := c.Fetch(context.Background(), release(c), t.TempDir(), func(done, total int64) {
+	_, _, err := c.Fetch(context.Background(), sized(release(c)), t.TempDir(), func(done, total int64) {
 		calls = append(calls, call{done, total})
 	})
 	if err != nil {
@@ -236,12 +247,18 @@ func TestFetchReportsProgress(t *testing.T) {
 	if len(calls) == 0 {
 		t.Fatal("no progress calls")
 	}
+	if calls[0].total != int64(len(exeBody)+len(zipBody)) {
+		t.Errorf("first call total = %d", calls[0].total)
+	}
 	last := calls[len(calls)-1]
 	all := int64(len(exeBody) + len(zipBody))
 	if last.done != all || last.total != all {
 		t.Errorf("last = %+v, want %d/%d", last, all, all)
 	}
 	for i := 1; i < len(calls); i++ {
+		if calls[i].total != all {
+			t.Errorf("call %d total = %d, want %d from the first call on", i, calls[i].total, all)
+		}
 		if calls[i].done < calls[i-1].done {
 			t.Error("progress went backwards")
 		}
@@ -272,4 +289,167 @@ func TestFetchRespectsContextCancel(t *testing.T) {
 		t.Fatal("Fetch did not return after cancel")
 	}
 	emptyDir(t, dir)
+}
+
+func TestFetchProgressTotalUnknownWithoutSizes(t *testing.T) {
+	half := sized(Release{})
+	half.Sizes[zipName] = 0
+	for name, mod := range map[string]func(Release) Release{
+		"none":     func(r Release) Release { return r },
+		"zip zero": func(r Release) Release { r.Sizes = half.Sizes; return r },
+	} {
+		c := setup(t, &dlServer{checksums: goodChecksums()})
+		var totals []int64
+		_, _, err := c.Fetch(context.Background(), mod(release(c)), t.TempDir(), func(_, total int64) {
+			totals = append(totals, total)
+		})
+		if err != nil || len(totals) == 0 {
+			t.Fatalf("%s: err = %v, calls = %d", name, err, len(totals))
+		}
+		for _, tot := range totals {
+			if tot != 0 {
+				t.Errorf("%s: total = %d, want 0", name, tot)
+			}
+		}
+	}
+}
+
+func TestFetchSizeLimitWithoutContentLength(t *testing.T) {
+	old := maxAssetBytes
+	maxAssetBytes = int64(len(zipBody) - 1)
+	defer func() { maxAssetBytes = old }()
+	c := setup(t, &dlServer{checksums: goodChecksums(), chunked: true})
+	dir := t.TempDir()
+	_, _, err := c.Fetch(context.Background(), release(c), dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "larger than the") {
+		t.Fatalf("err = %v", err)
+	}
+	emptyDir(t, dir)
+}
+
+func TestFetchChecksumsSizeCap(t *testing.T) {
+	pad := strings.Repeat("\n", maxChecksumsText+1-len(goodChecksums()))
+	c := setup(t, &dlServer{checksums: goodChecksums() + pad})
+	dir := t.TempDir()
+	_, _, err := c.Fetch(context.Background(), release(c), dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "checksums.txt is larger than expected") {
+		t.Fatalf("err = %v", err)
+	}
+	emptyDir(t, dir)
+	// Exactly at the cap is accepted.
+	c = setup(t, &dlServer{checksums: goodChecksums() + strings.Repeat("\n", maxChecksumsText-len(goodChecksums()))})
+	if _, _, err := c.Fetch(context.Background(), release(c), t.TempDir(), nil); err != nil {
+		t.Errorf("at the cap: %v", err)
+	}
+}
+
+func TestSafeName(t *testing.T) {
+	good := []string{"WoWify-0.2.0.zip", "a.b", "console.zip", "COM10", "LPT0", "x y"}
+	bad := []string{
+		"", ".", "..", "a/b", `a\b`, "a..b", "a\x00b", "a:b", "a<b", "a>b", `a"b`, "a|b", "a?b", "a*b",
+		"a\x01b", "a\x1fb", "name.", "name ", "CON", "con", "Nul.txt", "aux.tar.gz", "PRN", "COM1", "com9.zip", "LPT1", "lpt9.x",
+	}
+	for _, n := range good {
+		if err := safeName(n); err != nil {
+			t.Errorf("%q: %v", n, err)
+		}
+	}
+	for _, n := range bad {
+		if err := safeName(n); err == nil {
+			t.Errorf("%q: want error", n)
+		}
+	}
+}
+
+type failTransport struct{ t *testing.T }
+
+func (f failTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.t.Errorf("unexpected request to %s", r.URL)
+	return nil, http.ErrUseLastResponse
+}
+
+func TestFetchRefusesForeignAssetHost(t *testing.T) {
+	old := allowInsecure
+	defer func() { allowInsecure = old }()
+	allowInsecure = false
+	for _, bad := range []string{
+		"https://example.com/x", "https://github.com.evil.test/x", "https://api.github.com/x",
+		"https://user@example.com/x", "http://github.com/x",
+	} {
+		for _, key := range []string{exeName, zipName, "checksums.txt"} {
+			good := "https://github.com/o/r/releases/download/v0.2.0/"
+			r := Release{Version: "0.2.0", Assets: map[string]string{
+				exeName: good + exeName, zipName: good + zipName, "checksums.txt": good + "checksums.txt",
+			}}
+			r.Assets[key] = bad
+			c := &Client{HTTP: &http.Client{Transport: failTransport{t}}}
+			dir := t.TempDir()
+			if _, _, err := c.Fetch(context.Background(), r, dir, nil); err == nil {
+				t.Errorf("%s as %s: want error", bad, key)
+			}
+			emptyDir(t, dir)
+		}
+	}
+}
+
+func TestFetchRefusesForeignHostFromListing(t *testing.T) {
+	c := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"tag_name":"v0.2.0","assets":[` +
+			`{"name":"wowify-companion.exe","browser_download_url":"https://example.com/x"},` +
+			`{"name":"WoWify-0.2.0.zip","browser_download_url":"https://github.com/z"},` +
+			`{"name":"checksums.txt","browser_download_url":"https://github.com/c"}]}`))
+	}))
+	r, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowInsecure = false
+	c.HTTP = &http.Client{Transport: failTransport{t}}
+	dir := t.TempDir()
+	if _, _, err := c.Fetch(context.Background(), r, dir, nil); err == nil {
+		t.Fatal("want error for an asset on another host")
+	}
+	emptyDir(t, dir)
+}
+
+// Two TLS test servers: the first redirects to a plain-HTTP server (refused)
+// or to the second TLS server (followed). The supplied client trusts the test
+// certificate but its redirect policy must still be the package's.
+func TestSuppliedClientKeepsRedirectPolicy(t *testing.T) {
+	old := allowInsecure
+	defer func() { allowInsecure = old }()
+	allowInsecure = false
+
+	var plainHits int
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { plainHits++ }))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello"))
+	}))
+	defer secure.Close()
+	hop := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target := plain.URL
+		if r.URL.Path == "/ok" {
+			target = secure.URL
+		}
+		http.Redirect(w, r, target+"/f", http.StatusFound)
+	}))
+	defer hop.Close()
+
+	hc := hop.Client()
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return nil } // would allow anything
+	c := &Client{HTTP: hc}
+
+	if resp, err := c.get(context.Background(), hop.URL+"/bad"); err == nil {
+		resp.Body.Close()
+		t.Error("redirect to http:// should be refused")
+	}
+	if plainHits != 0 {
+		t.Errorf("plain server was contacted %d times", plainHits)
+	}
+	resp, err := c.get(context.Background(), hop.URL+"/ok")
+	if err != nil {
+		t.Fatalf("https redirect: %v", err)
+	}
+	resp.Body.Close()
 }

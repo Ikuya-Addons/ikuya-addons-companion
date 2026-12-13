@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,11 +20,10 @@ import (
 type Progress func(done, total int64)
 
 type progressTracker struct {
-	fn      Progress
-	done    int64
-	total   int64
-	unknown bool
-	last    time.Time
+	fn    Progress
+	done  int64
+	total int64 // fixed before the first byte; 0 when unknown
+	last  time.Time
 }
 
 func (p *progressTracker) add(n int) {
@@ -39,16 +39,48 @@ func (p *progressTracker) report(force bool) {
 		return
 	}
 	p.last = time.Now()
-	total := p.total
-	if p.unknown {
-		total = 0
-	}
-	p.fn(p.done, total)
+	p.fn(p.done, p.total)
 }
 
+var reservedNames = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true}
+
+func init() {
+	for i := '1'; i <= '9'; i++ {
+		reservedNames["COM"+string(i)] = true
+		reservedNames["LPT"+string(i)] = true
+	}
+}
+
+// safeName accepts only names that are a single, plain Windows file name.
 func safeName(name string) error {
-	if name == "" || name == "." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || strings.ContainsRune(name, 0) {
-		return fmt.Errorf("the release asset name %q is not allowed", name)
+	bad := fmt.Errorf("the release asset name %q is not allowed", name)
+	if name == "" || name == "." || strings.Contains(name, "..") || strings.ContainsAny(name, `/\:<>"|?*`) {
+		return bad
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 {
+			return bad
+		}
+	}
+	if last := name[len(name)-1]; last == '.' || last == ' ' {
+		return bad
+	}
+	stem, _, _ := strings.Cut(name, ".")
+	if reservedNames[strings.ToUpper(strings.TrimRight(stem, " "))] {
+		return bad
+	}
+	return nil
+}
+
+// checkAssetURL requires an asset to come from https://github.com. Tests that
+// set allowInsecure may use their own server.
+func checkAssetURL(raw string) error {
+	if allowInsecure {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "github.com" {
+		return errors.New("refusing to download from an address outside github.com")
 	}
 	return nil
 }
@@ -92,6 +124,11 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	if err := safeName(zipName); err != nil {
 		return "", "", err
 	}
+	for _, u := range []string{exeURL, zipURL, sumsURL} {
+		if err := checkAssetURL(u); err != nil {
+			return "", "", err
+		}
+	}
 
 	exeTmp := filepath.Join(dir, companionAsset+".download")
 	zipTmp := filepath.Join(dir, zipName+".download")
@@ -117,6 +154,9 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	}
 
 	pt := &progressTracker{fn: p}
+	if exeSize, zipSize := r.Sizes[companionAsset], r.Sizes[zipName]; exeSize > 0 && zipSize > 0 {
+		pt.total = exeSize + zipSize
+	}
 	created = append(created, exeTmp)
 	if err = c.download(ctx, exeURL, exeTmp, companionAsset, sums[companionAsset], pt); err != nil {
 		return "", "", err
@@ -163,11 +203,6 @@ func (c *Client) download(ctx context.Context, url, path, name, wantSum string, 
 	defer resp.Body.Close()
 	if resp.ContentLength > maxAssetBytes {
 		return fmt.Errorf("%s is larger than the %d MiB limit", name, maxAssetBytes>>20)
-	}
-	if resp.ContentLength < 0 {
-		pt.unknown = true
-	} else {
-		pt.total += resp.ContentLength
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {

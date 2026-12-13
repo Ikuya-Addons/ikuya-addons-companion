@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -38,6 +39,23 @@ const (
 	maxChecksumsText = 64 << 10
 )
 
+var (
+	repoPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+)
+
+func validRepo(repo string) bool {
+	if !repoPattern.MatchString(repo) {
+		return false
+	}
+	for _, seg := range strings.Split(repo, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
 // allowInsecure lets tests talk to an httptest server over plain HTTP.
 var allowInsecure = false
 
@@ -50,6 +68,7 @@ type Release struct {
 	Notes   string            // release notes as written on GitHub
 	PageURL string            // the release's web page
 	Assets  map[string]string // asset name -> download URL
+	Sizes   map[string]int64  // asset name -> size in bytes from the release listing
 }
 
 // Client fetches releases. The zero value works.
@@ -67,6 +86,7 @@ type releaseJSON struct {
 	Prerelease bool   `json:"prerelease"`
 	Assets     []struct {
 		Name string `json:"name"`
+		Size int64  `json:"size"`
 		URL  string `json:"browser_download_url"`
 	} `json:"assets"`
 }
@@ -118,7 +138,7 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	if Repo == "" {
 		return Release{}, ErrNotConfigured
 	}
-	if strings.Count(Repo, "/") != 1 || strings.ContainsAny(Repo, "?#\\ ") || strings.Contains(Repo, "..") {
+	if !validRepo(Repo) {
 		return Release{}, fmt.Errorf("update repository %q is not valid", Repo)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/repos/"+Repo+"/releases/latest", nil)
@@ -153,12 +173,13 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		return Release{}, ErrNoRelease
 	}
 	version := strings.TrimPrefix(rj.TagName, "v")
-	if _, _, _, _, ok := addon.ParseVersion(version); !ok {
+	if !versionPattern.MatchString(version) {
 		return Release{}, fmt.Errorf("the release tag %q is not a version", rj.TagName)
 	}
-	r := Release{Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}}
+	r := Release{Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}, Sizes: map[string]int64{}}
 	for _, a := range rj.Assets {
 		r.Assets[a.Name] = a.URL
+		r.Sizes[a.Name] = a.Size
 	}
 	return r, nil
 }
@@ -196,6 +217,9 @@ func ParseChecksums(text string) (map[string]string, error) {
 		name = strings.TrimSpace(name)
 		if !found || name == "" || !isSHA256Hex(sum) {
 			return nil, fmt.Errorf("checksums.txt line %d is not a checksum entry", i+1)
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("checksums.txt lists %s more than once", name)
 		}
 		out[name] = strings.ToLower(sum)
 	}
