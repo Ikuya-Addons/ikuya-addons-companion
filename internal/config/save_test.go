@@ -13,12 +13,12 @@ import (
 func TestSaveThenLoadRoundTrips(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "c.json")
 	want := Config{
-		WowDir:        `C:\Games\WoW`,
-		PreferredApp:  "spotify",
-		CaptureMethod: "printwindow",
-		AutoUpdate:    true,
-		Appearance:    "night",
-		SetupDone:     true,
+		WowDir:          `C:\Games\WoW`,
+		PreferredApp:    "spotify",
+		CaptureMethod:   "printwindow",
+		AutoUpdate:      true,
+		Appearance:      "night",
+		SetupDone:       true,
 		NotifiedVersion: "1.2.3",
 	}
 	if err := Save(p, want); err != nil {
