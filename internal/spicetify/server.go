@@ -126,8 +126,10 @@ func Start(o Options) (*Server, error) {
 	s.srv = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),
 		ReadHeaderTimeout: 5 * time.Second,
-		MaxHeaderBytes:    8 << 10,
-		ErrorLog:          log.New(io.Discard, "", 0),
+		// A request that was refused must not keep its connection open.
+		IdleTimeout:    5 * time.Second,
+		MaxHeaderBytes: 8 << 10,
+		ErrorLog:       log.New(io.Discard, "", 0),
 	}
 	s.wg.Go(func() { _ = s.srv.Serve(ln) })
 	o.Log("spicetify: listening on 127.0.0.1:%d", s.port)
@@ -384,6 +386,12 @@ func (s *Server) authenticate(conn *Conn) (*session, bool) {
 			return nil, false
 		}
 	case h.code != "":
+		// While a pairing exists no code is on show, so none is accepted: the
+		// user ends the pairing in the companion window first.
+		if s.o.TokenHash() != "" {
+			s.reject(conn, "already paired; choose Forget the extension in the WoWify window first")
+			return nil, false
+		}
 		token, ok, retry := s.pair.TryCode(h.code)
 		if !ok {
 			if retry > 0 {

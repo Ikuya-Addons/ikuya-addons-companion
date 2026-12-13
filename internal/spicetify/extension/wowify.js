@@ -257,7 +257,13 @@
       const ack = { type: "ack", id: m.id, ok: err === null };
       if (err !== null) ack.error = err;
       send(ack);
-      if (err === "failed") sendState();
+      if (err === "failed") { sendState(); return; }
+      // Spotify reports a like, shuffle or repeat change a moment after it
+      // was asked for; say so as soon as it shows instead of at the next poll.
+      if (err === null && (m.name === "like" || m.name === "shuffle" || m.name === "repeat")) {
+        setTimeout(sendState, 400);
+        setTimeout(sendState, 1600);
+      }
     }
 
     // ---- Socket ----

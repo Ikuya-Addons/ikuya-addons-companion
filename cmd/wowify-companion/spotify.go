@@ -5,8 +5,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/media/smtc"
 	"github.com/wowify/wowify/companion/internal/spicetify"
 )
 
@@ -113,4 +115,20 @@ func (l *spotifyLink) wrapPlayer(system media.Player) media.Player {
 	}
 	src := srv.Player()
 	return media.NewChooser(system, src, src.Connected)
+}
+
+// newSystemPlayer opens the Windows media session. A variable so a test can
+// stand in for it.
+var newSystemPlayer = func(preferred string) (media.Player, error) {
+	return smtc.New(preferred, art.Prepare)
+}
+
+// openPlayer is the engine's player: the Windows media session, with the
+// extension in front of it while the link runs.
+func openPlayer(preferred string, spot *spotifyLink) (media.Player, error) {
+	p, err := newSystemPlayer(preferred)
+	if err != nil {
+		return nil, err
+	}
+	return spot.wrapPlayer(p), nil
 }

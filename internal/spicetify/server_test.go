@@ -446,24 +446,62 @@ func TestReplacementSameToken(t *testing.T) {
 	}
 }
 
-func TestReplacementByCode(t *testing.T) {
+func TestCodeRefusedWhilePaired(t *testing.T) {
 	ts := startTest(t)
-	c1, token1 := ts.pair()
+	_, token := ts.pair()
+	hash := ts.tokenHash()
 	c2 := ts.dial()
 	c2.sendJSON(helloWith(map[string]any{"code": ts.srv.pair.Code()}))
-	w := c2.recvJSON()
-	token2, _ := w["token"].(string)
-	if token2 == "" || token2 == token1 {
-		t.Fatalf("second pairing reply %v", w)
+	if w := c2.recvJSON(); w["type"] != "error" {
+		t.Fatalf("a code was accepted while paired: %v", w)
 	}
-	c1.expectClose(1000)
-	waitUntil(t, func() bool { return ts.tokenHash() == HashToken(token2) }, "the new hash")
-	c3 := ts.connectToken(token1)
-	if c3.recvJSON()["type"] != "error" {
-		t.Fatal("the old token still works")
+	if ts.tokenHash() != hash || hash != HashToken(token) {
+		t.Fatal("the stored pairing changed")
 	}
 	if !ts.srv.Status().Connected {
-		t.Fatal("not connected after re-pairing")
+		t.Fatal("the paired extension was dropped")
+	}
+}
+
+func TestAcknowledgedLikeShowsAtOnceAndHolds(t *testing.T) {
+	ts := startTest(t)
+	p := ts.srv.Player()
+	c, _ := ts.pair()
+	c.sendJSON(goodState(map[string]any{"liked": false}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Song" }, "state")
+	for len(p.Changes()) > 0 {
+		<-p.Changes()
+	}
+
+	errc := make(chan error, 1)
+	go func() { errc <- p.Do(protocol.Command{ID: protocol.CmdLike, Arg: 1}) }()
+	m := c.recvJSON()
+	c.sendJSON(map[string]any{"type": "ack", "id": m["id"], "ok": true})
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if !p.State(ts.clk.Now()).Liked {
+		t.Fatal("an acknowledged like did not show at once")
+	}
+	select {
+	case <-p.Changes():
+	case <-time.After(time.Second):
+		t.Fatal("no change tick after the acknowledged like")
+	}
+
+	// Spotify has not caught up yet: its report must not undo the like.
+	c.sendJSON(goodState(map[string]any{"liked": false, "title": "Still"}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Still" }, "second state")
+	if !p.State(ts.clk.Now()).Liked {
+		t.Fatal("a report inside the hold undid the like")
+	}
+
+	// After the hold the extension's word stands again.
+	ts.clk.Advance(commandHold + time.Second)
+	c.sendJSON(goodState(map[string]any{"liked": false, "title": "Later"}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Later" }, "third state")
+	if p.State(ts.clk.Now()).Liked {
+		t.Fatal("the hold never ended")
 	}
 }
 
@@ -586,7 +624,7 @@ func TestNonsenseFromExtension(t *testing.T) {
 
 func TestQueueFromExtension(t *testing.T) {
 	ts := startTest(t)
-	c, _ := ts.pair()
+	c, token := ts.pair()
 	p := ts.srv.Player()
 	if tr, rev := p.Queue(); tr != nil || rev != 0 {
 		t.Fatalf("queue before any message: %v %d", tr, rev)
@@ -628,7 +666,10 @@ func TestQueueFromExtension(t *testing.T) {
 	// A new connection must send its own queue; the revision does not restart.
 	c.nc.Close()
 	waitUntil(t, func() bool { return !ts.srv.Status().Connected }, "disconnect")
-	c2, _ := ts.pair()
+	c2 := ts.connectToken(token)
+	if c2.recvJSON()["type"] != "welcome" {
+		t.Fatal("reconnect not welcomed")
+	}
 	c2.sendJSON(goodState(nil))
 	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Song" }, "state")
 	if l, r := p.Queue(); l != nil || r != 0 {

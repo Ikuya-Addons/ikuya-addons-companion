@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,7 +99,7 @@ func (c *chooser) Cover() ([]byte, uint64) {
 	if c.extActive() {
 		now := c.now()
 		a, b := c.system.State(now), c.ext.State(now)
-		held = a.Title != b.Title || a.Artist != b.Artist
+		held = !sameTrack(a, b)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,6 +113,30 @@ func (c *chooser) Cover() ([]byte, uint64) {
 	}
 	c.lastSys, c.lastImg, c.lastHeld = sysGen, img, false
 	return img, c.counter
+}
+
+// sameTrack reports whether two sources describe the same track. They word
+// it differently: one clips long text and ends it with an ellipsis, one may
+// name every artist where the other names the first. So titles match when
+// equal or when one is the clipped start of the other, and artists match
+// when either contains the other.
+func sameTrack(a, b protocol.State) bool {
+	return sameText(a.Title, b.Title) &&
+		(strings.Contains(a.Artist, b.Artist) || strings.Contains(b.Artist, a.Artist))
+}
+
+func sameText(a, b string) bool {
+	const ellipsis = "\u2026"
+	if a == b {
+		return true
+	}
+	if p, ok := strings.CutSuffix(a, ellipsis); ok && p != "" && strings.HasPrefix(b, p) {
+		return true
+	}
+	if p, ok := strings.CutSuffix(b, ellipsis); ok && p != "" && strings.HasPrefix(a, p) {
+		return true
+	}
+	return false
 }
 
 // sameBytes compares identity, not content: covers are never modified once

@@ -108,6 +108,47 @@ type Source struct {
 	hasQueue bool      // a queue message arrived on this connection
 	queue    []protocol.QueueTrack
 	qrev     uint8 // kept across connections so a revision never repeats a different list
+	// held is the last like, shuffle or repeat the extension acknowledged.
+	// Spotify takes a moment to report such a change itself, so until
+	// heldUntil the commanded value stands in for what the extension says.
+	held      protocol.Command
+	heldUntil time.Time
+}
+
+// commandHold is how long an acknowledged like, shuffle or repeat overrides
+// the extension's own report of that field.
+var commandHold = 2 * time.Second
+
+// overlay puts the held command's value into d while the hold lasts. Callers
+// hold mu.
+func (s *Source) overlay(d *stateData) {
+	if !s.now().Before(s.heldUntil) {
+		return
+	}
+	switch s.held.ID {
+	case protocol.CmdLike:
+		d.liked = s.held.Arg != 0
+	case protocol.CmdShuffle:
+		d.shuffle = s.held.Arg != 0
+	case protocol.CmdRepeat:
+		d.repeat = byte(s.held.Arg)
+	}
+}
+
+// commanded records an acknowledged command so its effect shows at once.
+func (s *Source) commanded(c protocol.Command) {
+	switch c.ID {
+	case protocol.CmdLike, protocol.CmdShuffle, protocol.CmdRepeat:
+	default:
+		return
+	}
+	s.mu.Lock()
+	s.held, s.heldUntil = c, s.now().Add(commandHold)
+	if s.hasState {
+		s.overlay(&s.st)
+	}
+	s.mu.Unlock()
+	s.tick()
 }
 
 func newSource(now func() time.Time, spawn func(func()) bool) *Source {
@@ -161,6 +202,7 @@ func (s *Source) applyState(sess *session, d stateData) {
 		s.mu.Unlock()
 		return
 	}
+	s.overlay(&d)
 	s.st = d
 	s.posAt = s.now()
 	s.hasState = true
@@ -326,6 +368,9 @@ func (s *Source) Do(c protocol.Command) error {
 			}
 			wrote = nil
 		case r := <-ch:
+			if r.err == nil {
+				s.commanded(c)
+			}
 			return r.err
 		case <-timer.C:
 			if wrote != nil {

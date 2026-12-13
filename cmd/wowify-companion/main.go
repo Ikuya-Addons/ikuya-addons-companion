@@ -17,13 +17,11 @@ import (
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/app"
 	"github.com/wowify/wowify/companion/internal/applog"
-	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/autostart"
 	"github.com/wowify/wowify/companion/internal/capture"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/media/smtc"
 	"github.com/wowify/wowify/companion/internal/tray"
 	"github.com/wowify/wowify/companion/internal/ui"
 	"github.com/wowify/wowify/companion/internal/update"
@@ -221,6 +219,7 @@ func run() int {
 			}
 			stopWatch()
 			host.Stop()
+			spot.Stop()
 		})
 	}
 	quit = func() {
@@ -315,7 +314,7 @@ func buildEngine(store *config.Store, spot *spotifyLink, trace func(string, ...a
 		Windows: wow.Windows,
 		Capture: capt,
 		Player: func() (media.Player, error) {
-			return smtc.New(store.Get().PreferredApp, art.Prepare)
+			return openPlayer(store.Get().PreferredApp, spot)
 		},
 		LinkDir: func() (string, error) {
 			return wow.ResolveAddonDir(store.Get(), wow.RegistryInstall, wow.UninstallInstall)

@@ -3,6 +3,7 @@ package media
 import (
 	"math/rand"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -218,5 +219,26 @@ func TestChooserCloseTwiceAndNoLeak(t *testing.T) {
 	}
 	if n := runtime.NumGoroutine(); n > before {
 		t.Fatalf("goroutines: %d before, %d after Close", before, n)
+	}
+}
+
+func TestSameTrackToleratesClippingAndArtistLists(t *testing.T) {
+	long := strings.Repeat("a", 200)
+	for _, tc := range []struct {
+		name string
+		a, b protocol.State
+		want bool
+	}{
+		{"equal", protocol.State{Title: "Song", Artist: "Band"}, protocol.State{Title: "Song", Artist: "Band"}, true},
+		{"clipped title", protocol.State{Title: long, Artist: "Band"}, protocol.State{Title: long[:117] + "\u2026", Artist: "Band"}, true},
+		{"clipped the other way", protocol.State{Title: long[:117] + "\u2026", Artist: "Band"}, protocol.State{Title: long, Artist: "Band"}, true},
+		{"first artist of several", protocol.State{Title: "Song", Artist: "Band, Guest"}, protocol.State{Title: "Song", Artist: "Band"}, true},
+		{"other title", protocol.State{Title: "Song", Artist: "Band"}, protocol.State{Title: "Other", Artist: "Band"}, false},
+		{"other artist", protocol.State{Title: "Song", Artist: "Band"}, protocol.State{Title: "Song", Artist: "Them"}, false},
+		{"a bare ellipsis matches nothing", protocol.State{Title: "\u2026", Artist: "Band"}, protocol.State{Title: "Song", Artist: "Band"}, false},
+	} {
+		if got := sameTrack(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: sameTrack = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

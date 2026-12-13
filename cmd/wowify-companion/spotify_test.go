@@ -78,3 +78,24 @@ func TestSpotifyLinkForgetWithoutServerClearsTheHash(t *testing.T) {
 		t.Fatalf("forget: %v %q", err, l.store.Get().SpicetifyTokenHash)
 	}
 }
+
+func TestOpenPlayerPutsTheExtensionInFrontWhileTheLinkRuns(t *testing.T) {
+	var sys media.Player = stubPlayer{}
+	old := newSystemPlayer
+	newSystemPlayer = func(string) (media.Player, error) { return sys, nil }
+	t.Cleanup(func() { newSystemPlayer = old })
+
+	l := testLink(t)
+	got, err := openPlayer("", l)
+	if err != nil || got != sys {
+		t.Fatalf("link off: got %v, %v; want the system player", got, err)
+	}
+	if err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got, err = openPlayer("", l)
+	if err != nil || got == sys {
+		t.Fatalf("link running: the engine would still read only the Windows session (%v)", err)
+	}
+	_ = got.Close()
+}
