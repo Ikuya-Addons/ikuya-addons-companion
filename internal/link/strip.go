@@ -1,0 +1,107 @@
+package link
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"image/color"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// The uplink: the addon draws StripCells coloured squares, each one RGB byte
+// triple (byte i is channel i%3 of cell i/3, per golden.json "strip"). The
+// frame inside is a normal protocol frame, zero-padded to StripBytes.
+const (
+	StripCells = 24
+	StripBytes = StripCells * 3
+)
+
+// idleNoise is how far from zero a channel may read and still count as the
+// idle (black) strip. Safe because every data frame starts with magic 0x57.
+// It is deliberately NOT applied to data: the encoder uses all 256 levels per
+// channel, so there is no redundancy to snap noise onto, and "correcting" a
+// channel would turn capture noise into silent corruption. A noisy data
+// channel instead fails the CRC and the frame is dropped.
+const idleNoise = 2
+
+// ErrIdle means the strip is blank: nothing is being said. Distinct from a
+// decode error, which means something arrived broken.
+var ErrIdle = errors.New("link: strip idle")
+
+func stripBytes(px []color.RGBA) []byte {
+	b := make([]byte, 0, StripBytes)
+	for _, c := range px {
+		b = append(b, c.R, c.G, c.B)
+	}
+	return b
+}
+
+// StripMessage is one decoded strip frame, with the frame's seq the addon stamped.
+type StripMessage struct {
+	Type    byte
+	Seq     uint8
+	Payload []byte
+}
+
+// DecodeStrip decodes one captured strip into a single-chunk message.
+func DecodeStrip(pixels []color.RGBA) (msgType byte, payload []byte, err error) {
+	m, err := DecodeStripMessage(pixels)
+	return m.Type, m.Payload, err
+}
+
+// DecodeStripMessage is DecodeStrip keeping the frame's seq, which a command
+// handler needs to tell a repeat from a new command.
+func DecodeStripMessage(pixels []color.RGBA) (StripMessage, error) {
+	if len(pixels) != StripCells {
+		return StripMessage{}, fmt.Errorf("link: strip has %d cells, want %d", len(pixels), StripCells)
+	}
+	b := stripBytes(pixels)
+	idle := true
+	for _, v := range b {
+		if v > idleNoise {
+			idle = false
+			break
+		}
+	}
+	if idle {
+		return StripMessage{}, ErrIdle
+	}
+	h, err := protocol.DecodeHeader(b)
+	if err != nil {
+		return StripMessage{}, err
+	}
+	// The frame is shorter than the strip and the rest is zero padding;
+	// DecodeFrame demands the exact length, so trim before it sees the CRC.
+	n := protocol.HeaderBytes + int(h.Length) + 1
+	if n > len(b) {
+		return StripMessage{}, fmt.Errorf("link: length %d does not fit the %d-byte strip", h.Length, StripBytes)
+	}
+	c, err := protocol.DecodeFrame(b[:n])
+	if err != nil {
+		return StripMessage{}, err
+	}
+	if c.Count != 1 {
+		return StripMessage{}, fmt.Errorf("link: strip carries one chunk, header says chunk %d of %d", c.Index, c.Count)
+	}
+	return StripMessage{Type: c.MsgType, Seq: c.Seq, Payload: c.Payload}, nil
+}
+
+// ParseHello reads a MsgHello payload: exactly 8 bytes, the addon's session
+// nonce then the session token it read from the sentinel (both uint32
+// big-endian; token 0 means the addon read none).
+func ParseHello(payload []byte) (nonce, token uint32, err error) {
+	if len(payload) != 8 {
+		return 0, 0, fmt.Errorf("link: hello payload is %d bytes, want 8", len(payload))
+	}
+	return binary.BigEndian.Uint32(payload), binary.BigEndian.Uint32(payload[4:]), nil
+}
+
+// ParseRequest reads a MsgRequest payload: the slot the addon wants answered
+// in, uint32 big-endian.
+func ParseRequest(payload []byte) (uint32, error) {
+	if len(payload) != 4 {
+		return 0, fmt.Errorf("link: request payload is %d bytes, want 4", len(payload))
+	}
+	return uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3]), nil
+}

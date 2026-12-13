@@ -1,0 +1,73 @@
+package protocol
+
+import "encoding/binary"
+
+// State is the player state a MsgState payload carries. The byte layout is
+// specified in addon/WoWify/Link/Ingest.lua ("PAYLOAD WIRE FORMAT"); this is
+// its only writer. A full body carries every field. Whether to send one at all is
+// link.Sender's decision: while a track plays along the addon extrapolates the
+// position itself and a no-change marker replaces the payload.
+type State struct {
+	Playing    bool
+	Title      string
+	Artist     string
+	Album      string
+	DurationMs uint32
+	PositionMs uint32
+	Shuffle    bool
+	Repeat     byte // 0 off, 1 all, 2 one
+	Liked      bool
+	Volume     byte // 0..100
+	CanSeek    bool
+	CanNext    bool
+	CanPrev    bool
+	CanLike    bool
+	Source     string
+	CanShuffle bool
+	CanRepeat  bool
+}
+
+const stateVersion = 1
+
+// EncodeState serializes s as a MsgState body. Strings longer than 65535 bytes
+// are cut at that length (callers are expected to stay far below it, and a
+// single chunk only carries 255 bytes in total).
+func EncodeState(s State) []byte {
+	b := []byte{stateVersion}
+	boolean := func(tag byte, v bool) {
+		x := byte(0)
+		if v {
+			x = 1
+		}
+		b = append(b, tag, x)
+	}
+	str := func(tag byte, v string) {
+		if len(v) > 0xFFFF {
+			v = v[:0xFFFF]
+		}
+		b = append(b, tag, byte(len(v)>>8), byte(len(v)))
+		b = append(b, v...)
+	}
+	ms := func(tag byte, v uint32) {
+		b = append(b, tag)
+		b = binary.BigEndian.AppendUint32(b, v)
+	}
+	boolean(0x01, s.Playing)
+	str(0x02, s.Title)
+	str(0x03, s.Artist)
+	str(0x04, s.Album)
+	ms(0x05, s.DurationMs)
+	ms(0x06, s.PositionMs)
+	boolean(0x07, s.Shuffle)
+	b = append(b, 0x08, s.Repeat)
+	boolean(0x09, s.Liked)
+	b = append(b, 0x0A, s.Volume)
+	boolean(0x0B, s.CanSeek)
+	boolean(0x0C, s.CanNext)
+	boolean(0x0D, s.CanPrev)
+	boolean(0x0E, s.CanLike)
+	str(0x10, s.Source)
+	boolean(0x11, s.CanShuffle)
+	boolean(0x12, s.CanRepeat)
+	return b
+}

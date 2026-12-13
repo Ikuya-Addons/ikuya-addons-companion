@@ -1,0 +1,391 @@
+// Package link writes the addon's inbound channel: a pool of pre-existing
+// "slot" files that the companion replaces with real TrueType fonts whose glyph
+// advance widths are the message bytes (see addon/WoWify/Link/Reader.lua and
+// docs/superpowers/specs/2026-12-12-wowify-slot-channel-design.md).
+//
+// The game only learns the set of paths when the UI loads, so every slot must
+// exist (empty) before then (EnsurePool). Every write is a temp file renamed
+// into place, so the game can never load half a font.
+package link
+
+import (
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// SessionFileName is the sentinel the addon reads to tell a client restart from
+// a /reload. It holds a SlotKindSession body.
+const SessionFileName = "session.ttf"
+
+// SlotName is the file name of slot n: s00001.ttf .. s16384.ttf.
+func SlotName(n uint32) string { return fmt.Sprintf("s%05d.ttf", n) }
+
+type fileSystem interface {
+	// Create makes an empty file at p unless one exists; created reports whether
+	// it did. An existing file is never modified.
+	Create(p string) (created bool, err error)
+	WriteFile(p string, data []byte) error
+	Rename(oldp, newp string) error
+	Truncate(p string) error
+	Remove(p string) error
+}
+
+type osFS struct{}
+
+func (osFS) Create(p string) (bool, error) {
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, f.Close()
+}
+func (osFS) WriteFile(p string, data []byte) error { return os.WriteFile(p, data, 0o644) }
+func (osFS) Rename(o, n string) error              { return os.Rename(o, n) }
+func (osFS) Truncate(p string) error               { return os.Truncate(p, 0) }
+func (osFS) Remove(p string) error                 { return os.Remove(p) }
+
+// span is one message: the inclusive slot range it occupies.
+type span struct{ first, last uint32 }
+
+// Writer answers the addon by writing slot fonts under dir.
+type Writer struct {
+	mu     sync.Mutex
+	dir    string
+	nonce  uint32
+	seq    uint8
+	msgs   []span // sent messages, oldest first, not yet swept
+	fs     fileSystem
+	tmpSeq uint64
+	token  uint32 // current session token; 0 until StartSession
+	rand   func() (uint32, error)
+	pool   uint32 // slot count; 0 means protocol.PoolSize
+}
+
+// NewWriter returns a writer for dir (the addon's linkdata directory). The
+// nonce is the addon load the answers are for; it is baked into every slot body.
+func NewWriter(dir string, nonce uint32) *Writer {
+	return &Writer{dir: dir, nonce: nonce, fs: osFS{}, rand: randomUint32}
+}
+
+// SetNonce points the writer at a new addon load (a /reload draws a new nonce)
+// and restarts the message sequence, as a fresh writer would. The sweep ledger
+// and the session token are kept: the sentinel outlives addon loads.
+func (w *Writer) SetNonce(nonce uint32) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.nonce, w.seq = nonce, 0
+}
+
+// NonceString renders a nonce as exactly 8 lowercase hex digits, matching the
+// addon's Reader.FormatNonce (vectors in protocol/testdata/golden.json).
+func NonceString(n uint32) string { return fmt.Sprintf("%08x", n) }
+
+func randomUint32() (uint32, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0, err
+	}
+	return binary.BigEndian.Uint32(b[:]), nil
+}
+
+// tmpName is a temp file name of this package's grammar (tmpFileName). It never
+// matches a slot or the sentinel, and the game never indexes a .tmp.
+func (w *Writer) tmpName() string {
+	w.tmpSeq++
+	// The process id keeps two writers on one directory (the harness and a
+	// companion, say) from renaming each other's half-written file.
+	return fmt.Sprintf("wowify-%s-%d-%d.tmp", NonceString(w.nonce), os.Getpid(), w.tmpSeq)
+}
+
+// writeAtomic writes font data to name via a temp file in the same directory
+// renamed over the target. The temp file is removed on failure.
+func (w *Writer) writeAtomic(name string, body []byte) error {
+	font := BuildFont(body)
+	if font == nil {
+		return errors.New("link: slot body too large")
+	}
+	tmp := filepath.Join(w.dir, w.tmpName())
+	if err := w.fs.WriteFile(tmp, font); err != nil {
+		_ = w.fs.Remove(tmp)
+		return err
+	}
+	if err := w.fs.Rename(tmp, filepath.Join(w.dir, name)); err != nil {
+		_ = w.fs.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// SetPoolSize shrinks the pool to n slots. Tests only: production uses the
+// protocol pool size, which is what the addon's linkdata holds. n must be in
+// 1..protocol.PoolSize. It changes EnsurePool and the slot range every send is
+// checked against; Clean and Sweep only touch files that exist or were sent, so
+// they follow.
+func (w *Writer) SetPoolSize(n int) error {
+	if n < 1 || n > protocol.PoolSize {
+		return fmt.Errorf("link: pool size %d outside 1..%d", n, protocol.PoolSize)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pool = uint32(n)
+	return nil
+}
+
+func (w *Writer) poolSize() uint32 {
+	if w.pool == 0 {
+		return protocol.PoolSize
+	}
+	return w.pool
+}
+
+func (w *Writer) checkSlots(first uint32, n int) error {
+	if first == 0 || uint64(first)+uint64(n)-1 > uint64(w.poolSize()) {
+		return fmt.Errorf("link: slots %d..%d outside the pool 1..%d", first, uint64(first)+uint64(n)-1, w.poolSize())
+	}
+	return nil
+}
+
+// EnsurePool creates every missing slot file and the sentinel as an empty file.
+// Existing files are never modified. created counts the files made: if it is
+// non-zero the game must /reload (or restart) before those slots exist for it.
+func (w *Writer) EnsurePool() (created int, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// Only the last directory is ever created. The parent must already be
+	// there: it is the addon's own folder, and a mistyped path must fail
+	// rather than grow a tree of 16,385 files somewhere else.
+	if _, err := os.Stat(filepath.Dir(w.dir)); err != nil {
+		return 0, fmt.Errorf("link: the addon folder is missing: %w", err)
+	}
+	if err := os.Mkdir(w.dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return 0, err
+	}
+	names := make([]string, 0, w.poolSize()+1)
+	for n := uint32(1); n <= w.poolSize(); n++ {
+		names = append(names, SlotName(n))
+	}
+	names = append(names, SessionFileName)
+	for _, n := range names {
+		made, err := w.fs.Create(filepath.Join(w.dir, n))
+		if err != nil {
+			return created, err
+		}
+		if made {
+			created++
+		}
+	}
+	return created, nil
+}
+
+// SendNoChange answers slot with "nothing changed: your own extrapolation still
+// stands". It does not advance the message sequence.
+func (w *Writer) SendNoChange(slot uint32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.checkSlots(slot, 1); err != nil {
+		return err
+	}
+	if err := w.writeAtomic(SlotName(slot), protocol.SlotBody(protocol.SlotKindNoChange, uint16(slot), w.nonce, nil)); err != nil {
+		return err
+	}
+	w.msgs = append(w.msgs, span{slot, slot})
+	return nil
+}
+
+// Send encodes payload and writes it starting at slot, which the addon chose in
+// its request. A payload needing several frames uses slot, slot+1, ... one slot
+// per frame. Nothing is written if any target is outside the pool. Rewriting a
+// slot is allowed: it replaces an answer the game has not loaded yet.
+func (w *Writer) Send(slot uint32, msgType byte, payload []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	frames := protocol.Encode(msgType, w.seq, payload)
+	if frames == nil {
+		return errors.New("link: payload too large")
+	}
+	if err := w.checkSlots(slot, len(frames)); err != nil {
+		return err
+	}
+	// Record the span first so a partial write is still swept.
+	w.msgs = append(w.msgs, span{slot, slot + uint32(len(frames)) - 1})
+	for k, f := range frames {
+		s := slot + uint32(k)
+		if err := w.writeAtomic(SlotName(s), protocol.SlotBody(protocol.SlotKindFrame, uint16(s), w.nonce, f)); err != nil {
+			// Chunks of this message are already on disk: the next message
+			// must not share their sequence number. With nothing written the
+			// number is kept, so a plain retry is the same message.
+			if k > 0 {
+				w.seq++
+			}
+			return err
+		}
+	}
+	w.seq++
+	return nil
+}
+
+// WriteSession writes the sentinel: a kind-3 body whose nonce field is token.
+func (w *Writer) WriteSession(token uint32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writeSession(token)
+}
+
+func (w *Writer) writeSession(token uint32) error {
+	return w.writeAtomic(SessionFileName, protocol.SlotBody(protocol.SlotKindSession, 0, token, nil))
+}
+
+// newToken draws a random nonzero token different from the current one.
+func (w *Writer) newToken() (uint32, error) {
+	for {
+		t, err := w.rand()
+		if err != nil {
+			return 0, err
+		}
+		if t != 0 && t != w.token {
+			return t, nil
+		}
+	}
+}
+
+// StartSession writes a fresh random nonzero token to the sentinel and
+// remembers it.
+func (w *Writer) StartSession() (uint32, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t, err := w.newToken()
+	if err != nil {
+		return 0, err
+	}
+	if err := w.writeSession(t); err != nil {
+		return 0, err
+	}
+	w.token = t
+	return t, nil
+}
+
+// OnHello handles the session token a hello reported. If it equals the current
+// token the addon has consumed it (the game caches the file at first read), so
+// a new one is written for the next client session. Anything else, including
+// 0 (the addon read none), changes nothing.
+func (w *Writer) OnHello(reported uint32) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.token == 0 || reported != w.token {
+		return nil
+	}
+	t, err := w.newToken()
+	if err != nil {
+		return err
+	}
+	if err := w.writeSession(t); err != nil {
+		return err
+	}
+	w.token = t
+	return nil
+}
+
+// Sweep keeps the newest keepMessages MESSAGES (minimum 1) and truncates to
+// zero bytes the slots of every older message sent by this writer. The files
+// stay: a slot that vanished would be unknown to the game for the rest of the
+// session. A loaded slot is served from the game's cache, so emptying it on
+// disk is safe. A multi-frame message is kept or swept whole, and a slot that a
+// kept message rewrote is left alone.
+func (w *Writer) Sweep(keepMessages int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	keep := max(keepMessages, 1)
+	if len(w.msgs) <= keep {
+		return nil
+	}
+	// A slot rewritten by a kept message holds the newer answer: never empty it.
+	kept := map[uint32]bool{}
+	for _, m := range w.msgs[len(w.msgs)-keep:] {
+		for s := m.first; s <= m.last; s++ {
+			kept[s] = true
+		}
+	}
+	var firstErr error
+	var retry []span
+	for _, m := range w.msgs[:len(w.msgs)-keep] {
+		for s := m.first; s <= m.last; s++ {
+			if kept[s] {
+				continue
+			}
+			if err := w.fs.Truncate(filepath.Join(w.dir, SlotName(s))); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if firstErr == nil {
+					firstErr = err
+				}
+				retry = append(retry, span{s, m.last})
+				break
+			}
+		}
+	}
+	w.msgs = append(retry, w.msgs[len(w.msgs)-keep:]...)
+	return firstErr
+}
+
+var (
+	// slotFileName matches exactly the slot names SlotName produces.
+	slotFileName = regexp.MustCompile(`^s[0-9]{5}\.ttf$`)
+	// tmpFileName matches exactly the temp names tmpName produces.
+	tmpFileName = regexp.MustCompile(`^wowify-[0-9a-f]{8}-[0-9]+(-[0-9]+)?\.tmp$`)
+	// oldFileName matches the retired bit-file grammar:
+	// <8 hex>_<generation>_(b|rdy|nil)<index>.ttf.
+	oldFileName = regexp.MustCompile(`^[0-9a-f]{8}_[0-9]+_(?:b|rdy|nil)[0-9]+\.ttf$`)
+)
+
+// Clean reclaims disk at start: it truncates every non-empty slot file, deletes
+// leftover temp files and leftover files of the retired bit-file grammar. The
+// prefix's nonce already makes a stale slot harmless; this is housekeeping.
+//
+// Acting is gated on the exact grammars above, not on ".ttf": dir is ultimately
+// derived from a user-configured WoW install path, and "every .ttf" would make
+// a mistyped path destructive to whatever lived there. Matching the writer's
+// own grammar keeps this safe by construction rather than by the caller passing
+// the right directory. Only base names from ReadDir inside w.dir are ever
+// joined to w.dir, and any other name (the sentinel included) is left alone.
+func (w *Writer) Clean() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	es, err := os.ReadDir(w.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	note := func(err error) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, e := range es {
+		n := e.Name()
+		if e.IsDir() {
+			continue
+		}
+		p := filepath.Join(w.dir, n)
+		switch {
+		case slotFileName.MatchString(n):
+			if fi, err := e.Info(); err == nil && fi.Size() > 0 {
+				note(w.fs.Truncate(p))
+			}
+		case tmpFileName.MatchString(n), oldFileName.MatchString(n):
+			note(w.fs.Remove(p))
+		}
+	}
+	return firstErr
+}

@@ -1,0 +1,377 @@
+// Package engine is the companion's loop: it watches the game windows, reads
+// the addon's strip, and answers requests through link.Writer. It is a single
+// goroutine state machine driven only by Tick; it never sleeps, spawns
+// goroutines, touches the game process, or does file I/O except through
+// link.Writer. Captured pixels are used for nothing but link.DecodeStripMessage.
+package engine
+
+import (
+	"sync"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/capture"
+	"github.com/wowify/wowify/companion/internal/link"
+	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/wowify/wowify/companion/internal/wow"
+)
+
+const (
+	// CaptureInterval is the tick period while a game window exists.
+	CaptureInterval = 50 * time.Millisecond
+	// MinimizedInterval is the tick period while every game window is minimised.
+	MinimizedInterval = 500 * time.Millisecond
+	// IdleInterval is the tick period with no game window or no addon folder.
+	IdleInterval = 3 * time.Second
+	// CommandSettle is how long a request is held after a command, waiting for
+	// the player to report the outcome.
+	CommandSettle = 300 * time.Millisecond
+	// SeekSettle is how long the player gets to report a seek before the engine
+	// assumes the app ignored it and sends the true position in full.
+	SeekSettle = 2 * time.Second
+	// SweepKeep is how many messages stay on disk after each answer.
+	SweepKeep = 20
+	// LinkLost is how long a linked window may show no decodable frame.
+	LinkLost = 20 * time.Second
+
+	// helloRepeat is how often OnHello is repeated for an unchanged hello.
+	helloRepeat = 5 * time.Second
+	// retryEvery spaces player-open and setup retries, and repeated log lines.
+	retryEvery = 10 * time.Second
+	// slowDo is the Player.Do duration worth a log line.
+	slowDo = 250 * time.Millisecond
+	// AnswerRetry spaces write attempts for an answer that keeps failing.
+	AnswerRetry = 500 * time.Millisecond
+	// LateAnswer is how long after a request was first captured an answer may
+	// finish being written. The addon reads a slot once, 0.5 s after showing the
+	// request, so a later answer is probably never read.
+	LateAnswer = 400 * time.Millisecond
+)
+
+// Phase is where the engine is in its lifecycle.
+type Phase int
+
+const (
+	Asleep    Phase = iota // no game window
+	NoAddon                // game seen, addon folder (or link files) unavailable
+	Listening              // reading strips, no hello adopted yet
+	Linked                 // a window said hello; requests are answered
+)
+
+func (p Phase) String() string {
+	return [...]string{"Asleep", "NoAddon", "Listening", "Linked"}[p]
+}
+
+// Status is what the tray shows.
+type Status struct {
+	Phase Phase
+	// Title is the current track title ("" when none).
+	Title string
+	// ReloadNeeded is set when link files were just created: the game cannot
+	// see them until the user types /reload. Cleared by the next hello.
+	ReloadNeeded bool
+}
+
+// Deps are the engine's collaborators; tests fake all of them.
+type Deps struct {
+	Windows func() []wow.Window
+	Capture capture.Capturer
+	Player  func() (media.Player, error) // opened when the game is seen, closed when it is gone
+	LinkDir func() (string, error)       // wow.ResolveAddonDir
+	Now     func() time.Time
+	Log     func(format string, args ...any)
+	// Trace receives the one-line-per-answer timing record. Nil (production
+	// default) drops it: a line every few seconds for as long as music plays is
+	// a measurement aid, not something a user's log should fill up with.
+	Trace func(format string, args ...any)
+	// NewWriter makes the link.Writer for a link directory. Nil means
+	// link.NewWriter(dir, 0), the production pool. Tests supply one with a small
+	// pool.
+	NewWriter func(dir string) *link.Writer
+}
+
+// pendingRequest is a request waiting for an answer.
+type pendingRequest struct {
+	slot    uint32
+	first   time.Time // first capture of this request
+	retryAt time.Time // not before this after a failed write
+}
+
+// Engine is the loop. Only Tick, and the helpers it calls, touch anything but
+// the status snapshot, which Status and Interval read under mu.
+type Engine struct {
+	d Deps
+
+	mu   sync.Mutex // guards status and fast only
+	st   Status
+	fast bool
+	min  bool // every game window is minimised
+
+	// setup, per link directory
+	dir        string // directory EnsurePool/Clean/StartSession ran for
+	w          *link.Writer
+	dirOK      bool
+	dirAt      time.Time // when LinkDir was last asked
+	setupRetry time.Time
+	reload     bool
+
+	// player
+	player      media.Player
+	playerRetry time.Time
+
+	// link
+	linked    bool
+	hwnd      uintptr
+	lastFrame time.Time
+	haveNonce bool
+	nonce     uint32
+	sender    *link.Sender
+	dedupe    link.Deduper
+
+	// hello throttle
+	helloSeen  bool
+	helloNonce uint32
+	helloToken uint32
+	helloAt    time.Time
+	helloCalls int // OnHello calls made; kept for tests: OnHello with an unknown token has no visible effect
+
+	// requests: slot numbers only grow within a nonce, so one number is the
+	// whole "already answered" memory. Anything <= highest is ignored.
+	highest uint32
+	pending *pendingRequest
+
+	// commands
+	lastCmdAt time.Time
+	cmdWait   bool // a command was accepted and the player has not ticked since
+	lastCmd   byte // id of the last accepted command, for the settle check
+	badCmd    string
+	seekWait  bool      // the last accepted command was a seek and no tick has followed
+	seekAt    time.Time // when that seek was accepted
+
+	logAt map[string]time.Time
+}
+
+// New returns an engine. Nil Now and Log are replaced by time.Now and a no-op.
+func New(d Deps) *Engine {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Log == nil {
+		d.Log = func(string, ...any) {}
+	}
+	return &Engine{d: d, logAt: map[string]time.Time{}}
+}
+
+// Status returns the current status. It is safe to call from any goroutine.
+func (e *Engine) Status() Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.st
+}
+
+// Interval is how long the runner should wait before the next Tick.
+func (e *Engine) Interval() time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.fast:
+		return CaptureInterval
+	case e.min:
+		return MinimizedInterval
+	}
+	return IdleInterval
+}
+
+func (e *Engine) publish(p Phase, fast, minimized bool) {
+	title := ""
+	if e.player != nil && p >= Listening {
+		title = e.player.State(e.d.Now()).Title
+	}
+	e.mu.Lock()
+	e.st = Status{Phase: p, Title: title, ReloadNeeded: e.reload}
+	e.fast, e.min = fast, minimized
+	e.mu.Unlock()
+}
+
+// logLimited logs msg at most once per retryEvery for the same key.
+func (e *Engine) logLimited(now time.Time, key, format string, args ...any) {
+	if t, ok := e.logAt[key]; ok && now.Sub(t) < retryEvery {
+		return
+	}
+	for k, t := range e.logAt { // forget what the throttle no longer needs
+		if now.Sub(t) >= retryEvery {
+			delete(e.logAt, k)
+		}
+	}
+	e.logAt[key] = now
+	e.d.Log(format, args...)
+}
+
+// Tick performs one step. The runner calls it every Interval().
+func (e *Engine) Tick() {
+	now := e.d.Now()
+	ws := e.d.Windows()
+	if len(ws) == 0 {
+		e.gameGone()
+		e.publish(Asleep, false, false)
+		return
+	}
+	if !e.prepare(now) {
+		e.publish(NoAddon, false, false)
+		return
+	}
+	e.ensurePlayer(now)
+	e.drainChanges()
+	e.settleSeek(now)
+	e.scan(ws, now)
+	e.servePending(now)
+	allMin := allMinimized(ws)
+	if e.linked {
+		e.publish(Linked, !allMin, allMin)
+	} else {
+		e.publish(Listening, !allMin, allMin)
+	}
+}
+
+// allMinimized reports whether every window is minimised. A minimised game is
+// still a running game; it just shows no strip to capture.
+func allMinimized(ws []wow.Window) bool {
+	for _, w := range ws {
+		if !w.Minimized {
+			return false
+		}
+	}
+	return len(ws) > 0
+}
+
+// gameGone releases everything tied to a running game. The writer, and with it
+// the session token, stays: StartSession runs once per link directory.
+func (e *Engine) gameGone() {
+	e.closePlayer()
+	e.unlink()
+	e.haveNonce = false
+	e.dirOK = false
+	e.dirAt = time.Time{}
+}
+
+// settleSeek corrects an ignored seek: if the player reported nothing for
+// SeekSettle after it, the addon's optimistic position may be wrong and the
+// drift check cannot see it (it compares with what was last sent), so the next
+// answer is made a full state. A real seek arrives as a tick and cancels this.
+func (e *Engine) settleSeek(now time.Time) {
+	if !e.seekWait || now.Sub(e.seekAt) < SeekSettle {
+		return
+	}
+	e.seekWait = false
+	if e.linked && e.sender != nil {
+		e.sender.Forget()
+	}
+}
+
+func (e *Engine) closePlayer() {
+	if e.player == nil {
+		return
+	}
+	if err := e.player.Close(); err != nil {
+		e.d.Log("engine: closing player: %v", err)
+	}
+	e.player = nil
+}
+
+// prepare resolves the link directory and runs first-time setup for it. It
+// reports whether the engine may capture.
+func (e *Engine) prepare(now time.Time) bool {
+	if !e.dirOK || now.Sub(e.dirAt) >= IdleInterval {
+		dir, err := e.d.LinkDir()
+		e.dirAt = now
+		if err != nil {
+			e.dirOK = false
+			e.unlink()
+			e.closePlayer()
+			e.logLimited(now, "linkdir", "engine: link directory unavailable: %v", err)
+			return false
+		}
+		e.dirOK = true
+		if dir != e.dir {
+			e.dir, e.w = "", nil
+			e.unlink()
+			e.haveNonce = false
+			e.setup(now, dir)
+		}
+	}
+	if e.w == nil && !now.Before(e.setupRetry) {
+		if dir, err := e.d.LinkDir(); err == nil {
+			e.setup(now, dir)
+		}
+	}
+	return e.w != nil
+}
+
+// setup runs EnsurePool, Clean and StartSession once for dir.
+func (e *Engine) setup(now time.Time, dir string) {
+	if now.Before(e.setupRetry) {
+		return
+	}
+	var w *link.Writer
+	if e.d.NewWriter != nil {
+		w = e.d.NewWriter(dir)
+	} else {
+		w = link.NewWriter(dir, 0)
+	}
+	created, err := w.EnsurePool()
+	if err != nil {
+		e.setupRetry = now.Add(retryEvery)
+		e.d.Log("engine: link files: %v", err)
+		return
+	}
+	if created > 0 {
+		e.reload = true
+		e.d.Log("engine: reload needed: created %d link files in %s; type /reload in game", created, dir)
+	}
+	if err := w.Clean(); err != nil {
+		e.d.Log("engine: clean: %v", err)
+	}
+	if _, err := w.StartSession(); err != nil {
+		e.setupRetry = now.Add(retryEvery)
+		e.d.Log("engine: session: %v", err)
+		return
+	}
+	e.dir, e.w = dir, w
+}
+
+func (e *Engine) ensurePlayer(now time.Time) {
+	if e.player != nil || e.d.Player == nil || now.Before(e.playerRetry) {
+		return
+	}
+	p, err := e.d.Player()
+	if err != nil || p == nil {
+		e.playerRetry = now.Add(retryEvery)
+		if err != nil {
+			e.d.Log("engine: no media player: %v", err)
+		}
+		return
+	}
+	e.player = p
+}
+
+// drainChanges notes that the player reported a change since the last tick.
+func (e *Engine) drainChanges() {
+	if e.player == nil {
+		return
+	}
+	select {
+	case <-e.player.Changes():
+		e.cmdWait = false
+		e.seekWait = false
+	default:
+	}
+}
+
+// state is the player's current state, zero (not playing, nothing possible)
+// with no player.
+func (e *Engine) state(now time.Time) protocol.State {
+	if e.player == nil {
+		return protocol.State{}
+	}
+	return e.player.State(now)
+}

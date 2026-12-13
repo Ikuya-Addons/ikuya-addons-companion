@@ -1,0 +1,444 @@
+{
+ "nonces": [{"value": 0, "hex": "00000000"}, {"value": 255, "hex": "000000ff"}, {"value": 3735928559, "hex": "deadbeef"}, {"value": 4294967295, "hex": "ffffffff"}],
+ "_doc": "Golden vectors shared by companion/internal/protocol (Go) and tests/protocol_spec.lua (Lua). Hex strings are lowercase, two digits per byte. Frame layout: magic(2) type seq index count length payload crc8; header is 7 bytes, CRC covers header and payload. frames: Encode(msgType,seq,payload) must equal frames exactly, and decoding frames must give payload back. rejects: each listed frame sequence must fail to decode with an error whose text contains the case's reason word. strip: byte i of 'bytes' is channel (i%3) (0=R,1=G,2=B) of cell floor(i/3); cells are [r,g,b] 0-255.",
+ "constants": {
+  "bitsPerGeneration": 2104,
+  "frameBytes": 263,
+  "headerBytes": 7,
+  "headerBits": 56,
+  "crcBytes": 1,
+  "chunkPayloadBytes": 255,
+  "magic": "5746",
+  "crc8_123456789": 244,
+  "stripCells": 24
+ },
+ "state": {
+  "_doc": "MsgState body (protocol.EncodeState / Ingest.Parse). version 1, every tag once, in tag order. album is the empty string: it CLEARS the field addon-side. title exercises multi-byte UTF-8.",
+  "fields": {
+    "playing": true, "title": "Zażółć ♪", "artist": "Deep Anvil", "album": "",
+    "durationMs": 215000, "positionMs": 12345, "shuffle": false, "repeat": 1,
+    "liked": true, "volume": 50, "canSeek": true, "canNext": true,
+    "canPrev": false, "canLike": true, "source": "linkcheck",
+    "canShuffle": true, "canRepeat": true
+  },
+  "bytes": [1,1,1,2,0,14,90,97,197,188,195,179,197,130,196,135,32,226,153,170,3,0,10,68,101,101,112,32,65,110,118,105,108,4,0,0,5,0,3,71,216,6,0,0,48,57,7,0,8,1,9,1,10,50,11,1,12,1,13,0,14,1,16,0,9,108,105,110,107,99,104,101,99,107,17,1,18,1]
+ },
+ "commands": [
+  {"name": "play", "id": 1, "arg": 0, "hex": "01"},
+  {"name": "pause", "id": 2, "arg": 0, "hex": "02"},
+  {"name": "next", "id": 3, "arg": 0, "hex": "03"},
+  {"name": "prev", "id": 4, "arg": 0, "hex": "04"},
+  {"name": "seek 90000", "id": 5, "arg": 90000, "hex": "0500015f90"},
+  {"name": "seek 0", "id": 5, "arg": 0, "hex": "0500000000"},
+  {"name": "shuffle on", "id": 6, "arg": 1, "hex": "0601"},
+  {"name": "repeat one", "id": 7, "arg": 2, "hex": "0702"}
+ ],
+ "commandRejects": ["", "00", "08", "05000001", "0602", "0703", "0100"],
+ "frames": [
+  {
+   "name": "empty_payload",
+   "doc": "No payload: one frame, count 1, length 0, 8 bytes long.",
+   "msgType": 1,
+   "seq": 0,
+   "payload": "",
+   "frames": [
+    "5746010000010072"
+   ]
+  },
+  {
+   "name": "single_chunk",
+   "doc": "One payload byte in a single chunk.",
+   "msgType": 1,
+   "seq": 1,
+   "payload": "2a",
+   "frames": [
+    "574601010001012af8"
+   ]
+  },
+  {
+   "name": "max_single_generation",
+   "doc": "255-byte payload: the most one generation holds; frame is 263 bytes.",
+   "msgType": 2,
+   "seq": 2,
+   "payload": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe",
+   "frames": [
+    "574602020001ff000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe10"
+   ]
+  },
+  {
+   "name": "exact_boundary_two_full",
+   "doc": "510 bytes = two completely full chunks, no short tail.",
+   "msgType": 2,
+   "seq": 3,
+   "payload": "00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4eb",
+   "frames": [
+    "574602030002ff00070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4ebf230",
+    "574602030102fff900070e151c232a31383f464d545b626970777e858c939aa1a8afb6bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0f7fe050c131a21282f363d444b525960676e757c838a91989fa6adb4bbc2c9d0d7dee5ecf3fa01080f161d242b323940474e555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e353c434a51585f666d747b828990979ea5acb3bac1c8cfd6dde4eb1b"
+   ]
+  },
+  {
+   "name": "two_chunks",
+   "doc": "One byte over a generation: chunk 0 has 255 bytes, chunk 1 has 1.",
+   "msgType": 3,
+   "seq": 4,
+   "payload": "0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbec1c4c7cacdd0d3d6d9dcdfe2e5e8ebeef1f4f7fafd000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc0c3c6c9cccfd2d5d8dbdee1e4e7eaedf0f3f6f9fcff0205080b0e1114171a1d202326292c2f3235383b3e4144474a4d505356595c5f6265686b6e7174777a7d808386898c8f9295989b9ea1a4a7aaadb0b3b6b9bcbfc2c5c8cbced1d4d7dadde0e3e6e9eceff2f5f8fbfe",
+   "frames": [
+    "574603040002ff0104070a0d101316191c1f2225282b2e3134373a3d404346494c4f5255585b5e6164676a6d707376797c7f8285888b8e9194979a9da0a3a6a9acafb2b5b8bbbec1c4c7cacdd0d3d6d9dcdfe2e5e8ebeef1f4f7fafd000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc0c3c6c9cccfd2d5d8dbdee1e4e7eaedf0f3f6f9fcff0205080b0e1114171a1d202326292c2f3235383b3e4144474a4d505356595c5f6265686b6e7174777a7d808386898c8f9295989b9ea1a4a7aaadb0b3b6b9bcbfc2c5c8cbced1d4d7dadde0e3e6e9eceff2f5f8fb58",
+    "57460304010201fece"
+   ]
+  },
+  {
+   "name": "utf8_split_2byte",
+   "doc": "U+00E9 is c3 a9; c3 is the last byte of chunk 0, a9 starts chunk 1.",
+   "msgType": 3,
+   "seq": 5,
+   "payload": "6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161c3a9",
+   "frames": [
+    "574603050002ff6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161c3cb",
+    "57460305010201a90e"
+   ]
+  },
+  {
+   "name": "utf8_split_3byte",
+   "doc": "U+266A is e2 99 aa; e2 99 end chunk 0, aa starts chunk 1.",
+   "msgType": 3,
+   "seq": 6,
+   "payload": "61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161e299aa206f6b",
+   "frames": [
+    "574603060002ff61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161e29965",
+    "57460306010204aa206f6bad"
+   ]
+  },
+  {
+   "name": "max_sequence",
+   "doc": "Sequence at its maximum, 255; payload bytes at both extremes.",
+   "msgType": 3,
+   "seq": 255,
+   "payload": "00ff",
+   "frames": [
+    "574603ff00010200ffbb"
+   ]
+  }
+ ],
+ "rejects": [
+  {
+   "name": "bad_crc",
+   "reason": "crc",
+   "doc": "Valid frame with the CRC byte flipped.",
+   "frames": [
+    "574601010001012af9"
+   ]
+  },
+  {
+   "name": "bad_crc_payload",
+   "reason": "crc",
+   "doc": "Payload byte flipped, CRC left alone.",
+   "frames": [
+    "57460101000101aaf8"
+   ]
+  },
+  {
+   "name": "bad_magic",
+   "reason": "magic",
+   "doc": "First magic byte zeroed.",
+   "frames": [
+    "004601010001012af8"
+   ]
+  },
+  {
+   "name": "length_overrun_bad_crc",
+   "reason": "length",
+   "doc": "Length says 2 but only 1 payload byte present; CRC not recomputed.",
+   "frames": [
+    "574601010001022af8"
+   ]
+  },
+  {
+   "name": "length_too_big_valid_crc",
+   "reason": "length",
+   "doc": "Length says 2, one payload byte present, CRC VALID: only the exact-length check can reject this.",
+   "frames": [
+    "574601010001022ac7"
+   ]
+  },
+  {
+   "name": "length_too_small_valid_crc",
+   "reason": "length",
+   "doc": "Length says 0 but one payload byte present, CRC VALID.",
+   "frames": [
+    "574601010001002aed"
+   ]
+  },
+  {
+   "name": "index_equals_count",
+   "reason": "chunk",
+   "doc": "Chunk index 1 of 1, CRC valid.",
+   "frames": [
+    "574601010101000f"
+   ]
+  },
+  {
+   "name": "index_above_count",
+   "reason": "chunk",
+   "doc": "Chunk index 5 of 2, CRC valid.",
+   "frames": [
+    "574601010502009b"
+   ]
+  },
+  {
+   "name": "count_zero",
+   "reason": "chunk",
+   "doc": "Chunk count 0, CRC valid.",
+   "frames": [
+    "5746010100000071"
+   ]
+  }
+ ],
+ "strip": [
+  {
+   "name": "all_zero",
+   "doc": "One cell, black.",
+   "bytes": "000000",
+   "cells": [
+    [
+     0,
+     0,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "all_ff",
+   "doc": "One cell, white.",
+   "bytes": "ffffff",
+   "cells": [
+    [
+     255,
+     255,
+     255
+    ]
+   ]
+  },
+  {
+   "name": "channels_differ",
+   "doc": "R=0x12, G=0x80, B=0xfe: byte 0 is R, byte 1 is G, byte 2 is B.",
+   "bytes": "1280fe",
+   "cells": [
+    [
+     18,
+     128,
+     254
+    ]
+   ]
+  },
+  {
+   "name": "full_frame",
+   "doc": "24 cells = 72 bytes, the whole strip.",
+   "bytes": "0b30557a9fc4e90e33587da2c7ec11365b80a5caef14395e83a8cdf2173c6186abd0f51a3f6489aed3f81d42678cb1d6fb20456a8fb4d9fe23486d92b7dc01264b7095badf04294e",
+   "cells": [
+    [
+     11,
+     48,
+     85
+    ],
+    [
+     122,
+     159,
+     196
+    ],
+    [
+     233,
+     14,
+     51
+    ],
+    [
+     88,
+     125,
+     162
+    ],
+    [
+     199,
+     236,
+     17
+    ],
+    [
+     54,
+     91,
+     128
+    ],
+    [
+     165,
+     202,
+     239
+    ],
+    [
+     20,
+     57,
+     94
+    ],
+    [
+     131,
+     168,
+     205
+    ],
+    [
+     242,
+     23,
+     60
+    ],
+    [
+     97,
+     134,
+     171
+    ],
+    [
+     208,
+     245,
+     26
+    ],
+    [
+     63,
+     100,
+     137
+    ],
+    [
+     174,
+     211,
+     248
+    ],
+    [
+     29,
+     66,
+     103
+    ],
+    [
+     140,
+     177,
+     214
+    ],
+    [
+     251,
+     32,
+     69
+    ],
+    [
+     106,
+     143,
+     180
+    ],
+    [
+     217,
+     254,
+     35
+    ],
+    [
+     72,
+     109,
+     146
+    ],
+    [
+     183,
+     220,
+     1
+    ],
+    [
+     38,
+     75,
+     112
+    ],
+    [
+     149,
+     186,
+     223
+    ],
+    [
+     4,
+     41,
+     78
+    ]
+   ]
+  }
+ ],
+ "slots": {
+  "_doc": "Slot channel (docs/superpowers/specs/2026-12-12-wowify-slot-channel-design.md). body = kind(1) slot(2 BE) nonce(4 BE) crc8-of-those-7 (1) then, for kind 1, one protocol frame.",
+  "constants": {
+   "poolSize": 16384,
+   "prefixBytes": 8,
+   "kindFrame": 1,
+   "kindNoChange": 2,
+   "kindSession": 3,
+   "fontSize": 64,
+   "unitsPerEm": 1024,
+   "dataBase": 57344,
+   "advanceBase": 16,
+   "advanceScale": 16,
+   "otherAdvance": 512,
+   "calibrationLow": "!",
+   "calibrationHigh": "\"",
+   "trailer": "~",
+   "sessionFile": "session.ttf"
+  },
+  "names": [
+   {
+    "slot": 1,
+    "name": "s00001.ttf"
+   },
+   {
+    "slot": 42,
+    "name": "s00042.ttf"
+   },
+   {
+    "slot": 16384,
+    "name": "s16384.ttf"
+   }
+  ],
+  "bodies": [
+   {
+    "name": "no change",
+    "kind": 2,
+    "slot": 1,
+    "nonce": "0badcafe",
+    "frame": "",
+    "body": "0200010badcafe13"
+   },
+   {
+    "name": "frame in the last slot",
+    "kind": 1,
+    "slot": 16384,
+    "nonce": "deadbeef",
+    "frame": "574601010001012af8",
+    "body": "014000deadbeef63574601010001012af8"
+   },
+   {
+    "name": "frame, zero nonce",
+    "kind": 1,
+    "slot": 258,
+    "nonce": "00000000",
+    "frame": "574601010001012af8",
+    "body": "0101020000000032574601010001012af8"
+   },
+   {
+    "name": "session token",
+    "kind": 3,
+    "slot": 0,
+    "nonce": "a1b2c3d4",
+    "frame": "",
+    "body": "030000a1b2c3d443"
+   }
+  ],
+  "advances": [
+   {
+    "byte": 0,
+    "units": 256
+   },
+   {
+    "byte": 1,
+    "units": 272
+   },
+   {
+    "byte": 255,
+    "units": 4336
+   }
+  ]
+ }
+}

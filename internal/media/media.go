@@ -1,0 +1,33 @@
+// Package media is the companion's view of "what is playing": a Player
+// interface the engine consumes, and the pure session-selection rule. The
+// Windows implementation lives in package smtc.
+package media
+
+import (
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// Player reads and controls one media session.
+type Player interface {
+	// State returns the current state with the position extrapolated to now.
+	// It is the zero State{} when there is no session. It never blocks on the
+	// OS media session.
+	State(now time.Time) protocol.State
+	// Changes ticks after any change. Ticks are coalesced and the sender never
+	// blocks.
+	Changes() <-chan struct{}
+	// Do sends a transport command. It returns an error when the command is
+	// refused, unsupported, or does not finish in time.
+	Do(c protocol.Command) error
+	// Close releases the session. It is safe to call twice.
+	Close() error
+}
+
+// SessionInfo is what Select needs to know about one media session.
+type SessionInfo struct {
+	AppID      string
+	Playing    bool
+	LastPlayed time.Time
+}
