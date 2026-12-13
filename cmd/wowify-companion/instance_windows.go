@@ -86,7 +86,7 @@ func watchOpenRequests(onOpen func()) (stop func()) {
 			if err != nil || r != windows.WAIT_OBJECT_0+1 {
 				return // stop requested, or the wait failed
 			}
-			onOpen()
+			go safely(onOpen)
 		}
 	}()
 	var once sync.Once
