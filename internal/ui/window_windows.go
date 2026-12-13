@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -154,6 +153,8 @@ type window struct {
 	jobs chan job    // work for the model, in order
 	out  chan []byte // replies to post to the page
 	quit chan struct{}
+
+	modalBusy atomic.Bool // a modal action (a dialog) is running
 
 	signalOnce sync.Once
 	ready      chan error // receives nil once shown, or the reason it could not be
@@ -354,11 +355,7 @@ func (w *window) run(dir string) {
 func (w *window) protected(fn func() error) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			if we, ok := r.(webviewError); ok {
-				err = we.err
-			} else {
-				err = fmt.Errorf("window: %v", r)
-			}
+			err = w.asError(r)
 		}
 	}()
 	return fn()
@@ -378,7 +375,7 @@ func (w *window) create(dir string) error {
 	h, _, callErr := pCreateWindowExW.Call(0, uintptr(unsafe.Pointer(cn)), uintptr(unsafe.Pointer(tt)), wsStyle,
 		cwUseDefault, cwUseDefault, clientW, clientH, 0, 0, hinst, 0)
 	if h == 0 {
-		return fmt.Errorf("window: CreateWindowEx: %v", callErr)
+		return fmt.Errorf("window: CreateWindowEx: %w", callErr)
 	}
 	w.hwnd.Store(h)
 	w.place(h)
@@ -474,7 +471,10 @@ func (w *window) attach(h uintptr, dir string) error {
 	w.ctrl = wc.GetController()
 	view, err := w.ctrl.GetCoreWebView2()
 	if err != nil || view == nil {
-		return fmt.Errorf("window: no WebView: %v", err)
+		if err == nil {
+			return errors.New("window: no WebView")
+		}
+		return fmt.Errorf("window: no WebView: %w", err)
 	}
 	w.view = view
 
@@ -497,6 +497,9 @@ func (w *window) attach(h uintptr, dir string) error {
 func (w *window) asError(r any) error {
 	if we, ok := r.(webviewError); ok {
 		return we.err
+	}
+	if err, ok := r.(error); ok {
+		return fmt.Errorf("window: %w", err)
 	}
 	return fmt.Errorf("window: %v", r)
 }
@@ -545,7 +548,7 @@ func registerClass(hinst uintptr) error {
 		Icon: icon, IconSm: icon, Cursor: cursor, ClassName: cn,
 	}
 	if r, _, err := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&c))); r == 0 {
-		return fmt.Errorf("window: RegisterClassEx: %v", err)
+		return fmt.Errorf("window: RegisterClassEx: %w", err)
 	}
 	return nil
 }
@@ -706,95 +709,7 @@ func (w *window) onTheme(theme string) {
 	}
 }
 
-// ---- messages between the page and the model ----
-
-// submit queues one request from the page.
-func (w *window) submit(raw []byte) {
-	if len(raw) > maxRequest {
-		w.reply([]byte(badRequest))
-		return
-	}
-	var id struct {
-		ID json.RawMessage `json:"id"`
-	}
-	if json.Unmarshal(raw, &id) != nil || !isNumber(id.ID) {
-		id.ID = nil
-	}
-	w.enqueue(job{id: id.ID, run: func() []byte { return Handle(w.model, raw) }})
-}
-
-// job is one piece of work for the model. id is the request id to answer with
-// when the job panics; it is empty for jobs the page is not waiting on.
-type job struct {
-	id  json.RawMessage
-	run func() []byte
-}
-
-func (w *window) enqueue(j job) {
-	select {
-	case w.jobs <- j:
-	default:
-		id := "0"
-		if len(j.id) > 0 {
-			id = string(j.id)
-		}
-		w.reply([]byte(`{"id":` + id + `,"ok":false,"error":"busy"}`))
-	}
-}
-
-// switchPage asks the model for a page and pushes the result to the page.
-func (w *window) switchPage(page string) {
-	if page == "" {
-		return
-	}
-	arg, _ := json.Marshal(page)
-	w.enqueue(job{run: func() []byte {
-		w.model.Do("showPage", arg) // an unknown page name is the model's to refuse
-		return push(w.model)
-	}})
-}
-
-// work runs the model's side of the bridge, one request at a time.
-func (w *window) work() {
-	for {
-		select {
-		case j := <-w.jobs:
-			if b := j.safely(); b != nil {
-				w.reply(b)
-			}
-		case <-w.quit:
-			return
-		}
-	}
-}
-
-// safely runs the job. A panic in the model must not take the process down: it
-// becomes an error reply when the page is waiting for one, and nothing when not.
-func (j job) safely() (out []byte) {
-	defer func() {
-		if recover() != nil {
-			out = nil
-			if len(j.id) > 0 {
-				out = []byte(`{"id":` + string(j.id) + `,"ok":false,"error":"Something went wrong."}`)
-			}
-		}
-	}()
-	return j.run()
-}
-
-// reply hands a message to the window thread, which posts it to the page.
-func (w *window) reply(b []byte) {
-	if w.closing.Load() {
-		return
-	}
-	select {
-	case w.out <- b:
-		if h := w.hwnd.Load(); h != 0 {
-			pPostMessageW.Call(h, wmOut, 0, 0)
-		}
-	default:
-	}
-}
+// ---- replies to the page ----
 
 func (w *window) flush() {
 	for {
@@ -878,123 +793,4 @@ func windowProc(h, m, wp, lp uintptr) uintptr {
 	}
 	r, _, _ := pDefWindowProcW.Call(h, m, wp, lp)
 	return r
-}
-
-// ptrOf turns an address the system handed to a window procedure into a
-// pointer.
-func ptrOf(u uintptr) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&u)) }
-
-// openExternal opens a link in the default browser. Only the ones the bridge
-// has already checked reach here.
-func openExternal(u string) error {
-	errc := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		if windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED) == nil {
-			defer windows.CoUninitialize()
-		}
-		verb, _ := syscall.UTF16PtrFromString("open")
-		file, err := syscall.UTF16PtrFromString(u)
-		if err != nil {
-			errc <- err
-			return
-		}
-		errc <- windows.ShellExecute(0, verb, file, nil, nil, swShowNormal)
-	}()
-	return <-errc
-}
-
-// ---- COM event handlers the binding does not offer ----
-
-// vtable slots of the interfaces used below (declaration order in the SDK).
-const (
-	slotAddNavigationStarting = 7
-	slotAddNewWindowRequested = 44
-	slotPutRasterizationScale = 29
-	slotControllerClose       = 24
-	slotNavArgsGetURI         = 3
-	slotNavArgsPutCancel      = 8
-	slotNewWinArgsPutHandled  = 6
-	slotNewWinArgsGetURI      = 3
-	hresultENoInterface       = 0x80004002
-	handlerKindNavigation     = 1
-	handlerKindNewWindow      = 2
-)
-
-// callSlot calls a method of a COM object by its vtable slot.
-func callSlot(obj unsafe.Pointer, slot int, args ...uintptr) uintptr {
-	vtbl := *(**[64]uintptr)(obj)
-	r, _, _ := syscall.SyscallN(vtbl[slot], append([]uintptr{uintptr(obj)}, args...)...)
-	return r
-}
-
-// handler is a COM event handler object: a vtable pointer first, as COM
-// requires. One static object per kind serves every window, so nothing is
-// allocated or leaked per open.
-type handler struct {
-	vtbl *[4]uintptr
-	kind int
-}
-
-type eventHooks struct {
-	once      sync.Once
-	vtbl      [4]uintptr
-	navigate  handler
-	newWindow handler
-}
-
-var hooks eventHooks
-
-var (
-	iidUnknown    = windows.GUID{Data1: 0x00000000, Data2: 0, Data3: 0, Data4: [8]byte{0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
-	iidNavigation = windows.GUID{Data1: 0x9adbe429, Data2: 0xf36d, Data3: 0x432b, Data4: [8]byte{0x9d, 0xdc, 0xf8, 0x88, 0x1f, 0xbd, 0x76, 0xe3}}
-	iidNewWindow  = windows.GUID{Data1: 0xd4c185fe, Data2: 0xc81c, Data3: 0x4989, Data4: [8]byte{0x97, 0xaf, 0x2d, 0x3f, 0xa7, 0xab, 0x56, 0x51}}
-)
-
-func (e *eventHooks) install(view *edge.ICoreWebView2) {
-	e.once.Do(func() {
-		e.vtbl = [4]uintptr{
-			syscall.NewCallback(func(this, riid, out uintptr) uintptr {
-				g := (*windows.GUID)(ptrOf(riid))
-				if g == nil || out == 0 || (*g != iidUnknown && *g != iidNavigation && *g != iidNewWindow) {
-					return hresultENoInterface
-				}
-				*(*uintptr)(ptrOf(out)) = this
-				return 0
-			}),
-			syscall.NewCallback(func(this uintptr) uintptr { return 1 }), // static object: never freed
-			syscall.NewCallback(func(this uintptr) uintptr { return 1 }),
-			syscall.NewCallback(func(this, sender, args uintptr) uintptr {
-				h := (*handler)(ptrOf(this))
-				a := ptrOf(args)
-				switch h.kind {
-				case handlerKindNavigation:
-					if !navigationAllowed(readURI(a, slotNavArgsGetURI)) {
-						callSlot(a, slotNavArgsPutCancel, 1)
-					}
-				case handlerKindNewWindow:
-					callSlot(a, slotNewWinArgsPutHandled, 1) // no second window, ever
-				}
-				return 0
-			}),
-		}
-		e.navigate = handler{vtbl: &e.vtbl, kind: handlerKindNavigation}
-		e.newWindow = handler{vtbl: &e.vtbl, kind: handlerKindNewWindow}
-	})
-	var token int64
-	v := unsafe.Pointer(view)
-	callSlot(v, slotAddNavigationStarting, uintptr(unsafe.Pointer(&e.navigate)), uintptr(unsafe.Pointer(&token)))
-	callSlot(v, slotAddNewWindowRequested, uintptr(unsafe.Pointer(&e.newWindow)), uintptr(unsafe.Pointer(&token)))
-}
-
-// readURI reads the Uri property of an event-args object.
-func readURI(args unsafe.Pointer, slot int) string {
-	var p *uint16
-	if callSlot(args, slot, uintptr(unsafe.Pointer(&p))) != 0 || p == nil {
-		return ""
-	}
-	s := windows.UTF16PtrToString(p)
-	windows.CoTaskMemFree(unsafe.Pointer(p))
-	return s
 }

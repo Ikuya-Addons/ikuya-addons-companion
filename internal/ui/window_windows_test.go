@@ -68,3 +68,85 @@ func TestBusyReplyCarriesID(t *testing.T) {
 		t.Errorf("busy reply without id = %s", got)
 	}
 }
+
+// blockingModel holds the folder picker open until release is closed.
+type blockingModel struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingModel) Snapshot() any { return fakeSnap{Headline: "x"} }
+
+func (b *blockingModel) Do(action string, _ json.RawMessage) error {
+	if action == "pickFolder" {
+		b.entered <- struct{}{}
+		<-b.release
+	}
+	return nil
+}
+
+func nextReply(t *testing.T, w *window) string {
+	t.Helper()
+	select {
+	case b := <-w.out:
+		return string(b)
+	case <-time.After(3 * time.Second):
+		t.Fatal("no reply")
+		return ""
+	}
+}
+
+// A folder dialog that is open must not hold up the page's polls, and a second
+// dialog must not open beside the first.
+func TestModalActionDoesNotBlockWorker(t *testing.T) {
+	w := &window{jobs: make(chan job, 8), out: make(chan []byte, 8), quit: make(chan struct{})}
+	m := &blockingModel{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	w.model = m
+	done := make(chan struct{})
+	go func() { w.work(); close(done) }()
+
+	w.submit([]byte(`{"id":1,"action":"pickFolder"}`))
+	<-m.entered
+
+	w.submit([]byte(`{"id":2,"action":"snapshot"}`))
+	if got := nextReply(t, w); !strings.Contains(got, `"id":2`) || !strings.Contains(got, `"ok":true`) {
+		t.Errorf("poll while the dialog is open got %s", got)
+	}
+
+	w.submit([]byte(`{"id":3,"action":"pickFolder"}`))
+	if got := nextReply(t, w); !strings.Contains(got, `"id":3`) || !strings.Contains(got, "busy") {
+		t.Errorf("second dialog got %s", got)
+	}
+	select {
+	case <-m.entered:
+		t.Error("a second folder dialog was opened")
+	default:
+	}
+
+	close(m.release)
+	if got := nextReply(t, w); !strings.Contains(got, `"id":1`) || !strings.Contains(got, `"ok":true`) {
+		t.Errorf("dialog reply = %s", got)
+	}
+
+	// The slot is free again once the dialog has closed.
+	w.submit([]byte(`{"id":4,"action":"pickFolder"}`))
+	<-m.entered
+	if got := nextReply(t, w); !strings.Contains(got, `"id":4`) {
+		t.Errorf("later dialog reply = %s", got)
+	}
+	close(w.quit)
+	<-done
+}
+
+// A panic inside a modal action still answers the request and frees the slot.
+func TestModalActionPanicFreesSlot(t *testing.T) {
+	w := &window{jobs: make(chan job, 8), out: make(chan []byte, 8), quit: make(chan struct{})}
+	w.dispatch(job{id: json.RawMessage("7"), run: func() []byte { panic("dialog failure") }}, true)
+	if got := nextReply(t, w); !strings.Contains(got, `"id":7`) || !strings.Contains(got, `"ok":false`) {
+		t.Errorf("panicking dialog got %s", got)
+	}
+	w.dispatch(job{id: json.RawMessage("8"), run: func() []byte { return []byte(`{"id":8}`) }}, true)
+	if got := nextReply(t, w); got != `{"id":8}` {
+		t.Errorf("after a panic: %s", got)
+	}
+}
