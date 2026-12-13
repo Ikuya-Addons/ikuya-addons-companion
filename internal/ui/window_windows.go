@@ -154,7 +154,6 @@ type window struct {
 	out  chan []byte // replies to post to the page
 	quit chan struct{}
 
-
 	signalOnce sync.Once
 	ready      chan error // receives nil once shown, or the reason it could not be
 
