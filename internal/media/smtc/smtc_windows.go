@@ -43,8 +43,10 @@ type request struct {
 type player struct {
 	preferred string
 
-	mu   sync.Mutex
-	snap snapshot
+	mu       sync.Mutex
+	snap     snapshot
+	cover    []byte // never modified once published
+	coverGen uint64
 
 	changes chan struct{} // capacity 1
 	refresh chan struct{} // capacity 1; event handlers only do a non-blocking send
@@ -106,6 +108,15 @@ func (p *player) State(now time.Time) protocol.State {
 		CanRepeat:  s.canRep,
 		Source:     s.source,
 	}
+}
+
+// Cover returns the selected session's cover, an image file as the app
+// published it (nil when there is none), and a number that grows each time the
+// picture changes. It never blocks on the OS media session.
+func (p *player) Cover() ([]byte, uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cover, p.coverGen
 }
 
 func durationMs(d time.Duration) uint32 {
@@ -180,6 +191,9 @@ func (p *player) run(ready chan<- error) {
 
 	ticker := time.NewTicker(safetyReload)
 	defer ticker.Stop()
+	w.recheck = time.NewTimer(time.Hour)
+	w.recheck.Stop()
+	defer w.recheck.Stop()
 	w.step(func() error { return w.reload(false, true) })
 	for {
 		select {
@@ -192,7 +206,14 @@ func (p *player) run(ready chan<- error) {
 			w.step(func() error { return w.reload(changed, changed) })
 		case <-ticker.C:
 			changed := p.sessionsChanged.Swap(false)
+			w.rereadCover = true
 			w.step(func() error { return w.reload(changed, true) })
+		case <-w.recheck.C:
+			w.rereadCover = true
+			w.step(func() error { return w.reload(false, false) })
+			if w.recheckStep++; w.recheckStep < len(coverRechecks) {
+				w.recheck.Reset(coverRechecks[w.recheckStep])
+			}
 		case req := <-p.reqs:
 			req.reply <- w.execute(req)
 		}
@@ -209,6 +230,11 @@ type worker struct {
 	curID    string
 	curSubs  []subscription
 	lastSnap snapshot
+
+	cover       coverState
+	rereadCover bool        // read the cover on the next reload even for the same track
+	recheck     *time.Timer // fires when the cover is due another read
+	recheckStep int         // index into coverRechecks of the armed read
 
 	// Last subscription failures, kept so they are not silent; each is
 	// retried on the next reload.
@@ -416,6 +442,7 @@ func (w *worker) read(s *winSession, appID string) (snapshot, error) {
 			snap.title, _ = props.GetTitle()
 			snap.artist, _ = props.GetArtist()
 			snap.album, _ = props.GetAlbumTitle()
+			w.readCover(props, trackKey(snap))
 			props.Release()
 		}
 		op.Release()
@@ -480,11 +507,35 @@ func (w *worker) read(s *winSession, appID string) (snapshot, error) {
 	return snap, nil
 }
 
+// readCover reads the track's cover when the track changed since the last
+// read, or when a re-read is due. A new track arms the re-reads.
+func (w *worker) readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProperties, key string) {
+	newTrack := key != w.cover.key
+	if !newTrack && !w.rereadCover {
+		return
+	}
+	w.rereadCover = false
+	var data []byte
+	err := safely(func() (err error) {
+		data, err = readCover(props)
+		return err
+	})
+	w.cover.apply(key, data, err == nil)
+	if newTrack && w.recheck != nil {
+		w.recheckStep = 0
+		w.recheck.Reset(coverRechecks[0])
+	}
+}
+
 func (w *worker) publish(s snapshot) {
 	w.lastSnap = s
+	if !s.present {
+		w.cover.apply("", nil, true)
+	}
 	w.p.mu.Lock()
-	changed := snapshotsDiffer(w.p.snap, s)
+	changed := snapshotsDiffer(w.p.snap, s) || w.p.coverGen != w.cover.gen
 	w.p.snap = s
+	w.p.cover, w.p.coverGen = w.cover.data, w.cover.gen
 	w.p.mu.Unlock()
 	if changed {
 		select {

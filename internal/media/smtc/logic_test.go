@@ -113,3 +113,49 @@ func TestSessionDead(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverStateGenerationFollowsThePicture(t *testing.T) {
+	var c coverState
+	c.apply("a", []byte{1}, true)
+	if c.gen != 1 || string(c.data) != "\x01" {
+		t.Fatalf("first picture: %+v", c)
+	}
+	c.apply("a", []byte{1}, true) // read again, same bytes
+	c.apply("b", []byte{1}, true) // next track, same album
+	if c.gen != 1 || c.key != "b" {
+		t.Fatalf("an unchanged picture is a new generation: %+v", c)
+	}
+	c.apply("b", []byte{2}, true) // the picture arrived after the title
+	if c.gen != 2 {
+		t.Fatalf("late picture: %+v", c)
+	}
+	c.apply("b", nil, true) // the app stopped publishing one
+	if c.gen != 3 || c.data != nil {
+		t.Fatalf("no picture: %+v", c)
+	}
+	c.apply("b", nil, true)
+	if c.gen != 3 {
+		t.Fatalf("still no picture: %+v", c)
+	}
+}
+
+func TestCoverStateFailedRead(t *testing.T) {
+	var c coverState
+	c.apply("a", []byte{1}, true)
+	c.apply("a", nil, false) // same track: keep what was read
+	if c.gen != 1 || c.data == nil {
+		t.Fatalf("a failed re-read dropped the picture: %+v", c)
+	}
+	c.apply("b", nil, false) // new track: the old picture is not this track's
+	if c.gen != 2 || c.data != nil || c.key != "b" {
+		t.Fatalf("a failed read kept another track's picture: %+v", c)
+	}
+}
+
+func TestTrackKeySeparatesFields(t *testing.T) {
+	a := trackKey(snapshot{source: "s", title: "ab", artist: "c"})
+	b := trackKey(snapshot{source: "s", title: "a", artist: "bc"})
+	if a == b {
+		t.Fatal("different tracks share a key")
+	}
+}

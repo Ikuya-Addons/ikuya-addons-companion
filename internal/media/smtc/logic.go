@@ -1,6 +1,9 @@
 package smtc
 
-import "time"
+import (
+	"bytes"
+	"time"
+)
 
 // snapshot is the cached view of the selected session. It holds only plain
 // values, so State never touches WinRT.
@@ -73,4 +76,45 @@ func protocolRepeat(v int32) byte {
 // with a nil error is a live app that reports nothing there.
 func sessionDead(playbackErr, timelineErr error) bool {
 	return playbackErr != nil || timelineErr != nil
+}
+
+// coverRechecks is when the cover is read again after a track change. Apps
+// often publish the new picture a moment after the new title, without a
+// further event the two could be told apart by.
+var coverRechecks = []time.Duration{time.Second, 3 * time.Second}
+
+// maxCoverBytes bounds the picture a media app may hand over.
+const maxCoverBytes = 4 << 20
+
+// trackKey names a track for the cover reader: the cover is read when it
+// changes.
+func trackKey(s snapshot) string {
+	return s.source + "\x00" + s.title + "\x00" + s.artist + "\x00" + s.album
+}
+
+// coverState is the cover last read and the track it was read for. gen grows
+// each time the picture's bytes change, so a consumer can tell a new picture
+// from a repeat without comparing them.
+type coverState struct {
+	key  string
+	data []byte
+	gen  uint64
+}
+
+// apply records the result of reading the cover for the track named key. A
+// failed read (ok false) keeps the picture when the track is the same and
+// drops it when the track changed, so a cover is never carried over to a track
+// it was not read for.
+func (c *coverState) apply(key string, data []byte, ok bool) {
+	if !ok {
+		if key == c.key {
+			return
+		}
+		data = nil
+	}
+	c.key = key
+	if !bytes.Equal(c.data, data) {
+		c.data = data
+		c.gen++
+	}
 }
