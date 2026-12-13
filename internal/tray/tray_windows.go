@@ -188,8 +188,12 @@ type Options struct {
 
 // Notify shows a balloon from the tray icon. It is safe from any goroutine and
 // does nothing before Run has created its window or after Run has returned.
-// A click on the balloon calls OnActivate.
+// A click on the balloon calls OnActivate. A notification with no title and no
+// text is ignored.
 func Notify(title, text string) {
+	if title == "" && text == "" {
+		return
+	}
 	mu.Lock()
 	t, h := cur, curHwnd
 	if t == nil || h == 0 {

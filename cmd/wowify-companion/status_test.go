@@ -43,3 +43,40 @@ func TestLongTitleFitsTooltip(t *testing.T) {
 		t.Fatal(tip)
 	}
 }
+
+func TestTooltipTextAddsTheUpdateSuffix(t *testing.T) {
+	if got := tooltipText("Waiting for World of Warcraft", false); got != "Waiting for World of Warcraft" {
+		t.Fatalf("no update: %q", got)
+	}
+	if got := tooltipText("Linked — Song", true); got != "Linked — Song (update available)" {
+		t.Fatalf("update: %q", got)
+	}
+}
+
+func TestTooltipTextKeepsTheSuffixWithinTheLimit(t *testing.T) {
+	long := statusText(engine.Status{Phase: engine.Linked, Title: strings.Repeat("Z", 400)})
+	got := tooltipText(long, true)
+	if n := len(utf16.Encode([]rune(got))); n > tray.TooltipMax {
+		t.Fatalf("%d units", n)
+	}
+	if !strings.HasSuffix(got, " (update available)") || !strings.Contains(got, "…") {
+		t.Fatalf("suffix lost or no ellipsis: %q", got)
+	}
+	if !strings.HasPrefix(got, "Linked — ZZZ") {
+		t.Fatalf("prefix lost: %q", got)
+	}
+	// What the tray does with it must not cut the suffix off.
+	if tray.TruncateTooltip(got) != got {
+		t.Fatalf("the tray would shorten it again: %q", tray.TruncateTooltip(got))
+	}
+}
+
+func TestTooltipTextWithMultiUnitRunes(t *testing.T) {
+	got := tooltipText(strings.Repeat("😀", 100), true)
+	if n := len(utf16.Encode([]rune(got))); n > tray.TooltipMax {
+		t.Fatalf("%d units", n)
+	}
+	if !strings.HasSuffix(got, " (update available)") {
+		t.Fatal(got)
+	}
+}

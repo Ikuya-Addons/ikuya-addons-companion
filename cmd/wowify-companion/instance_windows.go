@@ -52,8 +52,15 @@ func signalRunningInstance() bool {
 	return windows.SetEvent(h) == nil
 }
 
-// watchOpenRequests creates the open-request event and calls onOpen on a
-// goroutine each time another launch signals it. stop ends the goroutine and
+// safely runs f and swallows a panic: the handler is the window, which must
+// never take the program down.
+func safely(f func()) {
+	defer func() { _ = recover() }()
+	f()
+}
+
+// watchOpenRequests creates the open-request event and calls onOpen on its
+// own goroutine each time another launch signals it. stop ends the goroutine and
 // closes the handles; it is safe to call more than once.
 func watchOpenRequests(onOpen func()) (stop func()) {
 	name, err := windows.UTF16PtrFromString(openEventName)

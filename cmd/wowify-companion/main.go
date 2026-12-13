@@ -1,22 +1,41 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/windows"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/app"
 	"github.com/wowify/wowify/companion/internal/applog"
+	"github.com/wowify/wowify/companion/internal/autostart"
 	"github.com/wowify/wowify/companion/internal/capture"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/media/smtc"
 	"github.com/wowify/wowify/companion/internal/tray"
+	"github.com/wowify/wowify/companion/internal/ui"
+	"github.com/wowify/wowify/companion/internal/update"
 	"github.com/wowify/wowify/companion/internal/version"
 	"github.com/wowify/wowify/companion/internal/wow"
+)
+
+const (
+	instanceWait   = 5 * time.Second // after an update, for the old process to let go
+	instanceStep   = 100 * time.Millisecond
+	signalWait     = time.Second
+	windowCloseMax = 3 * time.Second
+	firstRunDelay  = 300 * time.Millisecond // lets the tray icon appear first
 )
 
 func main() { os.Exit(run()) }
@@ -24,24 +43,35 @@ func main() { os.Exit(run()) }
 func run() int {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	trace := flag.Bool("trace", false, "log one line per answer (for measuring; off by default so the log stays small)")
+	updated := flag.Bool("updated", false, "set by the updater on the new program it starts")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("wowify-companion %s\n", version.String())
 		return 0
 	}
 
-	// 1. one instance per user session
-	mutex, held, err := acquireInstance()
-	if err != nil {
+	// 1. one instance per user session. After an update the old process may
+	// still be exiting, so wait for it to let go before calling this "running".
+	wait := time.Duration(0)
+	if *updated {
+		wait = instanceWait
+	}
+	var mutex windows.Handle
+	held, err := waitForInstance(func() (bool, error) {
+		h, ok, err := acquireInstance()
+		if ok {
+			mutex = h
+		}
+		return ok, err
+	}, wait, instanceStep, time.Sleep)
+	switch {
+	case err != nil:
 		fmt.Fprintf(os.Stderr, "wowify-companion: single-instance guard: %v\n", err)
-	} else if !held {
-		signalRunningInstance() // the running one opens its window
+	case !held:
+		signalWithRetry(signalRunningInstance, signalWait, instanceStep, time.Sleep) // the running one opens its window
 		return 0
-	} else {
+	default:
 		defer releaseInstance(mutex)
-		// Later launches signal here; the handler is filled in with the window.
-		stop := watchOpenRequests(func() {})
-		defer stop()
 	}
 
 	// 2. strip coordinates must be physical pixels
@@ -52,78 +82,281 @@ func run() int {
 	logger, logPath, closeLog := openLog(cfgPath)
 	defer closeLog()
 	logger("wowify-companion %s starting", version.String())
+	if *updated {
+		logger("updated to %s", version.String())
+	}
+	if exe, err := ownExe(); err == nil {
+		update.CleanupOld(exe)
+	}
 	if dpiErr != nil {
 		logger("main: %v", dpiErr)
 	}
 	tray.Log = logger
 
 	// 4. config
+	existed := config.Exists(cfgPath)
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		logger("main: %v; using defaults", err)
 		cfg = config.Config{}
 	}
+	store := config.NewStore(cfgPath, cfg)
 
-	// 5. capturer
-	capt, err := capture.New(cfg.CaptureMethod)
-	if err != nil {
-		logger("main: %v; using the default method", err)
-		capt, err = capture.New("")
-		if err != nil {
-			logger("main: capture unavailable: %v", err)
-			return 1
-		}
-	}
-	defer func() {
-		if c, ok := capt.(interface{ Close() error }); ok {
-			_ = c.Close()
-		}
-	}()
-
-	// 6. engine
+	// 5. the link engine, rebuilt by Restart when the settings change
 	var traceLog func(string, ...any)
 	if *trace {
 		traceLog = logger
 	}
-	eng := engine.New(engine.Deps{
-		Trace:   traceLog,
-		Windows: wow.Windows,
-		Capture: capt,
-		Player:  func() (media.Player, error) { return smtc.New(cfg.PreferredApp) },
-		LinkDir: func() (string, error) { return wow.ResolveAddonDir(cfg, wow.RegistryInstall, wow.UninstallInstall) },
-		Now:     time.Now,
-		Log:     logger,
+	host := newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, traceLog, logger) }, logger)
+	host.Restart()
+
+	// 6. the window and what drives it
+	var (
+		updateNotice atomic.Bool // the last notification was the update one
+		quit         func()
+	)
+	op := &opener{
+		installed: ui.RuntimeInstalled,
+		open:      ui.Open,
+		box:       showRuntimeMissingBox,
+		logf:      logger,
+	}
+	openLogFile := func() error {
+		if logPath == "" {
+			return errors.New("there is no log file to open")
+		}
+		return openFile(logPath)
+	}
+	swapper := update.Swapper{}
+	client := &update.Client{}
+	a := app.New(app.Deps{
+		Store:   store,
+		Version: version.String(),
+		Status: func() engine.Status {
+			st, _ := host.Status()
+			return st
+		},
+		Detect: func(c config.Config) (string, bool) {
+			return wow.DetectInstall(c, wow.RegistryInstall, wow.UninstallInstall)
+		},
+		Validate:   wow.ValidateInstall,
+		AddonDir:   wow.AddonDirFor,
+		Inspect:    addon.Inspect,
+		Install:    addon.Install,
+		Latest:     client.Latest,
+		Fetch:      client.Fetch,
+		Swap:       swapper.Swap,
+		Writable:   swapper.Writable,
+		Autostart:  osAutostart{},
+		PickFolder: pickFolder,
+		OpenLog:    openLogFile,
+		Restart:    host.Restart,
+		Quit:       func() { quit() },
+		Notify: func(title, text string) {
+			updateNotice.Store(true)
+			tray.Notify(title, text)
+		},
+		WindowOpen: ui.IsOpen,
+		Now:        time.Now,
+		TempDir: func() (string, error) {
+			if cfgPath == "" {
+				return "", errors.New("no per-user folder is available")
+			}
+			dir := filepath.Dir(cfgPath)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return "", err
+			}
+			return os.MkdirTemp(dir, "update-")
+		},
+		RemoveAll: os.RemoveAll,
+		Log:       logger,
 	})
+	op.model = appModel{a}
 
-	// 7. runner
-	quit := make(chan struct{})
-	stopped := make(chan struct{})
-	go runner(eng, logger, quit, stopped)
+	tickStop := make(chan struct{})
+	tickDone := make(chan struct{})
+	go tickLoop(a, logger, tickStop, tickDone)
 
-	// 8. tray, on this goroutine's behalf, until Quit
+	// A later launch asks this one to open its window. The request event is
+	// created only now that the window can open; a launch that comes earlier
+	// retries for a moment.
+	stopWatch := func() {}
+	if held {
+		stopWatch = watchOpenRequests(func() { op.Open("") })
+	}
+
+	// Shutdown, once: stop the ticker, close the window, stop the request
+	// watcher, stop the engine. The tray icon goes after, when its loop ends.
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			op.Close()
+			close(tickStop)
+			<-tickDone
+			ui.Close()
+			for i := 0; i < int(windowCloseMax/instanceStep) && ui.IsOpen(); i++ {
+				time.Sleep(instanceStep)
+			}
+			stopWatch()
+			host.Stop()
+		})
+	}
+	quit = func() {
+		shutdown()
+		tray.Quit()
+	}
+
+	// 7. first run: open the window once the tray icon is up
+	if shouldOpenOnStart(existed, cfg) {
+		go func() {
+			select {
+			case <-time.After(firstRunDelay):
+				op.Open("")
+			case <-tickStop:
+			}
+		}()
+	}
+
+	// 8. tray, until Quit
 	items := []tray.Item{
+		{Label: "Open WoWify", OnClick: func() { go op.Open("") }},
 		{Label: "Open log", OnClick: func() {
 			if logPath == "" {
 				return // no log file to open
 			}
-			if err := openFile(logPath); err != nil {
+			if err := openLogFile(); err != nil {
 				logger("main: open log: %v", err)
 			}
 		}},
 		{Label: "Quit", OnClick: func() {
 			logger("main: Quit chosen from the tray menu")
-			tray.Quit()
+			go quit()
 		}},
 	}
-	trayErr := tray.Run(iconICO, func() string { return statusText(eng.Status()) }, items)
-	close(quit)
-	<-stopped
+	status := func() string {
+		var s string
+		switch st, ok := host.Status(); {
+		case ok:
+			s = statusText(st)
+		case host.Unavailable():
+			s = statusUnavailable
+		default:
+			s = statusText(engine.Status{})
+		}
+		return tooltipText(s, a.Snapshot().Update.State == "available")
+	}
+	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnActivate: func() {
+		page := ""
+		if updateNotice.Swap(false) {
+			page = "updates" // the click was on the update notification
+		}
+		op.Open(page)
+	}})
+	shutdown()
 	if trayErr != nil {
 		logger("main: tray: %v", trayErr)
 		return 1
 	}
 	logger("wowify-companion stopped")
 	return 0
+}
+
+// ownExe is the path of the running program with links resolved.
+func ownExe() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
+}
+
+// buildEngine makes the capturer and the engine from the current settings. The
+// returned function releases what the engine used once its runner has ended.
+// The music app and the game folder are read from the store when the engine
+// asks for them, so a change takes effect without waiting for a rebuild.
+func buildEngine(store *config.Store, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
+	cfg := store.Get()
+	capt, err := capture.New(cfg.CaptureMethod)
+	if err != nil {
+		logf("main: %v; using the default method", err)
+		capt, err = capture.New("")
+		if err != nil {
+			return nil, nil, fmt.Errorf("capture unavailable: %w", err)
+		}
+	}
+	var (
+		pm   sync.Mutex
+		last media.Player // the newest player; the engine closes it itself when the game goes
+	)
+	eng := engine.New(engine.Deps{
+		Trace:   trace,
+		Windows: wow.Windows,
+		Capture: capt,
+		Player: func() (media.Player, error) {
+			p, err := smtc.New(store.Get().PreferredApp)
+			if err == nil {
+				pm.Lock()
+				last = p
+				pm.Unlock()
+			}
+			return p, err
+		},
+		LinkDir: func() (string, error) {
+			return wow.ResolveAddonDir(store.Get(), wow.RegistryInstall, wow.UninstallInstall)
+		},
+		Now: time.Now,
+		Log: logf,
+	})
+	release := func() {
+		pm.Lock()
+		p := last
+		last = nil
+		pm.Unlock()
+		if p != nil {
+			_ = p.Close() // safe when the engine already closed it
+		}
+		if c, ok := capt.(interface{ Close() error }); ok {
+			_ = c.Close()
+		}
+	}
+	return eng, release, nil
+}
+
+// appModel adapts app.App to ui.Model.
+type appModel struct{ a *app.App }
+
+func (m appModel) Snapshot() any { return m.a.Snapshot() }
+func (m appModel) Do(action string, arg json.RawMessage) error {
+	return m.a.Do(action, arg)
+}
+
+// osAutostart is app.Autostart over the Run registry value.
+type osAutostart struct{}
+
+func (osAutostart) Enabled() (bool, error) { return autostart.Enabled() }
+func (osAutostart) Set(on bool) error      { return autostart.Set(on) }
+
+// tickLoop gives the app its once-a-second tick until quit is closed.
+func tickLoop(a *app.App, logf func(string, ...any), quit <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	var reported atomic.Bool
+	for {
+		select {
+		case <-quit:
+			return
+		case <-t.C:
+			func() {
+				defer func() {
+					if r := recover(); r != nil && reported.CompareAndSwap(false, true) {
+						logf("main: app tick panic: %v\n%s", r, debug.Stack())
+					}
+				}()
+				a.Tick()
+			}()
+		}
+	}
 }
 
 // openLog opens the log next to the config, under %APPDATA%\WoWify, and

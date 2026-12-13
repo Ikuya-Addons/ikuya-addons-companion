@@ -1,6 +1,11 @@
 package main
 
-import "github.com/wowify/wowify/companion/internal/engine"
+import (
+	"unicode/utf16"
+
+	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/tray"
+)
 
 const (
 	statusAsleep  = "Waiting for World of Warcraft"
@@ -26,3 +31,35 @@ func statusText(s engine.Status) string {
 	}
 	return statusLinked + s.Title
 }
+
+// statusUnavailable is shown when the link engine could not be built (for
+// example the capture method failed); the details are in the log.
+const statusUnavailable = "The link could not start (see the log)"
+
+const updateSuffix = " (update available)"
+
+// tooltipText is the tray tooltip: the status, plus a note when an update is
+// ready. The status is shortened first so the note always fits within the
+// tooltip limit the tray enforces.
+func tooltipText(status string, updateAvailable bool) string {
+	if !updateAvailable {
+		return status
+	}
+	room := tray.TooltipMax - units(updateSuffix)
+	if units(status) > room {
+		used := 0
+		var out []rune
+		for _, r := range status {
+			w := units(string(r))
+			if used+w > room-1 { // one unit for the ellipsis
+				break
+			}
+			out = append(out, r)
+			used += w
+		}
+		status = string(out) + "…"
+	}
+	return status + updateSuffix
+}
+
+func units(s string) int { return len(utf16.Encode([]rune(s))) }
