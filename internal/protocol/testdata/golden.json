@@ -19,9 +19,19 @@
     "durationMs": 215000, "positionMs": 12345, "shuffle": false, "repeat": 1,
     "liked": true, "volume": 50, "canSeek": true, "canNext": true,
     "canPrev": false, "canLike": true, "artSlot": 7, "source": "linkcheck",
-    "canShuffle": true, "canRepeat": true
+    "canShuffle": true, "canRepeat": true, "queueRev": 5
   },
-  "bytes": [1,1,1,2,0,14,90,97,197,188,195,179,197,130,196,135,32,226,153,170,3,0,10,68,101,101,112,32,65,110,118,105,108,4,0,0,5,0,3,71,216,6,0,0,48,57,7,0,8,1,9,1,10,50,11,1,12,1,13,0,14,1,15,7,16,0,9,108,105,110,107,99,104,101,99,107,17,1,18,1]
+  "bytes": [1,1,1,2,0,14,90,97,197,188,195,179,197,130,196,135,32,226,153,170,3,0,10,68,101,101,112,32,65,110,118,105,108,4,0,0,5,0,3,71,216,6,0,0,48,57,7,0,8,1,9,1,10,50,11,1,12,1,13,0,14,1,15,7,16,0,9,108,105,110,107,99,104,101,99,107,17,1,18,1,19,5]
+ },
+ "queue": {
+  "_doc": "MsgQueue body (protocol.EncodeQueue / Protocol.DecodeQueue): rev, count, then per track title and artist (u16 length + UTF-8, clipped to 48 and 32 bytes with a trailing ellipsis, never inside a rune) and durationMs u32 BE. The first title is 30 x U+017C (60 bytes) and arrives as 22 of them plus the ellipsis (47 bytes).",
+  "rev": 3,
+  "tracks": [
+   {"title": "żżżżżżżżżżżżżżżżżżżżżżżżżżżżżż", "artist": "Deep Anvil", "durationMs": 215000},
+   {"title": "Moonwell Static", "artist": "Ünïcode Artist", "durationMs": 61000}
+  ],
+  "clipped": [{"title": "żżżżżżżżżżżżżżżżżżżżżż…", "artist": "Deep Anvil", "durationMs": 215000}],
+  "bytes": [3,2,0,47,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,197,188,226,128,166,0,10,68,101,101,112,32,65,110,118,105,108,0,3,71,216,0,15,77,111,111,110,119,101,108,108,32,83,116,97,116,105,99,0,16,195,156,110,195,175,99,111,100,101,32,65,114,116,105,115,116,0,0,238,72]
  },
  "commands": [
   {"name": "play", "id": 1, "arg": 0, "hex": "01"},
@@ -31,9 +41,11 @@
   {"name": "seek 90000", "id": 5, "arg": 90000, "hex": "0500015f90"},
   {"name": "seek 0", "id": 5, "arg": 0, "hex": "0500000000"},
   {"name": "shuffle on", "id": 6, "arg": 1, "hex": "0601"},
-  {"name": "repeat one", "id": 7, "arg": 2, "hex": "0702"}
+  {"name": "repeat one", "id": 7, "arg": 2, "hex": "0702"},
+  {"name": "like on", "id": 8, "arg": 1, "hex": "0801"},
+  {"name": "like off", "id": 8, "arg": 0, "hex": "0800"}
  ],
- "commandRejects": ["", "00", "08", "05000001", "0602", "0703", "0100"],
+ "commandRejects": ["", "00", "08", "0802", "080101", "09", "05000001", "0602", "0703", "0100"],
  "frames": [
   {
    "name": "empty_payload",

@@ -16,6 +16,7 @@ const (
 	CmdSeek    byte = 0x05 // arg: position in ms, u32 big-endian
 	CmdShuffle byte = 0x06 // arg: 0 off, 1 on
 	CmdRepeat  byte = 0x07 // arg: 0 off, 1 all, 2 one
+	CmdLike    byte = 0x08 // arg: 0 unlike, 1 like
 )
 
 // Command is a decoded MsgCommand payload. Arg is zero for commands without
@@ -26,7 +27,7 @@ type Command struct {
 }
 
 // ParseCommand decodes a MsgCommand payload. Layouts: play/pause/next/prev are
-// [id]; seek is [id, ms u32 BE]; shuffle is [id, 0|1]; repeat is [id, 0|1|2].
+// [id]; seek is [id, ms u32 BE]; shuffle and like are [id, 0|1]; repeat is [id, 0|1|2].
 // Unknown ids, wrong lengths and out-of-range arguments are errors.
 func ParseCommand(payload []byte) (Command, error) {
 	if len(payload) == 0 {
@@ -38,7 +39,7 @@ func ParseCommand(payload []byte) (Command, error) {
 	case CmdPlay, CmdPause, CmdNext, CmdPrev:
 	case CmdSeek:
 		want = 4
-	case CmdShuffle, CmdRepeat:
+	case CmdShuffle, CmdRepeat, CmdLike:
 		want = 1
 	default:
 		return Command{}, fmt.Errorf("command: unknown id 0x%02x", id)
@@ -53,6 +54,11 @@ func ParseCommand(payload []byte) (Command, error) {
 	case CmdShuffle:
 		if body[0] > 1 {
 			return Command{}, fmt.Errorf("command shuffle: argument %d out of range", body[0])
+		}
+		c.Arg = uint32(body[0])
+	case CmdLike:
+		if body[0] > 1 {
+			return Command{}, fmt.Errorf("command like: argument %d out of range", body[0])
 		}
 		c.Arg = uint32(body[0])
 	case CmdRepeat:
@@ -70,7 +76,7 @@ func EncodeCommand(c Command) []byte {
 	switch c.ID {
 	case CmdSeek:
 		return binary.BigEndian.AppendUint32([]byte{c.ID}, c.Arg)
-	case CmdShuffle, CmdRepeat:
+	case CmdShuffle, CmdRepeat, CmdLike:
 		return []byte{c.ID, byte(c.Arg)}
 	}
 	return []byte{c.ID}

@@ -33,6 +33,7 @@ type stateGolden struct {
 			Source     string `json:"source"`
 			CanShuffle bool   `json:"canShuffle"`
 			CanRepeat  bool   `json:"canRepeat"`
+			QueueRev   uint8  `json:"queueRev"`
 		} `json:"fields"`
 		Bytes []int `json:"bytes"`
 	} `json:"state"`
@@ -60,7 +61,7 @@ func TestEncodeStateGolden(t *testing.T) {
 		DurationMs: f.DurationMs, PositionMs: f.PositionMs, Shuffle: f.Shuffle, Repeat: f.Repeat,
 		Liked: f.Liked, Volume: f.Volume, CanSeek: f.CanSeek, CanNext: f.CanNext,
 		CanPrev: f.CanPrev, CanLike: f.CanLike, ArtSlot: f.ArtSlot, Source: f.Source,
-		CanShuffle: f.CanShuffle, CanRepeat: f.CanRepeat,
+		CanShuffle: f.CanShuffle, CanRepeat: f.CanRepeat, QueueRev: f.QueueRev,
 	})
 	if f.ArtSlot == 0 {
 		t.Fatal("golden state vector must name an art slot")

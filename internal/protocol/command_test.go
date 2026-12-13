@@ -66,7 +66,7 @@ func TestCommandRejects(t *testing.T) {
 }
 
 func TestCommandConstants(t *testing.T) {
-	want := []byte{CmdPlay, CmdPause, CmdNext, CmdPrev, CmdSeek, CmdShuffle, CmdRepeat}
+	want := []byte{CmdPlay, CmdPause, CmdNext, CmdPrev, CmdSeek, CmdShuffle, CmdRepeat, CmdLike}
 	for i, v := range want {
 		if v != byte(i+1) {
 			t.Errorf("command %d has id %d", i+1, v)

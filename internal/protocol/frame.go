@@ -52,6 +52,11 @@ const (
 	MsgState   byte = 0x03 // companion to addon: serialized player state
 	// MsgRequest is addon to companion: "answer me in slot S" (u32 big-endian).
 	MsgRequest byte = 0x04
+	// MsgQueueRequest is addon to companion: "answer with the queue in slot
+	// S", the payload the same as MsgRequest's.
+	MsgQueueRequest byte = 0x05
+	// MsgQueue is companion to addon: the upcoming tracks, see EncodeQueue.
+	MsgQueue byte = 0x06
 )
 
 // Frame is one encoded frame, at most FrameBytes long.

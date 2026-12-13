@@ -29,6 +29,7 @@ type State struct {
 	Source     string
 	CanShuffle bool
 	CanRepeat  bool
+	QueueRev   uint8 // changes whenever the upcoming-track list may have changed
 }
 
 const stateVersion = 1
@@ -43,15 +44,26 @@ const ellipsis = "…"
 
 // clip returns s cut to at most MaxTextBytes bytes, ending in an ellipsis when
 // it was cut. The cut never splits a UTF-8 sequence.
-func clip(s string) string {
-	if len(s) <= MaxTextBytes {
+func clip(s string) string { return clipTo(s, MaxTextBytes) }
+
+// clipTo is clip with the limit as a parameter.
+func clipTo(s string, limit int) string {
+	if len(s) <= limit {
 		return s
 	}
-	n := MaxTextBytes - len(ellipsis)
+	n := limit - len(ellipsis)
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
 	return s[:n] + ellipsis
+}
+
+// appendString appends v clipped to limit bytes, as a u16 big-endian length
+// and the bytes: the string form of a state field without its tag.
+func appendString(b []byte, v string, limit int) []byte {
+	v = clipTo(v, limit)
+	b = append(b, byte(len(v)>>8), byte(len(v)))
+	return append(b, v...)
 }
 
 // EncodeState serializes s as a MsgState body. Text longer than MaxTextBytes
@@ -66,9 +78,8 @@ func EncodeState(s State) []byte {
 		b = append(b, tag, x)
 	}
 	str := func(tag byte, v string) {
-		v = clip(v)
-		b = append(b, tag, byte(len(v)>>8), byte(len(v)))
-		b = append(b, v...)
+		b = append(b, tag)
+		b = appendString(b, v, MaxTextBytes)
 	}
 	ms := func(tag byte, v uint32) {
 		b = append(b, tag)
@@ -92,5 +103,6 @@ func EncodeState(s State) []byte {
 	str(0x10, s.Source)
 	boolean(0x11, s.CanShuffle)
 	boolean(0x12, s.CanRepeat)
+	b = append(b, 0x13, s.QueueRev)
 	return b
 }
