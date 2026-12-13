@@ -279,3 +279,89 @@ func TestHasForever(t *testing.T) {
 		t.Fatal("_forever_ not found")
 	}
 }
+
+func TestValidateInstall(t *testing.T) {
+	valid := t.TempDir()
+	mk(t, valid, "_forever_")
+	if err := ValidateInstall(valid); err != nil {
+		t.Fatalf("valid tree: %v", err)
+	}
+
+	if err := ValidateInstall(t.TempDir()); !errors.Is(err, ErrNotAnInstall) {
+		t.Fatalf("missing _forever_: %v", err)
+	}
+
+	fileRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fileRoot, "_forever_"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateInstall(fileRoot); !errors.Is(err, ErrNotAnInstall) {
+		t.Fatalf("_forever_ is a file: %v", err)
+	}
+
+	if err := ValidateInstall(""); !errors.Is(err, ErrNotAnInstall) {
+		t.Fatalf("empty string: %v", err)
+	}
+}
+
+func TestErrNotAnInstallMessage(t *testing.T) {
+	const want = "this folder does not contain World of Warcraft: Forever"
+	if ErrNotAnInstall.Error() != want {
+		t.Fatalf("message = %q", ErrNotAnInstall.Error())
+	}
+}
+
+func TestDetectInstallPrefersValidConfig(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	mk(t, a, "_forever_")
+	mk(t, b, "_forever_")
+	got, ok := DetectInstall(config.Config{WowDir: a}, look(b, true))
+	if !ok || got != a {
+		t.Fatalf("got %q %v, want %q true", got, ok, a)
+	}
+}
+
+func TestDetectInstallSkipsInvalidConfig(t *testing.T) {
+	bad, b := t.TempDir(), t.TempDir()
+	mk(t, b, "_forever_")
+	got, ok := DetectInstall(config.Config{WowDir: bad}, look(b, true))
+	if !ok || got != b {
+		t.Fatalf("got %q %v, want %q true", got, ok, b)
+	}
+}
+
+func TestDetectInstallFirstValidLookup(t *testing.T) {
+	b, c := t.TempDir(), t.TempDir()
+	mk(t, b, "_forever_")
+	mk(t, c, "_forever_")
+	got, ok := DetectInstall(config.Config{}, look("", false), look(b, true), look(c, true))
+	if !ok || got != b {
+		t.Fatalf("got %q %v, want %q true", got, ok, b)
+	}
+}
+
+func TestDetectInstallNoneFound(t *testing.T) {
+	got, ok := DetectInstall(config.Config{WowDir: t.TempDir()}, look("", false), look(t.TempDir(), true))
+	if ok || got != "" {
+		t.Fatalf("got %q %v, want empty false", got, ok)
+	}
+}
+
+func TestAddonDirForValidRoot(t *testing.T) {
+	root := t.TempDir()
+	mk(t, root, "_forever_")
+	got, err := AddonDirFor(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "_forever_", "Interface", "AddOns", "WoWify")
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestAddonDirForInvalidRoot(t *testing.T) {
+	if _, err := AddonDirFor(t.TempDir()); !errors.Is(err, ErrNotAnInstall) {
+		t.Fatalf("err = %v", err)
+	}
+}

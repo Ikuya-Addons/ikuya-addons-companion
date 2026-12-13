@@ -23,6 +23,8 @@ var (
 	ErrNoInstall = errors.New("wow: no World of Warcraft: Forever install found")
 	// ErrNoAddon means an install was found but Interface\AddOns\WoWify is missing.
 	ErrNoAddon = errors.New("wow: install found but the WoWify addon folder is missing")
+	// ErrNotAnInstall means the folder has no _forever_ game folder.
+	ErrNotAnInstall = errors.New("this folder does not contain World of Warcraft: Forever")
 )
 
 const (
@@ -78,6 +80,42 @@ func pickInstall(cands []string, has func(string) bool) (string, bool) {
 		return cands[0], true
 	}
 	return "", false
+}
+
+// ValidateInstall returns nil when root is a World of Warcraft install folder
+// (or the _forever_ folder itself) and ErrNotAnInstall otherwise.
+func ValidateInstall(root string) error {
+	if !hasForever(root) {
+		return ErrNotAnInstall
+	}
+	return nil
+}
+
+// DetectInstall returns cfg.WowDir when it is a valid install, else the first
+// valid folder from lookups.
+func DetectInstall(cfg config.Config, lookups ...func() (string, bool)) (string, bool) {
+	if cfg.WowDir != "" && ValidateInstall(cfg.WowDir) == nil {
+		return cfg.WowDir, true
+	}
+	for _, l := range lookups {
+		if l == nil {
+			continue
+		}
+		if p, ok := l(); ok && ValidateInstall(p) == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// AddonDirFor returns the WoWify addon folder under root. It validates root and
+// does not require the addon folder to exist.
+func AddonDirFor(root string) (string, error) {
+	g, ok := gameRoot(root)
+	if !ok {
+		return "", ErrNotAnInstall
+	}
+	return filepath.Join(g, "Interface", "AddOns", "WoWify"), nil
 }
 
 // ResolveAddonDir returns the linkdata path under the first candidate install
