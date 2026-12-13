@@ -23,7 +23,7 @@
     return {
       version: '0.1.0', page: 'settings', setupDone: true,
       headline: 'Welcome To Rainbow', sub: 'Linked. Playing', flowing: true,
-      game: { folder: 'C:\\Games\\Battle.net\\World of Warcraft', found: true, error: '' },
+      game: { folder: 'C:\\Program Files (x86)\\World of Warcraft', found: true, error: '' },
       addon: { state: 'ok', version: '0.1.0', hint: '' },
       linked: true, linkHint: '',
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, appearance: 'night', capture: 'screen' },
@@ -75,6 +75,8 @@
   var pendingCount = 0;
   var last = null;          // the last snapshot rendered
   var localToast = null;    // an error from a failed action, shown when the snapshot has no toast
+  var toastTimer = 0;
+  var lastFolderSent = '';  // the folder value already on its way, so Enter then blur sends it once
   var fixtureState = null;
   var notices = false;
   var reportedTheme = '';
@@ -82,7 +84,7 @@
   function send(action, arg) {
     if (!bridge) { fixtureAction(action, arg); return; }
     var id = nextId++;
-    pending[id] = Date.now();
+    pending[id] = { t: Date.now(), a: action };
     pendingCount++;
     var req = { id: id, action: action };
     if (arg !== undefined) { req.arg = arg; }
@@ -107,11 +109,27 @@
     // The host echoes every request back; only replies carry a boolean ok.
     if (!m || typeof m !== 'object' || typeof m.ok !== 'boolean') { return; }
     if (m.id && Object.prototype.hasOwnProperty.call(pending, m.id)) {
+      var req = pending[m.id];
       delete pending[m.id];
       pendingCount--;
-      localToast = m.ok ? null : (m.error || 'Something went wrong.');
+      if (req.a === 'setFolder') { lastFolderSent = ''; }
+      // A failure stays on screen until it is dismissed, a later action (not the
+      // polling snapshot) succeeds, or a few seconds pass.
+      if (!m.ok) { localToast = m.error || 'Something went wrong.'; armToastTimer(); }
+      else if (req.a !== 'snapshot') { localToast = null; armToastTimer(); }
     }
     if (m.snapshot) { render(m.snapshot); }
+  }
+
+  function armToastTimer() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = 0; }
+    if (localToast) {
+      toastTimer = setTimeout(function () {
+        toastTimer = 0;
+        localToast = null;
+        if (last) { render(last); }
+      }, 8000);
+    }
   }
 
   // ---- rendering ----
@@ -184,6 +202,7 @@
       if (li.className !== cls) { li.className = cls; }
     }
 
+    setText($('st1-title'), done1 || s.game.folder ? 'World of Warcraft is found' : 'Find World of Warcraft');
     setFolderValue($('setup-folder'), s.game.folder || '');
     setText($('st1-note'), s.game.error || (!done1 && !s.game.folder ? 'Not found yet. Choose the folder that holds the game.' : ''));
 
@@ -332,6 +351,7 @@
     dismiss.title = 'Dismiss';
     dismiss.addEventListener('click', function () {
       localToast = null;
+      armToastTimer();
       if (s.toast) { send('dismissToast'); } else { render(last); }
     });
     acts.appendChild(dismiss);
@@ -343,7 +363,10 @@
 
   function commitFolder(input) {
     var v = input.value.trim();
-    if (v && last && v !== (last.game.folder || '')) { send('setFolder', v); }
+    if (v && last && v !== (last.game.folder || '') && v !== lastFolderSent) {
+      lastFolderSent = v;
+      send('setFolder', v);
+    }
   }
 
   function wireFolder(input, pick) {
@@ -389,7 +412,7 @@
       if (last && last.update.pageUrl) { send('openExternal', last.update.pageUrl); }
     });
 
-    $('open-notices').addEventListener('click', function () { notices = true; render(last); $('close-notices').focus(); });
+    $('open-notices').addEventListener('click', function () { notices = true; if (last) { render(last); } $('close-notices').focus(); });
     $('close-notices').addEventListener('click', closeNotices);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && notices) { closeNotices(); } });
 
@@ -398,7 +421,7 @@
 
   function closeNotices() {
     notices = false;
-    render(last);
+    if (last) { render(last); }
     $('open-notices').focus();
   }
 
@@ -409,7 +432,7 @@
     // A request that never came back must not stop the polling for good.
     var now = Date.now();
     for (var id in pending) {
-      if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id] > 10000) { delete pending[id]; pendingCount--; }
+      if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id].t > 10000) { delete pending[id]; pendingCount--; }
     }
     if (pendingCount === 0) { send('snapshot'); }
   }

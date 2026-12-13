@@ -42,6 +42,7 @@ const (
 	className = "WoWifyWindow"
 	title     = "WoWify"
 
+	closeWait     = 5 * time.Second  // how long Open waits for a closing window to end
 	createTimeout = 25 * time.Second // the binding waits forever if the runtime never answers
 	showFallback  = 3000             // ms: show the window even if the page never reports in
 
@@ -150,8 +151,8 @@ type window struct {
 	closeReq atomic.Bool
 	done     chan struct{} // closed when the window thread has finished
 
-	jobs chan func() []byte // work for the model, in order
-	out  chan []byte        // replies to post to the page
+	jobs chan job    // work for the model, in order
+	out  chan []byte // replies to post to the page
 	quit chan struct{}
 
 	signalOnce sync.Once
@@ -218,8 +219,14 @@ func Open(m Model, page string) error {
 		select {
 		case <-w.done:
 		default:
-			if w.closing.Load() {
-				<-w.done // let the closing window finish, then open a fresh one
+			if w.closing.Load() || w.closeReq.Load() {
+				// A window that is closing (or has been asked to) must not be
+				// reported as open: wait for it to end, then open a fresh one.
+				select {
+				case <-w.done:
+				case <-time.After(closeWait):
+					return errors.New("the previous window is still closing")
+				}
 			} else {
 				w.mu.Lock()
 				w.page = page
@@ -238,13 +245,11 @@ func Open(m Model, page string) error {
 	if err != nil {
 		return err
 	}
-	// The binding reports through the standard logger; the companion's log holds
-	// rare events only, so that output goes nowhere. Errors come back from Open.
-	quietLog.Do(func() { log.SetOutput(io.Discard) })
+	quietLog.Do(silenceBindingLog)
 
 	w := &window{
 		done:  make(chan struct{}),
-		jobs:  make(chan func() []byte, 64),
+		jobs:  make(chan job, 64),
 		out:   make(chan []byte, 64),
 		quit:  make(chan struct{}),
 		ready: make(chan error, 1),
@@ -269,6 +274,12 @@ func Open(m Model, page string) error {
 		return errors.New("the window did not open in time")
 	}
 }
+
+// silenceBindingLog turns the standard logger off for the whole process, once.
+// The WebView binding reports through it, the companion's own log holds rare
+// events only, and nothing else in this program uses the standard logger.
+// Errors still come back from Open.
+func silenceBindingLog() { log.SetOutput(io.Discard) }
 
 // dataDir is the WebView's user-data folder, under the companion's own
 // per-user folder.
@@ -311,11 +322,24 @@ func (w *window) run(dir string) {
 		current.CompareAndSwap(w, nil)
 	}()
 
+	// One COM apartment brackets both creation and teardown: the controller is
+	// closed and released on the thread that made it, inside the apartment.
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
+		w.closing.Store(true)
+		w.fail(fmt.Errorf("window: %w", err))
+		w.signal(w.failure)
+		close(w.quit)
+		return
+	}
+	defer windows.CoUninitialize() // runs before the deferred bookkeeping above
+
 	err := w.protected(func() error { return w.create(dir) })
 	if err != nil && w.failure == nil {
 		w.failure = err
 	}
-	w.teardown()
+	if terr := w.protected(func() error { w.teardown(); return nil }); terr != nil && w.failure == nil {
+		w.failure = terr
+	}
 	switch {
 	case w.failure != nil:
 		w.signal(w.failure)
@@ -341,11 +365,6 @@ func (w *window) protected(fn func() error) (err error) {
 }
 
 func (w *window) create(dir string) error {
-	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil {
-		return fmt.Errorf("window: %w", err)
-	}
-	defer windows.CoUninitialize()
-
 	hinst, _, _ := pGetModuleHandleW.Call(0)
 	classOnce.Do(func() { classErr = registerClass(hinst) })
 	if classErr != nil {
@@ -454,6 +473,8 @@ func (w *window) attach(h uintptr, dir string) error {
 	hooks.install(view)
 
 	if c2 := w.ctrl.GetICoreWebView2Controller2(); c2 != nil {
+		// The page picks its theme after it loads, so nothing says which one to
+		// expect here; the night colour is the default.
 		c2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 0x14, G: 0x18, B: 0x29})
 	}
 	w.applyScale(dpiOf(h))
@@ -672,12 +693,25 @@ func (w *window) submit(raw []byte) {
 		w.reply([]byte(badRequest))
 		return
 	}
-	w.enqueue(func() []byte { return Handle(w.model, raw) })
+	var id struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(raw, &id) != nil || !isNumber(id.ID) {
+		id.ID = nil
+	}
+	w.enqueue(job{id: id.ID, run: func() []byte { return Handle(w.model, raw) }})
 }
 
-func (w *window) enqueue(job func() []byte) {
+// job is one piece of work for the model. id is the request id to answer with
+// when the job panics; it is empty for jobs the page is not waiting on.
+type job struct {
+	id  json.RawMessage
+	run func() []byte
+}
+
+func (w *window) enqueue(j job) {
 	select {
-	case w.jobs <- job:
+	case w.jobs <- j:
 	default:
 		w.reply([]byte(`{"id":0,"ok":false,"error":"busy"}`))
 	}
@@ -689,24 +723,38 @@ func (w *window) switchPage(page string) {
 		return
 	}
 	arg, _ := json.Marshal(page)
-	w.enqueue(func() []byte {
+	w.enqueue(job{run: func() []byte {
 		w.model.Do("showPage", arg) // an unknown page name is the model's to refuse
 		return push(w.model)
-	})
+	}})
 }
 
 // work runs the model's side of the bridge, one request at a time.
 func (w *window) work() {
 	for {
 		select {
-		case job := <-w.jobs:
-			if b := job(); b != nil {
+		case j := <-w.jobs:
+			if b := j.safely(); b != nil {
 				w.reply(b)
 			}
 		case <-w.quit:
 			return
 		}
 	}
+}
+
+// safely runs the job. A panic in the model must not take the process down: it
+// becomes an error reply when the page is waiting for one, and nothing when not.
+func (j job) safely() (out []byte) {
+	defer func() {
+		if recover() != nil {
+			out = nil
+			if len(j.id) > 0 {
+				out = []byte(`{"id":` + string(j.id) + `,"ok":false,"error":"Something went wrong."}`)
+			}
+		}
+	}()
+	return j.run()
 }
 
 // reply hands a message to the window thread, which posts it to the page.
