@@ -6,7 +6,10 @@ package ui
 // queued and answered by one worker, long modal actions run beside it, and
 // replies go back to the window thread.
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"sync/atomic"
+)
 
 // submit queues one request from the page.
 func (w *window) submit(raw []byte) {
@@ -29,6 +32,11 @@ func (w *window) submit(raw []byte) {
 // run beside the worker so the page's polls are still answered meanwhile.
 var modalActions = map[string]bool{"pickFolder": true}
 
+// modalBusy says a modal action (a dialog) is running. It belongs to the
+// process, not to a window: a dialog can outlive the window that opened it,
+// and a reopened window must not start a second one.
+var modalBusy atomic.Bool
+
 // dispatch sends a job to the worker, or, when it is modal, to its own
 // goroutine. Only one modal job runs at a time; another is answered "busy".
 func (w *window) dispatch(j job, modal bool) {
@@ -36,14 +44,14 @@ func (w *window) dispatch(j job, modal bool) {
 		w.enqueue(j)
 		return
 	}
-	if !w.modalBusy.CompareAndSwap(false, true) {
+	if !modalBusy.CompareAndSwap(false, true) {
 		w.replyBusy(j)
 		return
 	}
 	// The goroutine ends when the model's action returns; a reply after the
 	// window has closed is dropped by reply.
 	go func() {
-		defer w.modalBusy.Store(false)
+		defer modalBusy.Store(false)
 		if b := j.safely(); b != nil {
 			w.reply(b)
 		}
