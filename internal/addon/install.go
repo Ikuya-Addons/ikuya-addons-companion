@@ -19,12 +19,21 @@ var ErrDevInstall = errors.New("this is a development install; WoWify will not c
 // WoWify release, or tries to write outside its own folder.
 var ErrBadArchive = errors.New("the addon archive is not in the expected layout")
 
+// ErrStagingInTheWay is returned when a folder next to the addon has the name
+// of a staging folder but was not made by WoWify. It is never touched.
+var ErrStagingInTheWay = errors.New("a folder next to the addon is in the way")
+
 const (
 	archiveRoot   = "WoWify"
 	linkdataName  = "linkdata"
 	maxEntries    = 5000
-	maxTotalBytes = 64 << 20
+	stagingMarker = ".wowify-staging"
 )
+
+// maxTotalBytes caps the decompressed size of an archive. A variable so tests
+// can lower it.
+var maxTotalBytes uint64 = 64 << 20
+
 
 // InstallResult describes a finished install.
 type InstallResult struct {
@@ -69,11 +78,8 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	}
 
 	newDir, oldDir := addonDir+".new", addonDir+".old"
-	if err := os.RemoveAll(newDir); err != nil {
-		return InstallResult{}, fmt.Errorf("clearing %s: %w", newDir, err)
-	}
-	if err := os.RemoveAll(oldDir); err != nil {
-		return InstallResult{}, fmt.Errorf("clearing %s: %w", oldDir, err)
+	if err := clearLeftovers(addonDir, newDir, oldDir); err != nil {
+		return InstallResult{}, err
 	}
 
 	existing := false
@@ -113,6 +119,92 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	return InstallResult{Version: Inspect(addonDir).Version, NewFiles: newFiles}, nil
 }
 
+// isOurs reports whether dir exists and carries the staging marker. A path that
+// exists without the marker is not ours and yields ErrStagingInTheWay.
+func isOurs(dir string) (present bool, err error) {
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if mi, merr := os.Lstat(filepath.Join(dir, stagingMarker)); !fi.IsDir() || merr != nil || !mi.Mode().IsRegular() {
+		return false, fmt.Errorf("%w: %s", ErrStagingInTheWay, dir)
+	}
+	return true, nil
+}
+
+// clearLeftovers removes staging folders that an earlier run made. Nothing is
+// changed unless both are ours. Files an earlier failed update left in oldDir
+// are put back into addonDir first.
+func clearLeftovers(addonDir, newDir, oldDir string) error {
+	newOurs, err := isOurs(newDir)
+	if err != nil {
+		return err
+	}
+	oldOurs, err := isOurs(oldDir)
+	if err != nil {
+		return err
+	}
+	if oldOurs {
+		if err := restoreLeftover(addonDir, oldDir); err != nil {
+			return err
+		}
+	}
+	if newOurs {
+		if err := os.RemoveAll(newDir); err != nil {
+			return fmt.Errorf("clearing %s: %w", newDir, err)
+		}
+	}
+	if oldOurs {
+		if err := os.RemoveAll(oldDir); err != nil {
+			return fmt.Errorf("clearing %s: %w", oldDir, err)
+		}
+	}
+	return nil
+}
+
+// restoreLeftover moves what an interrupted update left in oldDir back into
+// addonDir, except names addonDir already has. oldDir is left in place.
+func restoreLeftover(addonDir, oldDir string) error {
+	names, err := topLevel(oldDir, true)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", oldDir, err)
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	if fi, err := os.Lstat(addonDir); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Mkdir(addonDir, 0o755); err != nil {
+			return fmt.Errorf("restoring from %s: %w", oldDir, err)
+		}
+	} else if err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return fmt.Errorf("%q is not a folder", addonDir)
+	}
+	for _, n := range names {
+		dst := filepath.Join(addonDir, n)
+		if _, err := os.Lstat(dst); err == nil {
+			continue
+		}
+		if err := moveEntry(filepath.Join(oldDir, n), dst); err != nil {
+			return fmt.Errorf("an earlier update left your previous files in %s and they could not be put back: %w", oldDir, err)
+		}
+	}
+	return nil
+}
+
+// markStaging makes dir recognisable as a staging folder this program created.
+func markStaging(dir string) error {
+	f, err := os.OpenFile(filepath.Join(dir, stagingMarker), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 // planArchive validates every entry and returns the files and directories to
 // unpack, with paths relative to the WoWify folder.
 func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err error) {
@@ -129,7 +221,7 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 		isDir := strings.HasSuffix(name, "/")
 		parts := strings.Split(strings.TrimSuffix(name, "/"), "/")
 		for _, p := range parts {
-			if p == "" || p == "." || p == ".." {
+			if p == "" || p == "." || p == ".." || badWindowsName(p) {
 				return nil, nil, fmt.Errorf("%w: bad entry name %q", ErrBadArchive, name)
 			}
 		}
@@ -138,6 +230,9 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 		}
 		if f.Mode()&fs.ModeSymlink != 0 {
 			return nil, nil, fmt.Errorf("%w: link entry %q", ErrBadArchive, name)
+		}
+		if len(parts) == 2 && strings.EqualFold(parts[1], stagingMarker) {
+			return nil, nil, fmt.Errorf("%w: bad entry name %q", ErrBadArchive, name)
 		}
 		if len(parts) == 1 {
 			if !isDir {
@@ -168,10 +263,27 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 	return files, dirs, nil
 }
 
+// badWindowsName reports names Windows cannot store as written: reserved
+// device names (with or without an extension) and names ending in a dot or space.
+func badWindowsName(p string) bool {
+	if strings.HasSuffix(p, ".") || strings.HasSuffix(p, " ") {
+		return true
+	}
+	stem := strings.ToUpper(strings.TrimRight(strings.SplitN(p, ".", 2)[0], " "))
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	return len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '1' && stem[3] <= '9'
+}
+
 // unpack writes the planned entries under dir, which must not exist yet. The
 // real decompressed size is enforced, not just the declared one.
 func unpack(dir string, files []archiveFile, dirs []string) error {
 	if err := os.Mkdir(dir, 0o755); err != nil {
+		return err
+	}
+	if err := markStaging(dir); err != nil {
 		return err
 	}
 	for _, d := range dirs {
@@ -248,15 +360,16 @@ func hasNewFiles(addonDir string, files []archiveFile) bool {
 	return false
 }
 
-// topLevel lists the names directly inside dir, excluding linkdata.
-func topLevel(dir string) ([]string, error) {
+// topLevel lists the names directly inside dir, excluding linkdata and, when
+// skipMarker is set, the staging marker.
+func topLevel(dir string, skipMarker bool) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	var names []string
 	for _, e := range ents {
-		if strings.EqualFold(e.Name(), linkdataName) {
+		if strings.EqualFold(e.Name(), linkdataName) || (skipMarker && e.Name() == stagingMarker) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -268,15 +381,19 @@ func topLevel(dir string) ([]string, error) {
 // new ones into addonDir. On failure it restores the old entries; keepOld is
 // true when that restore itself failed and oldDir must be left for the user.
 func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
-	oldNames, err := topLevel(addonDir)
+	oldNames, err := topLevel(addonDir, false)
 	if err != nil {
 		return false, err
 	}
-	newNames, err := topLevel(newDir)
+	newNames, err := topLevel(newDir, true)
 	if err != nil {
 		return false, err
 	}
 	if err := os.Mkdir(oldDir, 0o755); err != nil {
+		return false, err
+	}
+	if err := markStaging(oldDir); err != nil {
+		_ = os.RemoveAll(oldDir)
 		return false, err
 	}
 	var movedOld, movedNew []string
@@ -288,7 +405,7 @@ func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
 			}
 		}
 		for i := len(movedOld) - 1; i >= 0; i-- {
-			if rerr := os.Rename(filepath.Join(oldDir, movedOld[i]), filepath.Join(addonDir, movedOld[i])); rerr != nil {
+			if rerr := moveEntry(filepath.Join(oldDir, movedOld[i]), filepath.Join(addonDir, movedOld[i])); rerr != nil {
 				errs = append(errs, rerr)
 			}
 		}
@@ -316,7 +433,7 @@ func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
 // installFresh creates addonDir and moves the unpacked entries in. On failure
 // everything added, including the folder, is removed.
 func installFresh(addonDir, newDir string) error {
-	names, err := topLevel(newDir)
+	names, err := topLevel(newDir, true)
 	if err != nil {
 		return err
 	}

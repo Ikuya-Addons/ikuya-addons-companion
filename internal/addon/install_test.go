@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -244,7 +245,7 @@ func TestInstallRejectsOversizedArchive(t *testing.T) {
 	_, dir := newAddonsDir(t)
 	files := map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
 	for i := 0; i < maxEntries+1; i++ {
-		files["WoWify/f"+strings.Repeat("a", 1)+string(rune('a'+i%26))+itoa(i)+".lua"] = "x"
+		files["WoWify/f"+strings.Repeat("a", 1)+string(rune('a'+i%26))+strconv.Itoa(i)+".lua"] = "x"
 	}
 	z := writeZip(t, files)
 	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
@@ -254,7 +255,7 @@ func TestInstallRejectsOversizedArchive(t *testing.T) {
 	big := strings.Repeat("a", 1<<20)
 	files = map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
 	for i := 0; i < 65; i++ {
-		files["WoWify/big"+itoa(i)] = big
+		files["WoWify/big"+strconv.Itoa(i)] = big
 	}
 	z = writeZip(t, files)
 	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
@@ -265,25 +266,13 @@ func TestInstallRejectsOversizedArchive(t *testing.T) {
 	}
 }
 
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	var b []byte
-	for ; i > 0; i /= 10 {
-		b = append([]byte{byte('0' + i%10)}, b...)
-	}
-	return string(b)
-}
-
 func TestInstallRefusesDevInstall(t *testing.T) {
-	root, dir := newAddonsDir(t)
+	_, dir := newAddonsDir(t)
 	target := filepath.Join(t.TempDir(), "checkout")
 	writeFile(t, filepath.Join(target, "WoWify.toc"), toc("0.0.0-dev"))
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", dir, target).CombinedOutput(); err != nil {
 		t.Skipf("cannot create junction: %v %s", err, out)
 	}
-	_ = root
 	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.0.0")})
 	_, err := Install(z, dir)
 	if !errors.Is(err, ErrDevInstall) {
@@ -404,6 +393,8 @@ func TestInstallFreshFailureRemovesWhatWasAdded(t *testing.T) {
 func TestInstallCleansLeftovers(t *testing.T) {
 	_, dir := newAddonsDir(t)
 	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".new")
+	markDir(t, dir+".old")
 	writeFile(t, filepath.Join(dir+".new", "junk.lua"), "junk")
 	writeFile(t, filepath.Join(dir+".old", "junk2.lua"), "junk")
 	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
@@ -415,5 +406,344 @@ func TestInstallCleansLeftovers(t *testing.T) {
 	}
 	if exists(filepath.Join(dir, "junk.lua")) {
 		t.Fatal("junk leaked into addon")
+	}
+}
+
+func markDir(t *testing.T, dir string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dir, stagingMarker), "")
+}
+
+func TestInstallLeavesAForeignStagingFolderAlone(t *testing.T) {
+	for _, suffix := range []string{".old", ".new"} {
+		_, dir := newAddonsDir(t)
+		writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+		writeFile(t, filepath.Join(dir+suffix, "mine.lua"), "precious")
+		before := snapshot(t, dir)
+		z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
+		_, err := Install(z, dir)
+		if !errors.Is(err, ErrStagingInTheWay) {
+			t.Fatalf("%s: err = %v", suffix, err)
+		}
+		if !strings.Contains(err.Error(), dir+suffix) {
+			t.Fatalf("%s: error does not name the folder: %v", suffix, err)
+		}
+		if readFile(t, filepath.Join(dir+suffix, "mine.lua")) != "precious" {
+			t.Fatalf("%s: foreign folder changed", suffix)
+		}
+		after := snapshot(t, dir)
+		if len(after) != len(before) || after["WoWify.toc"] != toc("1.0.0") {
+			t.Fatalf("%s: addon changed: %v", suffix, after)
+		}
+	}
+}
+
+func TestInstallForeignStagingBlocksBeforeAnythingIsCleaned(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".new")
+	writeFile(t, filepath.Join(dir+".new", "junk.lua"), "junk")
+	writeFile(t, filepath.Join(dir+".old", "mine.lua"), "precious")
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
+	if _, err := Install(z, dir); !errors.Is(err, ErrStagingInTheWay) {
+		t.Fatalf("err = %v", err)
+	}
+	if !exists(filepath.Join(dir+".new", "junk.lua")) {
+		t.Fatal("our own leftover was cleared although the install was refused")
+	}
+}
+
+func TestInstallWritesTheMarkerToItsStagingFolderOnly(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	var newMarked, oldMarked []bool
+	moveEntry = func(a, b string) error {
+		newMarked = append(newMarked, exists(filepath.Join(dir+".new", stagingMarker)))
+		oldMarked = append(oldMarked, exists(filepath.Join(dir+".old", stagingMarker)))
+		return os.Rename(a, b)
+	}
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0"), "WoWify/A.lua": "a"})
+	res, err := Install(z, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newMarked) == 0 || !newMarked[0] || !oldMarked[0] {
+		t.Fatalf("staging folders were not marked: %v %v", newMarked, oldMarked)
+	}
+	if exists(filepath.Join(dir, stagingMarker)) {
+		t.Fatal("marker leaked into the addon")
+	}
+	if !res.NewFiles {
+		t.Fatal("A.lua is new")
+	}
+
+	// Same files again: the marker must not be what makes it look new.
+	res, err = Install(z, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NewFiles {
+		t.Fatal("marker counted as a new file")
+	}
+}
+
+func TestInstallRestoresFilesFromAnInterruptedUpdate(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", "Kept.lua"), "kept")
+	writeFile(t, filepath.Join(dir+".old", "Core", "a.lua"), "core")
+	// Stop the update once the leftover is handled, so the restored files show.
+	moveEntry = func(a, b string) error {
+		if strings.HasPrefix(a, dir+".new") {
+			return errors.New("sharing violation")
+		}
+		return os.Rename(a, b)
+	}
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
+	if _, err := Install(z, dir); err == nil {
+		t.Fatal("expected error")
+	}
+	if readFile(t, filepath.Join(dir, "Kept.lua")) != "kept" || readFile(t, filepath.Join(dir, "Core", "a.lua")) != "core" {
+		t.Fatal("leftover files were not restored")
+	}
+	if exists(dir + ".old") {
+		t.Fatal(".old left behind")
+	}
+}
+
+func TestInstallRestoreOfLeftoverPutsBackMissingEntries(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", "Kept.lua"), "kept")
+	writeFile(t, filepath.Join(dir+".old", "WoWify.toc"), toc("0.9.0"))
+	err := restoreLeftover(dir, dir+".old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(dir, "Kept.lua")) != "kept" {
+		t.Fatal("missing entry not restored")
+	}
+	if readFile(t, filepath.Join(dir, "WoWify.toc")) != toc("1.0.0") {
+		t.Fatal("existing entry overwritten")
+	}
+	if exists(filepath.Join(dir, stagingMarker)) {
+		t.Fatal("marker restored into the addon")
+	}
+}
+
+func TestInstallKeepsLeftoverWhenRestoreFails(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	moveEntry = func(a, b string) error { return errors.New("sharing violation") }
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", "Kept.lua"), "kept")
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
+	if _, err := Install(z, dir); err == nil {
+		t.Fatal("expected error")
+	}
+	if readFile(t, filepath.Join(dir+".old", "Kept.lua")) != "kept" {
+		t.Fatal(".old was not kept")
+	}
+	if readFile(t, filepath.Join(dir, "WoWify.toc")) != toc("1.0.0") {
+		t.Fatal("addon changed")
+	}
+}
+
+func TestInstallFailedRollbackNamesTheOldFolder(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	writeFile(t, filepath.Join(dir, "Old.lua"), "old")
+	writeFile(t, filepath.Join(dir, "linkdata", "s.ttf"), "sentinel")
+	oldDir, newDir := dir+".old", dir+".new"
+	moveEntry = func(a, b string) error {
+		// Moving the new files in fails, and so does putting the old ones back.
+		if strings.HasPrefix(a, newDir) || strings.HasPrefix(a, oldDir) {
+			return errors.New("sharing violation")
+		}
+		return os.Rename(a, b)
+	}
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("2.0.0")})
+	_, err := Install(z, dir)
+	if err == nil || !strings.Contains(err.Error(), oldDir) {
+		t.Fatalf("error does not name %s: %v", oldDir, err)
+	}
+	if readFile(t, filepath.Join(oldDir, "Old.lua")) != "old" ||
+		readFile(t, filepath.Join(oldDir, "WoWify.toc")) != toc("1.0.0") {
+		t.Fatal("old files are not in .old")
+	}
+	if readFile(t, filepath.Join(dir, "linkdata", "s.ttf")) != "sentinel" {
+		t.Fatal("linkdata changed")
+	}
+
+	// A later run puts them back.
+	moveEntry = orig
+	if _, err := Install(z, dir); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, filepath.Join(dir, "WoWify.toc")) != toc("2.0.0") {
+		t.Fatal("second install did not apply")
+	}
+}
+
+func TestInstallRejectsReservedAndTrailingDotNames(t *testing.T) {
+	bad := []string{
+		"WoWify/sub/NUL",
+		"WoWify/aux.lua",
+		"WoWify/com1.txt",
+		"WoWify/Lpt9",
+		"WoWify/con/a.lua",
+		"WoWify/linkdata./a.ttf",
+		"WoWify/a.lua.",
+		"WoWify/a ",
+	}
+	for _, name := range bad {
+		_, dir := newAddonsDir(t)
+		z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.0.0"), name: "x"})
+		if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
+			t.Errorf("%q: err = %v", name, err)
+		}
+		if exists(dir) || exists(dir+".new") {
+			t.Errorf("%q: something was written", name)
+		}
+	}
+	// Names that merely look similar are fine.
+	_, dir := newAddonsDir(t)
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.0.0"), "WoWify/console.lua": "x", "WoWify/com10.lua": "x"})
+	if _, err := Install(z, dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallRejectsArchiveOverTheSizeCapAndKeepsOldInstall(t *testing.T) {
+	orig := maxTotalBytes
+	t.Cleanup(func() { maxTotalBytes = orig })
+	maxTotalBytes = 100
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	writeFile(t, filepath.Join(dir, "Old.lua"), "old")
+	before := snapshot(t, dir)
+	z := writeZip(t, map[string]string{
+		"WoWify/WoWify.toc": toc("2.0.0"),
+		"WoWify/Big.lua":    strings.Repeat("a", 200),
+	})
+	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
+		t.Fatalf("err = %v", err)
+	}
+	after := snapshot(t, dir)
+	if len(after) != len(before) || after["Old.lua"] != "old" || after["WoWify.toc"] != toc("1.0.0") {
+		t.Fatalf("old install changed: %v", after)
+	}
+	if exists(dir+".new") || exists(dir+".old") {
+		t.Fatal("staging left behind")
+	}
+
+	// The real decompressed size is enforced as well, whatever the headers say.
+	zr, err := zip.OpenReader(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	var files []archiveFile
+	for _, f := range zr.File {
+		files = append(files, archiveFile{zf: f, rel: strings.TrimPrefix(f.Name, "WoWify/")})
+	}
+	stage := filepath.Join(t.TempDir(), "stage")
+	if err := unpack(stage, files, nil); !errors.Is(err, ErrBadArchive) {
+		t.Fatalf("unpack err = %v", err)
+	}
+}
+
+func TestInstallSkipsLinkdataInAnyCase(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	z := writeZip(t, map[string]string{
+		"WoWify/WoWify.toc":     toc("1.0.0"),
+		"WoWify/LinkData/x.ttf": "from-zip",
+	})
+	if _, err := Install(z, dir); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "LinkData")) || exists(filepath.Join(dir, "linkdata")) {
+		t.Fatal("zip linkdata written")
+	}
+}
+
+func TestInstallRejectsSymlinkEntries(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range []struct {
+		name string
+		mode os.FileMode
+		body string
+	}{
+		{"WoWify/WoWify.toc", 0o644, toc("1.0.0")},
+		{"WoWify/link.lua", os.ModeSymlink | 0o777, "../../outside"},
+	} {
+		h := &zip.FileHeader{Name: e.name}
+		h.SetMode(e.mode)
+		w, err := zw.CreateHeader(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	z := filepath.Join(t.TempDir(), "link.zip")
+	if err := os.WriteFile(z, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, dir := newAddonsDir(t)
+	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
+		t.Fatalf("err = %v", err)
+	}
+	if exists(dir) || exists(dir+".new") {
+		t.Fatal("something was written")
+	}
+}
+
+func TestInstallRejectsAFileNamedLikeTheRoot(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	z := writeZip(t, map[string]string{"WoWify": "file", "WoWify/WoWify.toc": toc("1.0.0")})
+	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
+		t.Fatalf("err = %v", err)
+	}
+	z = writeZip(t, map[string]string{"WoWify": "file"})
+	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
+		t.Fatalf("lone file: err = %v", err)
+	}
+}
+
+func TestInstallDevInstallLeavesStagingAlone(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	target := filepath.Join(t.TempDir(), "checkout")
+	writeFile(t, filepath.Join(target, "WoWify.toc"), toc("0.0.0-dev"))
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", dir, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot create junction: %v %s", err, out)
+	}
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", "Kept.lua"), "kept")
+	writeFile(t, filepath.Join(dir+".new", "mine.lua"), "mine")
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.0.0")})
+	if _, err := Install(z, dir); !errors.Is(err, ErrDevInstall) {
+		t.Fatalf("err = %v", err)
+	}
+	if readFile(t, filepath.Join(dir+".old", "Kept.lua")) != "kept" || readFile(t, filepath.Join(dir+".new", "mine.lua")) != "mine" {
+		t.Fatal("staging folders touched")
+	}
+	if exists(filepath.Join(target, "Kept.lua")) {
+		t.Fatal("checkout modified")
 	}
 }
