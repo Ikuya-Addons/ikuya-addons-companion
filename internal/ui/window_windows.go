@@ -409,10 +409,22 @@ func (w *window) create(dir string) error {
 	return w.pump()
 }
 
+// browserArgs are passed to the WebView2 runtime when it starts.
+var browserArgs = []string{
+	"--disable-background-networking",
+	"--disable-component-update",
+	"--disable-sync",
+	"--no-first-run",
+	"--disable-features=msSmartScreenProtection",
+}
+
 // attach creates the WebView inside the window and locks it down.
 func (w *window) attach(h uintptr, dir string) error {
 	wc := edge.NewChromium()
 	wc.DataPath = dir
+	// The page is served from memory and needs no network, so the runtime's
+	// own background traffic is switched off as far as its switches allow.
+	wc.AdditionalBrowserArgs = browserArgs
 	wc.SetErrorCallback(func(err error) { w.onBindingError(err) })
 	wc.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
 	wc.WebResourceRequestedCallback = func(req *edge.ICoreWebView2WebResourceRequest, args *edge.ICoreWebView2WebResourceRequestedEventArgs) {
