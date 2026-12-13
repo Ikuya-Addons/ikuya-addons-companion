@@ -41,7 +41,7 @@ func TestScreenSmoke(t *testing.T) {
 	if len(got) != link.StripCells {
 		t.Fatalf("got %d colours, want %d", len(got), link.StripCells)
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := cl.Close(); err != nil {
 			t.Fatalf("Close #%d: %v", i+1, err)
 		}

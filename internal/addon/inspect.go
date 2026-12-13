@@ -52,7 +52,7 @@ func Inspect(addonDir string) (st State) {
 // dropping a UTF-8 byte order mark. Line endings may be CRLF or LF.
 func tocVersion(data []byte) string {
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		// Matched as the client does: any case, any spacing after the "##".
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "##")
 		if !ok {

@@ -1,3 +1,4 @@
+// Package version holds the program version a release build stamps in.
 package version
 
 // Version is the program version. A release build sets it with the linker.

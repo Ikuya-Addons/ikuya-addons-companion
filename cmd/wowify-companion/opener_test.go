@@ -78,8 +78,7 @@ func TestOpenerShowsOneBoxAtATime(t *testing.T) {
 	var once sync.Once
 	o.box = func() { boxes.Add(1); once.Do(func() { close(started) }); inner() }
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); o.Open("") }()
+	wg.Go(func() { ; o.Open("") })
 	<-started
 	o.Open("") // a second request while the box is up does nothing
 	close(f.boxGate)

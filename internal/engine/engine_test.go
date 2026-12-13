@@ -84,8 +84,8 @@ func (c *fakeCovers) EnsurePool() (int, error) { return c.created, c.poolErr }
 func (c *fakeCovers) OnHello(nonce uint32, sawPool bool) {
 	c.hellos, c.sawPool = append(c.hellos, nonce), append(c.sawPool, sawPool)
 }
-func (c *fakeCovers) NeedsReload() bool        { return c.reload }
-func (c *fakeCovers) Err() error               { err := c.err; c.err = nil; return err }
+func (c *fakeCovers) NeedsReload() bool { return c.reload }
+func (c *fakeCovers) Err() error        { err := c.err; c.err = nil; return err }
 func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
 	c.slotCalls++
 	c.lastCover, c.lastGen = cover, gen
@@ -145,7 +145,7 @@ const win1 = uintptr(0x101)
 const win2 = uintptr(0x202)
 
 type rig struct {
-	t      *testing.T
+	t      testing.TB
 	e      *Engine
 	cap    *fakeCapture
 	player *fakePlayer
@@ -185,9 +185,11 @@ func newRigFresh(t *testing.T) *rig {
 	return r
 }
 
-func makeRig(t *testing.T, empty bool) *rig {
+func makeRig(t testing.TB, empty bool) *rig {
 	t.Helper()
-	t.Parallel()
+	if tt, ok := t.(*testing.T); ok {
+		tt.Parallel()
+	}
 	root := t.TempDir()
 	dir := filepath.Join(root, "WoWify", "linkdata")
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
@@ -308,7 +310,7 @@ const nonceB = 0xBBBB0002
 func TestEngineAsleepWithoutWindow(t *testing.T) {
 	r := newRig(t)
 	r.wins = nil
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		r.e.Tick()
 	}
 	if r.cap.total() != 0 {
@@ -352,7 +354,7 @@ func TestEngineAnswersEachSlotOnce(t *testing.T) {
 		t.Fatal("not answered")
 	}
 	r.clear(1)
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		r.advance(50 * time.Millisecond)
 		r.see(win1, requestPx(1))
 	}
@@ -389,7 +391,7 @@ func TestEngineCommandExecutedOnce(t *testing.T) {
 	r := newRig(t)
 	r.link(nonceA)
 	c := protocol.Command{ID: protocol.CmdSeek, Arg: 12345}
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		r.see(win1, commandPx(7, c))
 	}
 	if len(r.player.cmds) != 1 || r.player.cmds[0] != c {
@@ -630,7 +632,7 @@ func TestEnginePoolCreatedReportsReloadNeeded(t *testing.T) {
 	if !r.e.Status().ReloadNeeded || r.e.Status().Phase != Linked {
 		t.Fatalf("status %+v", r.e.Status())
 	}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		r.advance(50 * time.Millisecond)
 		r.see(win1, helloPx(nonceA, 0))
 	}
@@ -669,7 +671,7 @@ func TestEngineHelloThrottled(t *testing.T) {
 	}
 	// no token from the hello matches (0x1234 is not the real token): nothing to rewrite.
 	before := tokenFile()
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		r.advance(50 * time.Millisecond)
 		r.see(win1, helloPx(nonceA, 0x1234))
 	}
@@ -786,7 +788,7 @@ func TestEngineMinimizedLinkedKeepsEverything(t *testing.T) {
 	r.answeredOnce()
 	calls := r.cap.total()
 	r.minimize()
-	for i := 0; i < 10; i++ { // 5 s at the minimised rate
+	for range 10 { // 5 s at the minimised rate
 		r.advance(MinimizedInterval)
 		r.e.Tick()
 	}
@@ -833,7 +835,7 @@ func TestEngineMinimizedLongListensThenRelinks(t *testing.T) {
 func TestEngineOnlyMinimizedFromTheStart(t *testing.T) {
 	r := newRig(t)
 	r.minimize()
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		r.e.Tick()
 	}
 	if r.cap.total() != 0 {
@@ -854,9 +856,7 @@ func TestEngineStatusIsSafeConcurrently(t *testing.T) {
 	r := newRig(t)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-done:
@@ -866,7 +866,7 @@ func TestEngineStatusIsSafeConcurrently(t *testing.T) {
 				_ = r.e.Interval()
 			}
 		}
-	}()
+	})
 	r.link(nonceA)
 	for i := uint32(1); i < 30; i++ {
 		r.advance(50 * time.Millisecond)
@@ -879,7 +879,7 @@ func TestEngineStatusIsSafeConcurrently(t *testing.T) {
 func TestEngineCommandParseErrorLoggedOnce(t *testing.T) {
 	r := newRig(t)
 	r.link(nonceA)
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		r.see(win1, stripPx(protocol.MsgCommand, 3, []byte{0x7f}))
 	}
 	if len(r.player.cmds) != 0 || r.logged("command") != 1 {
@@ -897,7 +897,7 @@ func TestEngineWriteFailureBacksOff(t *testing.T) {
 	if err := os.Mkdir(slot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 99; i++ { // ticks at 0 .. 4.9 s; the last write attempt is at 4.5 s
+	for range 99 { // ticks at 0 .. 4.9 s; the last write attempt is at 4.5 s
 		r.see(win1, requestPx(1))
 		r.advance(50 * time.Millisecond)
 	}
@@ -1136,7 +1136,7 @@ func TestEngineHeldCommandFrameRunsOnce(t *testing.T) {
 	r := newRig(t)
 	r.link(nonceA)
 	c := protocol.Command{ID: protocol.CmdNext}
-	for i := 0; i < 700; i++ { // 35 s at 20 Hz
+	for range 700 { // 35 s at 20 Hz
 		r.see(win1, commandPx(7, c))
 		r.advance(CaptureInterval)
 	}
@@ -1152,12 +1152,12 @@ func TestEngineSixShowingsRunOnce(t *testing.T) {
 	r.link(nonceA)
 	c := protocol.Command{ID: protocol.CmdNext}
 	idle := make([]color.RGBA, link.StripCells)
-	for k := 0; k < 6; k++ {
-		for i := 0; i < 20; i++ {
+	for range 6 {
+		for range 20 {
 			r.see(win1, commandPx(7, c))
 			r.advance(CaptureInterval)
 		}
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			r.see(win1, idle)
 			r.advance(CaptureInterval)
 		}
@@ -1196,7 +1196,7 @@ func TestEngineLinkLostThenSameNonceHelloThenNextSlotAnswered(t *testing.T) {
 	r.link(nonceA)
 	r.see(win1, requestPx(1))
 	idle := make([]color.RGBA, link.StripCells)
-	for i := 0; i < 500; i++ { // 25 s of an idle strip: the player was hidden
+	for range 500 { // 25 s of an idle strip: the player was hidden
 		r.advance(CaptureInterval)
 		r.see(win1, idle)
 	}
@@ -1243,10 +1243,10 @@ func TestEngineCommandABA(t *testing.T) {
 func TestEngineCommandSeqWrap(t *testing.T) {
 	r := newRig(t)
 	r.link(nonceA)
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		r.see(win1, commandPx(255, protocol.Command{ID: protocol.CmdNext}))
 	}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		r.see(win1, commandPx(0, protocol.Command{ID: protocol.CmdPrev}))
 	}
 	if len(r.player.cmds) != 2 {
@@ -1276,7 +1276,7 @@ func TestEngineIgnoresChangeTickBufferedBeforeCommand(t *testing.T) {
 func TestEngineLogThrottleMapStaysBounded(t *testing.T) {
 	r := newRig(t)
 	r.link(nonceA)
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
 		r.cap.errs[win1] = fmt.Errorf("distinct failure %d", i)
 		r.advance(time.Second)
 		r.e.Tick()
@@ -1435,7 +1435,7 @@ func TestEngineCoverWriteErrorsAreLoggedSparingly(t *testing.T) {
 	r := newRig(t)
 	r.player.cover, r.player.coverGen = []byte("jpeg"), 1
 	r.link(nonceA)
-	for i := 0; i < 40; i++ {
+	for range 40 {
 		r.covers.err = errors.New("access denied")
 		r.advance(50 * time.Millisecond)
 		r.see(win1, requestPx(1))

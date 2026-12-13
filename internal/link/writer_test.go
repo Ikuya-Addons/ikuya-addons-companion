@@ -405,7 +405,7 @@ func TestFailedWriteKeepsTheTargetAndRemovesTheTemp(t *testing.T) {
 
 func TestSweepTruncatesButKeepsFiles(t *testing.T) {
 	w, _, dir := newTest(t)
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if err := w.Send(uint32(i+1), protocol.MsgState, []byte{0xFF}); err != nil {
 			t.Fatal(err)
 		}
@@ -568,7 +568,7 @@ func TestStartSessionWritesARandomNonzeroToken(t *testing.T) {
 	}
 	// And with the real generator: nonzero and different run to run.
 	seen := map[uint32]bool{}
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		w2 := NewWriter(t.TempDir(), 1)
 		v, err := w2.StartSession()
 		if err != nil || v == 0 {

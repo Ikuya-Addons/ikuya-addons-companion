@@ -61,14 +61,12 @@ func TestStoreConcurrentUpdates(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.json")
 	s := NewStore(p, Config{})
 	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 50 {
+		wg.Go(func() {
 			if _, err := s.Update(func(c *Config) { c.PreferredApp += "x" }); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if n := len(s.Get().PreferredApp); n != 50 {

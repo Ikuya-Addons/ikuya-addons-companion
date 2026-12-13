@@ -59,8 +59,8 @@ func goldenCells(t *testing.T) map[string][]color.RGBA {
 // except when garbage is set: then only the sampled pixel is right.
 func paint(img *image.RGBA, origin image.Point, cells []color.RGBA, garbage bool) {
 	for i, c := range cells {
-		for dy := 0; dy < CellSize; dy++ {
-			for dx := 0; dx < CellSize; dx++ {
+		for dy := range CellSize {
+			for dx := range CellSize {
 				v := c
 				if garbage && (dx != sampleX || dy != sampleY) {
 					v = color.RGBA{R: 0xDE, G: 0xAD, B: 0xBE, A: 255}

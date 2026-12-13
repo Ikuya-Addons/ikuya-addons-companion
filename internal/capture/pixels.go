@@ -25,14 +25,14 @@ func bgraToRGBA(buf []byte, width, height int, topDown bool, dst *image.RGBA) er
 	if b.Dx() != width || b.Dy() != height {
 		return fmt.Errorf("capture: destination is %dx%d, want %dx%d", b.Dx(), b.Dy(), width, height)
 	}
-	for row := 0; row < height; row++ {
+	for row := range height {
 		srcRow := row
 		if !topDown {
 			srcRow = height - 1 - row
 		}
 		src := buf[srcRow*width*4 : (srcRow+1)*width*4]
 		d := dst.Pix[row*dst.Stride : row*dst.Stride+width*4]
-		for x := 0; x < width; x++ {
+		for x := range width {
 			d[x*4+0] = src[x*4+2]
 			d[x*4+1] = src[x*4+1]
 			d[x*4+2] = src[x*4+0]

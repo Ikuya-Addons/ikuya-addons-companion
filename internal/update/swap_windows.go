@@ -16,7 +16,8 @@ const (
 // inherited stdio, its own process group, and no handle kept afterwards. It
 // only ever starts the path it is given.
 func startDetached(exe string, args []string) error {
-	cmd := exec.Command(exe, args...)
+	// The new process has to outlive this one, so nothing may cancel it.
+	cmd := exec.Command(exe, args...) //nolint:noctx
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess | createNewProcessGroup}
 	if err := cmd.Start(); err != nil {

@@ -62,7 +62,7 @@ func CRC8(b []byte) byte {
 	var crc byte
 	for _, x := range b {
 		crc ^= x
-		for i := 0; i < 8; i++ {
+		for range 8 {
 			if crc&0x80 != 0 {
 				crc = crc<<1 ^ 0x07
 			} else {

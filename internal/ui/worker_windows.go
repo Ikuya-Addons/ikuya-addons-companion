@@ -81,7 +81,7 @@ func (w *window) switchPage(page string) {
 	}
 	arg, _ := json.Marshal(page)
 	w.enqueue(job{run: func() []byte {
-		w.model.Do("showPage", arg) // an unknown page name is the model's to refuse
+		_ = w.model.Do("showPage", arg) // an unknown page name is the model's to refuse
 		return push(w.model)
 	}})
 }

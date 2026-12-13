@@ -55,7 +55,7 @@ func PickICOEntry(ico []byte, want int) ([]byte, error) {
 		return nil, errors.New("tray: ico directory truncated")
 	}
 	best, bestW, bestDiff := -1, 0, 0
-	for i := 0; i < n; i++ {
+	for i := range n {
 		w := int(ico[6+16*i])
 		if w == 0 {
 			w = 256

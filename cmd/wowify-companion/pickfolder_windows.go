@@ -158,7 +158,7 @@ func pickFolder(start string) (string, bool) {
 			_ = recover()
 			ch <- r
 		}()
-		if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != syscall.Errno(1) { // S_FALSE: already initialised, still balanced
+		if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && !errors.Is(err, syscall.Errno(1)) { // S_FALSE: already initialised, still balanced
 			return
 		}
 		defer windows.CoUninitialize()

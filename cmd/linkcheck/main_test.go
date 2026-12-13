@@ -36,7 +36,7 @@ func TestStubFreezesWhilePausedAndDoesNotJumpOnResume(t *testing.T) {
 func TestStubCyclesThroughAllTracks(t *testing.T) {
 	s := newStub(t0)
 	seen := map[string]bool{}
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		s.advance(t0.Add(time.Duration(i) * time.Second))
 		seen[s.state().Title] = true
 	}
@@ -58,7 +58,7 @@ func slotKind(t *testing.T, dir string, n uint32) (kind byte, ok bool) {
 	// The first data glyph is glyph 96; hmtx entries are 4 bytes. Locate hmtx
 	// through the table directory.
 	nt := int(binary.BigEndian.Uint16(b[4:]))
-	for i := 0; i < nt; i++ {
+	for i := range nt {
 		e := b[12+16*i:]
 		if string(e[:4]) == "hmtx" {
 			off := binary.BigEndian.Uint32(e[8:])
@@ -187,7 +187,7 @@ func cmd(seq, id byte) link.StripMessage {
 
 func TestRepeatedCommandActsOnce(t *testing.T) {
 	h := newHarness(t.TempDir(), 7, 1, 20, t0)
-	for i := 0; i < 5; i++ { // the addon repeats the same frame
+	for range 5 { // the addon repeats the same frame
 		if err := h.Handle(cmd(1, cmdNext), t0); err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +240,7 @@ func TestPlayingAlongIsAnsweredWithNoChangeSlots(t *testing.T) {
 	h.onAnswer = func(s uint32, full bool) {
 		lines = append(lines, strconv.FormatUint(uint64(s), 10)+map[bool]string{true: " full", false: " nil"}[full])
 	}
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		req := link.StripMessage{Type: protocol.MsgRequest, Payload: []byte{0, 0, 0, byte(i + 1)}}
 		if err := h.Handle(req, t0.Add(time.Duration(2*i)*time.Second)); err != nil {
 			t.Fatal(err)

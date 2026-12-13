@@ -5,7 +5,6 @@ package smtc
 import (
 	"errors"
 	"fmt"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -13,6 +12,7 @@ import (
 	winrt "github.com/saltosystems/winrt-go"
 	"github.com/saltosystems/winrt-go/windows/foundation"
 	"github.com/saltosystems/winrt-go/windows/media/control"
+	"golang.org/x/sys/windows"
 )
 
 // Everything here runs on the one goroutine that owns the apartment (see
@@ -23,7 +23,7 @@ type (
 	winManager = control.GlobalSystemMediaTransportControlsSessionManager
 )
 
-var procRoUninitialize = syscall.NewLazyDLL("combase.dll").NewProc("RoUninitialize")
+var procRoUninitialize = windows.NewLazySystemDLL("combase.dll").NewProc("RoUninitialize")
 
 // roInitMultiThreaded is RO_INIT_MULTITHREADED: the companion has no message
 // loop on this thread, so callbacks need the free-threaded apartment.
@@ -60,7 +60,7 @@ func awaitAsync(op *foundation.IAsyncOperation, timeout time.Duration) (unsafe.P
 	if op == nil {
 		return nil, errors.New("nil async operation")
 	}
-	infoItf, err := op.IUnknown.QueryInterface(ole.NewGUID(foundation.GUIDIAsyncInfo))
+	infoItf, err := op.QueryInterface(ole.NewGUID(foundation.GUIDIAsyncInfo))
 	if err != nil {
 		return nil, fmt.Errorf("QueryInterface(IAsyncInfo): %w", err)
 	}

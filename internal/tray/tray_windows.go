@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // Account safety: this file only creates and talks to the program's own hidden
@@ -21,7 +23,7 @@ type Item struct {
 	OnClick func()
 }
 
-// Log, when set, receives diagnostics (icon fallback, failed adds).
+// Log receives diagnostics (icon fallback, failed adds) when it is set.
 var Log func(format string, args ...any)
 
 func logf(format string, args ...any) {
@@ -74,9 +76,9 @@ const (
 )
 
 var (
-	user32   = syscall.NewLazyDLL("user32.dll")
-	shell32  = syscall.NewLazyDLL("shell32.dll")
-	kernel32 = syscall.NewLazyDLL("kernel32.dll")
+	user32   = windows.NewLazySystemDLL("user32.dll")
+	shell32  = windows.NewLazySystemDLL("shell32.dll")
+	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procRegisterClassExW      = user32.NewProc("RegisterClassExW")
 	procUnregisterClassW      = user32.NewProc("UnregisterClassW")
@@ -150,7 +152,7 @@ type notifyIconData struct {
 	Version         uint32
 	InfoTitle       [64]uint16
 	InfoFlags       uint32
-	GuidItem        guid
+	GUIDItem        guid
 	BalloonIcon     uintptr
 }
 
@@ -259,7 +261,7 @@ func loadIcon(ico []byte) (h uintptr, own bool) {
 		if r != 0 {
 			return r, true
 		}
-		err = fmt.Errorf("CreateIconFromResourceEx: %v", e)
+		err = fmt.Errorf("CreateIconFromResourceEx: %w", e)
 	}
 	logf("tray: icon unavailable (%v); using the stock application icon", err)
 	r, _, _ := procLoadIconW.Call(0, idiApp)
@@ -275,7 +277,7 @@ func run(icon []byte, status func() string, items []Item, o Options) error {
 	wc := wndClassEx{Instance: hinst, WndProc: wndProcPtr, ClassName: className}
 	wc.Size = uint32(unsafe.Sizeof(wc))
 	if r, _, e := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
-		return fmt.Errorf("tray: RegisterClassExW: %v", e)
+		return fmt.Errorf("tray: RegisterClassExW: %w", e)
 	}
 	defer procUnregisterClassW.Call(uintptr(unsafe.Pointer(className)), hinst)
 
@@ -288,7 +290,7 @@ func run(icon []byte, status func() string, items []Item, o Options) error {
 		mu.Lock()
 		cur = nil
 		mu.Unlock()
-		return fmt.Errorf("tray: CreateWindowExW: %v", e)
+		return fmt.Errorf("tray: CreateWindowExW: %w", e)
 	}
 	t.hwnd = hwnd
 	t.icon, t.ownIcon = loadIcon(icon)

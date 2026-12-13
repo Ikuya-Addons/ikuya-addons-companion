@@ -48,7 +48,7 @@ func validRepo(repo string) bool {
 	if !repoPattern.MatchString(repo) {
 		return false
 	}
-	for _, seg := range strings.Split(repo, "/") {
+	for seg := range strings.SplitSeq(repo, "/") {
 		if seg == "." || seg == ".." {
 			return false
 		}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,9 +133,7 @@ func Save(path string, c Config) error {
 	if err := json.Unmarshal(fields, &known); err != nil {
 		return err
 	}
-	for k, v := range known {
-		merged[k] = v
-	}
+	maps.Copy(merged, known)
 	out, err := json.MarshalIndent(merged, "", "  ")
 	if err != nil {
 		return err

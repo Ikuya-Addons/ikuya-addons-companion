@@ -436,9 +436,11 @@ func (w *window) attach(h uintptr, dir string) error {
 		if err != nil {
 			return
 		}
-		resp.PutByteContent(body)
-		args.PutResponse(resp)
-		resp.Release()
+		// The request is always answered here, even with an empty body, so it
+		// can never fall through to the network.
+		_ = resp.PutByteContent(body)
+		_ = args.PutResponse(resp)
+		_ = resp.Release()
 	}
 	wc.MessageCallback = func(message string, _ *edge.ICoreWebView2, args *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		src, err := args.GetSource()
@@ -487,7 +489,7 @@ func (w *window) attach(h uintptr, dir string) error {
 	if c2 := w.ctrl.GetICoreWebView2Controller2(); c2 != nil {
 		// The page picks its theme after it loads, so nothing says which one to
 		// expect here; the night colour is the default.
-		c2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 0x14, G: 0x18, B: 0x29})
+		_ = c2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 0x14, G: 0x18, B: 0x29})
 	}
 	w.applyScale(dpiOf(h))
 	w.resize()
@@ -515,6 +517,8 @@ func (w *window) onBindingError(err error) {
 
 // lockDown turns off everything a plain page does not need. Each setting is
 // best effort: older runtimes lack some.
+//
+//nolint:errcheck
 func (w *window) lockDown() {
 	s, err := w.wc.GetSettings()
 	if err != nil || s == nil {
@@ -607,7 +611,7 @@ func (w *window) resize() {
 	if ok, _, _ := pGetClientRect.Call(h, uintptr(unsafe.Pointer(&r))); ok == 0 {
 		return
 	}
-	w.ctrl.PutBounds(edge.Rect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom})
+	_ = w.ctrl.PutBounds(edge.Rect{Left: r.Left, Top: r.Top, Right: r.Right, Bottom: r.Bottom})
 }
 
 // pump runs the message loop until the window is gone.

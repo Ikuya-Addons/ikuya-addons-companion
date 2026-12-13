@@ -20,7 +20,7 @@ func parseFont(t *testing.T, b []byte) parsedFont {
 	}
 	n := int(binary.BigEndian.Uint16(b[4:]))
 	p := parsedFont{tables: map[string][]byte{}, file: b}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		e := b[12+16*i:]
 		off, ln := binary.BigEndian.Uint32(e[8:]), binary.BigEndian.Uint32(e[12:])
 		p.tables[string(e[:4])] = b[off : off+ln]
@@ -98,7 +98,7 @@ func TestBuildFontChecksumAndAlignment(t *testing.T) {
 		// The whole-file sum cannot catch a wrong directory entry (the
 		// adjustment absorbs it), so check every table against its own.
 		tables := int(binary.BigEndian.Uint16(f[4:]))
-		for i := 0; i < tables; i++ {
+		for i := range tables {
 			e := f[12+16*i:]
 			tag := string(e[:4])
 			want := binary.BigEndian.Uint32(e[4:])
@@ -175,7 +175,7 @@ func TestBuildFontCarriesEveryByteValue(t *testing.T) {
 
 func TestBuildFontCmapMapsNothingPastTheData(t *testing.T) {
 	p := parseFont(t, BuildFont([]byte{9, 8, 7}))
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if g := p.glyphFor(t, uint16(FontDataBase+i)); g != dataGlyph0+i {
 			t.Errorf("U+E%03X -> glyph %d, want %d", i, g, dataGlyph0+i)
 		}
@@ -221,7 +221,7 @@ func TestBuildFontOutlinesEveryGlyphButSpace(t *testing.T) {
 	if len(loca) != 4*(numGlyphs+1) {
 		t.Fatalf("loca has %d bytes: not the long format for %d glyphs", len(loca), numGlyphs)
 	}
-	for g := 0; g < numGlyphs; g++ {
+	for g := range numGlyphs {
 		size := binary.BigEndian.Uint32(loca[4*(g+1):]) - binary.BigEndian.Uint32(loca[4*g:])
 		switch {
 		case g == 1 && size != 0:

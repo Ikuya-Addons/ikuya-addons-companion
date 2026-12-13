@@ -2,7 +2,7 @@ package link
 
 import (
 	"encoding/binary"
-	"sort"
+	"slices"
 	"unicode/utf16"
 )
 
@@ -133,7 +133,7 @@ func build(advances []uint16) []byte {
 	// entries. Every other glyph, data glyphs included, gets the rectangle.
 	rect := rectGlyph()
 	var glyf, loca be
-	for g := 0; g < numGlyphs; g++ {
+	for g := range numGlyphs {
 		loca.u32(uint32(len(glyf.b)))
 		if g == 1 { // space: no outline
 			continue
@@ -238,7 +238,7 @@ func build(advances []uint16) []byte {
 	for t := range tables {
 		tags = append(tags, t)
 	}
-	sort.Strings(tags)
+	slices.Sort(tags)
 
 	n := uint16(len(tags))
 	sr, es = 16, 0

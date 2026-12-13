@@ -183,7 +183,7 @@ func (h *harness) Tick(now time.Time) error {
 	base := h.slotBase + h.index(now) - 1
 	payload := protocol.EncodeState(h.stub.state())
 	var first error
-	for i := uint32(0); i < window; i++ {
+	for i := range uint32(window) {
 		if base+i > protocol.PoolSize {
 			break
 		}
@@ -272,7 +272,7 @@ func main() {
 	verbose := flag.Bool("verbose", false, "print one line per request answer: the slot and whether it was a full state or no-change")
 	index := flag.Uint("index", 0, "restart mid-session: begin at this cadence index (reads slot N + index - 1) and start at once")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: linkcheck -nonce XXXXXXXX -slot N -dir <.../WoWify/linkdata> [flags]\n"+
+		_, _ = fmt.Fprintf(flag.CommandLine.Output(), "usage: linkcheck -nonce XXXXXXXX -slot N -dir <.../WoWify/linkdata> [flags]\n"+
 			"At cadence index j (2 s each, from the Enter key) the addon reads slot N + j - 1;\n"+
 			"the harness keeps slots N+j-1 .. N+j+1 rewritten every 500 ms.\n")
 		flag.PrintDefaults()

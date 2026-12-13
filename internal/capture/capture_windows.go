@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/wowify/wowify/companion/internal/wow"
 )
 
@@ -20,8 +22,8 @@ import (
 // window any input or message. Captured pixels are only returned to the caller.
 
 var (
-	user32 = syscall.NewLazyDLL("user32.dll")
-	gdi32  = syscall.NewLazyDLL("gdi32.dll")
+	user32 = windows.NewLazySystemDLL("user32.dll")
+	gdi32  = windows.NewLazySystemDLL("gdi32.dll")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procGetClientRect                 = user32.NewProc("GetClientRect")
@@ -85,10 +87,10 @@ func EnablePerMonitorDPI() error {
 		if r != 0 {
 			return
 		}
-		if errno, ok := e.(syscall.Errno); ok && errno == errorAccessDenied {
+		if errors.Is(e, syscall.Errno(errorAccessDenied)) {
 			return
 		}
-		dpiErr = fmt.Errorf("capture: SetProcessDpiAwarenessContext: %v", e)
+		dpiErr = fmt.Errorf("capture: SetProcessDpiAwarenessContext: %w", e)
 	})
 	return dpiErr
 }

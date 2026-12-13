@@ -1,0 +1,47 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errcheck
+    - errorlint
+    - govet
+    - ineffassign
+    - modernize
+    - noctx
+    - staticcheck
+    - unused
+  settings:
+    errcheck:
+      exclude-functions:
+        # A Win32 call reports through its result; the error value is only the
+        # thread's last error and is set even on success.
+        - (*golang.org/x/sys/windows.LazyProc).Call
+        - syscall.SyscallN
+        # Cleanup after the work is over, where a failure leaves nothing to
+        # do. A file that was written checks Close on its success path.
+        - (*os.File).Close
+        - os.Remove
+        - (io.ReadCloser).Close
+        - (*archive/zip.ReadCloser).Close
+        - (golang.org/x/sys/windows/registry.Key).Close
+        - golang.org/x/sys/windows.CloseHandle
+    staticcheck:
+      checks:
+        - all
+        # Some errors are sentences shown to the user as they are.
+        - -ST1005
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - noctx
+
+formatters:
+  enable:
+    - gofmt

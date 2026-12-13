@@ -71,8 +71,8 @@ func TestSquareCropsTheCentreAndAverages(t *testing.T) {
 	// 256 wide, 128 high: left quarter red, right quarter blue, middle green.
 	// The centre square is the green part.
 	m := image.NewRGBA(image.Rect(0, 0, 256, 128))
-	for y := 0; y < 128; y++ {
-		for x := 0; x < 256; x++ {
+	for y := range 128 {
+		for x := range 256 {
 			c := color.RGBA{0, 200, 0, 255}
 			if x < 64 {
 				c = color.RGBA{200, 0, 0, 255}
@@ -96,8 +96,8 @@ func TestSquareCropsTheCentreAndAverages(t *testing.T) {
 func TestSquareAveragesWhenShrinking(t *testing.T) {
 	// A 256x256 checkerboard of single pixels averages to mid grey at 128.
 	m := image.NewRGBA(image.Rect(0, 0, 256, 256))
-	for y := 0; y < 256; y++ {
-		for x := 0; x < 256; x++ {
+	for y := range 256 {
+		for x := range 256 {
 			v := byte(0)
 			if (x+y)%2 == 0 {
 				v = 200

@@ -55,7 +55,7 @@ func TestRotationKeepsOneOldFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		l.Printf("line %02d", i)
 	}
 	l.Close()
@@ -91,11 +91,11 @@ func TestConcurrentLinesIntact(t *testing.T) {
 	dir := t.TempDir()
 	l, _ := Open(dir, 1<<20)
 	var wg sync.WaitGroup
-	for g := 0; g < 8; g++ {
+	for g := range 8 {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			for i := 0; i < 50; i++ {
+			for i := range 50 {
 				l.Printf("g%d-%d-%s", g, i, strings.Repeat("y", 40))
 			}
 		}(g)

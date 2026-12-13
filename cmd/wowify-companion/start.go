@@ -66,7 +66,7 @@ func updatedNotice(version string, restartGame, addonUpdated bool) (title, text 
 // retryUntil calls try up to tries times, every wait, until it reports true or
 // stop is closed. The first call is made at once.
 func retryUntil(try func() bool, tries int, wait time.Duration, stop <-chan struct{}) {
-	for i := 0; i < tries; i++ {
+	for range tries {
 		select {
 		case <-stop:
 			return

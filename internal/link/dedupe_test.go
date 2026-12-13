@@ -52,7 +52,7 @@ func TestDedupeHeldFrameAcceptedOnce(t *testing.T) {
 func TestDedupeSixShowingsAcceptedOnce(t *testing.T) {
 	var d Deduper
 	accepted := 0
-	for k := 0; k < 6; k++ {
+	for k := range 6 {
 		start := t0.Add(time.Duration(2*k) * time.Second)
 		for ms := 0; ms < 1000; ms += 50 {
 			if d.Accept(1, 9, start.Add(time.Duration(ms)*time.Millisecond)) {

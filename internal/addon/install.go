@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -489,18 +490,18 @@ func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
 	var movedOld, movedNew []string
 	rollback := func(cause error) (bool, error) {
 		var errs []error
-		for i := len(movedNew) - 1; i >= 0; i-- {
-			if rerr := os.RemoveAll(filepath.Join(addonDir, movedNew[i])); rerr != nil {
+		for _, name := range slices.Backward(movedNew) {
+			if rerr := os.RemoveAll(filepath.Join(addonDir, name)); rerr != nil {
 				errs = append(errs, rerr)
 			}
 		}
-		for i := len(movedOld) - 1; i >= 0; i-- {
-			if rerr := moveEntry(filepath.Join(oldDir, movedOld[i]), filepath.Join(addonDir, movedOld[i])); rerr != nil {
+		for _, name := range slices.Backward(movedOld) {
+			if rerr := moveEntry(filepath.Join(oldDir, name), filepath.Join(addonDir, name)); rerr != nil {
 				errs = append(errs, rerr)
 			}
 		}
 		if len(errs) > 0 {
-			return true, fmt.Errorf("%w (restoring the previous files also failed, they are kept in %s: %v)",
+			return true, fmt.Errorf("%w (restoring the previous files also failed, they are kept in %s: %w)",
 				cause, oldDir, errors.Join(errs...))
 		}
 		return false, cause

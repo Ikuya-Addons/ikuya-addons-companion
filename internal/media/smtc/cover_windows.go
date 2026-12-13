@@ -11,32 +11,25 @@ import (
 
 	ole "github.com/go-ole/go-ole"
 	"github.com/saltosystems/winrt-go/windows/media/control"
+	"golang.org/x/sys/windows"
 )
 
 // The session's thumbnail is a WinRT random-access stream, for which the WinRT
 // bindings in use have no reader. CreateStreamOverRandomAccessStream
 // (shcore.dll, a Windows component) wraps it as a classic COM IStream, whose
 // vtable is declared here by hand.
-var procCreateStreamOverRandomAccessStream = syscall.NewLazyDLL("shcore.dll").NewProc("CreateStreamOverRandomAccessStream")
+var procCreateStreamOverRandomAccessStream = windows.NewLazySystemDLL("shcore.dll").NewProc("CreateStreamOverRandomAccessStream")
 
 const iidIStream = "0000000c-0000-0000-c000-000000000046"
 
 // comIStreamVtbl is IUnknown, ISequentialStream (Read, Write) and IStream.
+// Only Release and Read are called; the blank fields hold the other slots so
+// the two sit at the right offsets.
 type comIStreamVtbl struct {
-	queryInterface uintptr
-	addRef         uintptr
-	release        uintptr
-	read           uintptr
-	write          uintptr
-	seek           uintptr
-	setSize        uintptr
-	copyTo         uintptr
-	commit         uintptr
-	revert         uintptr
-	lockRegion     uintptr
-	unlockRegion   uintptr
-	stat           uintptr
-	clone          uintptr
+	_       [2]uintptr // QueryInterface, AddRef
+	release uintptr
+	read    uintptr
+	_       [10]uintptr // Write, then IStream's nine methods
 }
 
 type comIStream struct {

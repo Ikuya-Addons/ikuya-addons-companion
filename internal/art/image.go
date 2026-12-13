@@ -79,9 +79,9 @@ func Square(m image.Image) *image.RGBA {
 		}
 		return lo, hi
 	}
-	for y := 0; y < Size; y++ {
+	for y := range Size {
 		y0, y1 := span(y)
-		for x := 0; x < Size; x++ {
+		for x := range Size {
 			x0, x1 := span(x)
 			var r, g, bl uint32
 			for sy := y0; sy < y1; sy++ {
@@ -110,7 +110,7 @@ func EncodeTGA(m *image.RGBA) []byte {
 	out[14], out[15] = byte(h), byte(h>>8)
 	out[16] = 32
 	out[17] = 0x28 // 8 alpha bits, rows top to bottom
-	for y := 0; y < h; y++ {
+	for y := range h {
 		row := m.Pix[y*m.Stride : y*m.Stride+w*4]
 		for i := 0; i < len(row); i += 4 {
 			out = append(out, row[i+2], row[i+1], row[i], row[i+3])

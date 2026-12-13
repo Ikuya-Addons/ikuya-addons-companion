@@ -10,7 +10,7 @@ func TestBGRAToRGBABottomUp(t *testing.T) {
 	// Two rows, 48 wide. Bottom-up: the first row in memory is the BOTTOM row.
 	const w, h = StripWidth, StripHeight
 	buf := make([]byte, w*h*4)
-	for x := 0; x < w; x++ {
+	for x := range w {
 		// memory row 0 (= image bottom): B=x, G=0x10, R=0x20, X=0 (undefined)
 		buf[(0*w+x)*4+0], buf[(0*w+x)*4+1], buf[(0*w+x)*4+2], buf[(0*w+x)*4+3] = byte(x), 0x10, 0x20, 0
 		// memory row 1 (= image top): B=0x30, G=x, R=0x40, X=7
@@ -20,7 +20,7 @@ func TestBGRAToRGBABottomUp(t *testing.T) {
 	if err := bgraToRGBA(buf, w, h, false, img); err != nil {
 		t.Fatal(err)
 	}
-	for x := 0; x < w; x++ {
+	for x := range w {
 		if got, want := img.RGBAAt(x, 0), (color.RGBA{R: 0x40, G: byte(x), B: 0x30, A: 255}); got != want {
 			t.Fatalf("top x=%d: %v want %v", x, got, want)
 		}

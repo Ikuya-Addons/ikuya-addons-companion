@@ -5,6 +5,7 @@ package autostart
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	"golang.org/x/sys/windows/registry"
@@ -46,7 +47,7 @@ func readValue(t *testing.T) (string, bool) {
 	}
 	defer k.Close()
 	v, _, err := k.GetStringValue(ValueName)
-	if err == registry.ErrNotExist {
+	if errors.Is(err, registry.ErrNotExist) {
 		return "", false
 	}
 	if err != nil {

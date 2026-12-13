@@ -89,10 +89,10 @@ func (s Swapper) Swap(newExe string, args []string) error {
 // rollback removes whatever sits at exe and puts old back.
 func rollback(exe, old string, cause error) error {
 	if err := os.Remove(exe); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w (and the new file at %s could not be removed: %v; the previous version is at %s)", cause, exe, err, old)
+		return fmt.Errorf("%w (and the new file at %s could not be removed: %w; the previous version is at %s)", cause, exe, err, old)
 	}
 	if err := os.Rename(old, exe); err != nil {
-		return fmt.Errorf("%w (and the previous version could not be put back: %v; it is at %s)", cause, err, old)
+		return fmt.Errorf("%w (and the previous version could not be put back: %w; it is at %s)", cause, err, old)
 	}
 	return cause
 }

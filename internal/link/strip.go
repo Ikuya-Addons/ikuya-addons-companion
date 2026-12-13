@@ -44,14 +44,9 @@ type StripMessage struct {
 	Payload []byte
 }
 
-// DecodeStrip decodes one captured strip into a single-chunk message.
-func DecodeStrip(pixels []color.RGBA) (msgType byte, payload []byte, err error) {
-	m, err := DecodeStripMessage(pixels)
-	return m.Type, m.Payload, err
-}
-
-// DecodeStripMessage is DecodeStrip keeping the frame's seq, which a command
-// handler needs to tell a repeat from a new command.
+// DecodeStripMessage decodes one captured strip into a single-chunk message.
+// It keeps the frame's seq, which a command handler needs to tell a repeat
+// from a new command.
 func DecodeStripMessage(pixels []color.RGBA) (StripMessage, error) {
 	if len(pixels) != StripCells {
 		return StripMessage{}, fmt.Errorf("link: strip has %d cells, want %d", len(pixels), StripCells)

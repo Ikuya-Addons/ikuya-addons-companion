@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -21,7 +21,7 @@ func writeZip(t *testing.T, files map[string]string) string {
 	for n := range files {
 		names = append(names, n)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, n := range names {
 		w, err := zw.Create(n)
 		if err != nil {
@@ -244,7 +244,7 @@ func TestInstallRejectsNotAZip(t *testing.T) {
 func TestInstallRejectsOversizedArchive(t *testing.T) {
 	_, dir := newAddonsDir(t)
 	files := map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
-	for i := 0; i < maxEntries+1; i++ {
+	for i := range maxEntries + 1 {
 		files["WoWify/f"+strings.Repeat("a", 1)+string(rune('a'+i%26))+strconv.Itoa(i)+".lua"] = "x"
 	}
 	z := writeZip(t, files)
@@ -254,7 +254,7 @@ func TestInstallRejectsOversizedArchive(t *testing.T) {
 
 	big := strings.Repeat("a", 1<<20)
 	files = map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
-	for i := 0; i < 65; i++ {
+	for i := range 65 {
 		files["WoWify/big"+strconv.Itoa(i)] = big
 	}
 	z = writeZip(t, files)

@@ -95,7 +95,7 @@ func TestDecodeStripGoldenFrames(t *testing.T) {
 		}
 		n++
 		t.Run(c.Name, func(t *testing.T) {
-			mt, payload, err := DecodeStrip(pixelsFromBytes(hx(t, c.Frames[0])))
+			mt, payload, err := decodeStrip(pixelsFromBytes(hx(t, c.Frames[0])))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,7 +115,7 @@ func TestDecodeStripHelloNonce(t *testing.T) {
 		p := []byte{byte(nc.Value >> 24), byte(nc.Value >> 16), byte(nc.Value >> 8), byte(nc.Value),
 			byte(token >> 24), byte(token >> 16), byte(token >> 8), byte(token)}
 		f := protocol.Encode(protocol.MsgHello, 0, p)[0]
-		mt, payload, err := DecodeStrip(pixelsFromBytes(f))
+		mt, payload, err := decodeStrip(pixelsFromBytes(f))
 		if err != nil || mt != protocol.MsgHello {
 			t.Fatalf("%v %d", err, mt)
 		}
@@ -138,14 +138,14 @@ func TestDecodeStripHelloNonce(t *testing.T) {
 }
 
 func TestDecodeStripIdle(t *testing.T) {
-	_, _, err := DecodeStrip(pixelsFromBytes(nil))
+	_, _, err := decodeStrip(pixelsFromBytes(nil))
 	if !errors.Is(err, ErrIdle) {
 		t.Fatalf("err = %v, want ErrIdle", err)
 	}
 	// black with one level of capture noise is still idle
 	px := pixelsFromBytes(nil)
 	px[3].G, px[10].B = 1, 1
-	if _, _, err := DecodeStrip(px); !errors.Is(err, ErrIdle) {
+	if _, _, err := decodeStrip(px); !errors.Is(err, ErrIdle) {
 		t.Fatalf("noisy black: %v", err)
 	}
 }
@@ -155,41 +155,47 @@ func TestDecodeStripOffByOneIsCRCError(t *testing.T) {
 	// to correct noise with: an off-by-one must be DETECTED, never accepted.
 	px := pixelsFromBytes(hx(t, "574601010001012af8"))
 	px[3].R++ // a padding cell, but not in the frame: must still be fine
-	if _, _, err := DecodeStrip(px); err != nil {
+	if _, _, err := decodeStrip(px); err != nil {
 		t.Fatalf("noise in padding rejected: %v", err)
 	}
 	px = pixelsFromBytes(hx(t, "574601010001012af8"))
 	px[0].B++ // byte 2 is the message type
-	_, _, err := DecodeStrip(px)
+	_, _, err := decodeStrip(px)
 	if err == nil || errors.Is(err, ErrIdle) {
 		t.Fatalf("corrupted frame accepted or called idle: %v", err)
 	}
 }
 
 func TestDecodeStripWrongCRC(t *testing.T) {
-	_, _, err := DecodeStrip(pixelsFromBytes(hx(t, "574601010001012af9")))
+	_, _, err := decodeStrip(pixelsFromBytes(hx(t, "574601010001012af9")))
 	if err == nil || !strings.Contains(err.Error(), "crc") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestDecodeStripRejects(t *testing.T) {
-	if _, _, err := DecodeStrip(make([]color.RGBA, 5)); err == nil || errors.Is(err, ErrIdle) {
+	if _, _, err := decodeStrip(make([]color.RGBA, 5)); err == nil || errors.Is(err, ErrIdle) {
 		t.Fatalf("wrong cell count: %v", err)
 	}
 	// non-zero garbage with bad magic
-	if _, _, err := DecodeStrip(pixelsFromBytes([]byte{9, 9, 9, 9, 9, 9, 9, 9})); err == nil || !strings.Contains(err.Error(), "magic") {
+	if _, _, err := decodeStrip(pixelsFromBytes([]byte{9, 9, 9, 9, 9, 9, 9, 9})); err == nil || !strings.Contains(err.Error(), "magic") {
 		t.Fatalf("bad magic: %v", err)
 	}
 	// length claims more than the strip holds
 	b := hx(t, "574601010001ff")
-	if _, _, err := DecodeStrip(pixelsFromBytes(b)); err == nil || !strings.Contains(err.Error(), "length") {
+	if _, _, err := decodeStrip(pixelsFromBytes(b)); err == nil || !strings.Contains(err.Error(), "length") {
 		t.Fatalf("overlong: %v", err)
 	}
 	// multi-chunk frames are not carried by the strip
 	mc := []byte{0x57, 0x46, 2, 3, 0, 2, 0}
 	mc = append(mc, protocol.CRC8(mc))
-	if _, _, err := DecodeStrip(pixelsFromBytes(mc)); err == nil || !strings.Contains(err.Error(), "chunk") {
+	if _, _, err := decodeStrip(pixelsFromBytes(mc)); err == nil || !strings.Contains(err.Error(), "chunk") {
 		t.Fatalf("multi-chunk: %v", err)
 	}
+}
+
+// decodeStrip is DecodeStripMessage without the seq.
+func decodeStrip(pixels []color.RGBA) (msgType byte, payload []byte, err error) {
+	m, err := DecodeStripMessage(pixels)
+	return m.Type, m.Payload, err
 }

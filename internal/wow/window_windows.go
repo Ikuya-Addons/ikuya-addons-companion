@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -25,7 +26,7 @@ const windowTitle = "World of Warcraft"
 var windowTitle16 = utf16.Encode([]rune(windowTitle))
 
 var (
-	user32              = syscall.NewLazyDLL("user32.dll")
+	user32              = windows.NewLazySystemDLL("user32.dll")
 	procEnumWindows     = user32.NewProc("EnumWindows")
 	procGetWindowTextW  = user32.NewProc("GetWindowTextW")
 	procIsWindowVisible = user32.NewProc("IsWindowVisible")

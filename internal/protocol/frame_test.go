@@ -117,7 +117,7 @@ func TestGoldenStripSelfConsistent(t *testing.T) {
 			t.Fatalf("%s: %d bytes vs %d cells", c.Name, len(b), len(c.Cells))
 		}
 		for i, cell := range c.Cells {
-			for ch := 0; ch < 3; ch++ {
+			for ch := range 3 {
 				if int(b[3*i+ch]) != cell[ch] {
 					t.Fatalf("%s: cell %d channel %d mismatch", c.Name, i, ch)
 				}
