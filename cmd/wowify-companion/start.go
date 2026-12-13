@@ -47,3 +47,38 @@ func signalWithRetry(signal func() bool, wait, step time.Duration, sleep func(ti
 		waited += step
 	}
 }
+
+// updatedNotice is the notification the new program shows once after an
+// update: what changed, and what the user has to do for the addon to load.
+func updatedNotice(version string, restartGame, addonUpdated bool) (title, text string) {
+	title = "WoWify updated to " + version
+	switch {
+	case restartGame:
+		text = "Restart the game to load the new addon files."
+	case addonUpdated:
+		text = "Type /reload in game to load the new addon."
+	default:
+		text = "You are on the latest version."
+	}
+	return title, text
+}
+
+// retryUntil calls try up to tries times, every wait, until it reports true or
+// stop is closed. The first call is made at once.
+func retryUntil(try func() bool, tries int, wait time.Duration, stop <-chan struct{}) {
+	for i := 0; i < tries; i++ {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if try() {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(wait):
+		}
+	}
+}

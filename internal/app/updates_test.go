@@ -159,14 +159,14 @@ func TestUpdateSequenceOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.wait()
-	if got := f.order(); got != "Writable,Fetch,Install,Swap,Quit" {
+	if got := f.order(); got != "Writable,Fetch,Install,Swap,RemoveAll,Quit" {
 		t.Errorf("order = %s", got)
 	}
-	if len(f.swapArgs) != 1 || f.swapArgs[0] != "-updated" {
-		t.Errorf("swap args %v", f.swapArgs)
+	if got := strings.Join(f.swapArgs, " "); got != "-updated -addon-updated" {
+		t.Errorf("swap args %q", got)
 	}
-	if len(f.removed) != 0 {
-		t.Errorf("temp dir removed after a successful swap: %v", f.removed)
+	if len(f.removed) != 1 {
+		t.Errorf("temp dir not removed after a successful swap: %v", f.removed)
 	}
 	if s := a.Snapshot(); s.Update.Done != 100 || s.Update.Total != 100 {
 		t.Errorf("progress = %d/%d", s.Update.Done, s.Update.Total)
@@ -247,7 +247,7 @@ func TestAutoUpdateOnlyWhenAsleep(t *testing.T) {
 	for _, tc := range []struct {
 		phase engine.Phase
 		runs  bool
-	}{{engine.Linked, false}, {engine.Listening, false}, {engine.NoAddon, false}, {engine.Asleep, true}} {
+	}{{engine.Linked, false}, {engine.Listening, false}, {engine.NoAddon, false}, {engine.Stopped, false}, {engine.Asleep, true}} {
 		f := newFake()
 		f.status = engine.Status{Phase: tc.phase}
 		a, _ := newApp(t, f, config.Config{AutoUpdate: true})
@@ -524,4 +524,110 @@ func TestRetryWhileLinkedStillNeedsConfirm(t *testing.T) {
 	if f.quits != 1 {
 		t.Errorf("calls %s", f.order())
 	}
+}
+
+func TestUpdateSwapArgs(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set  func(*fake)
+		want string
+	}{
+		"addon with new files": {func(f *fake) { f.installRes.NewFiles = true }, "-updated -addon-updated -restart-game"},
+		"addon":                {func(f *fake) {}, "-updated -addon-updated"},
+		"dev addon":            {func(f *fake) { f.addonState = addon.State{Installed: true, Dev: true} }, "-updated"},
+		"install says dev":     {func(f *fake) { f.installErr = addon.ErrDevInstall }, "-updated"},
+		"no game folder":       {func(f *fake) { f.rootOK = false }, "-updated"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			tc.set(f)
+			a := availableApp(t, f, config.Config{})
+			_ = a.Do("startUpdate", nil)
+			a.wait()
+			if got := strings.Join(f.swapArgs, " "); got != tc.want {
+				t.Errorf("swap args %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNotifiedVersionIsRemembered(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if len(f.notifies) != 1 || store.Get().NotifiedVersion != "2.0.0" {
+		t.Fatalf("notifies %v, saved %q", f.notifies, store.Get().NotifiedVersion)
+	}
+
+	// A new process with the saved value says nothing about the same version.
+	g := newFake()
+	b, _ := newApp(t, g, config.Config{NotifiedVersion: "2.0.0"})
+	_ = b.Do("checkUpdate", nil)
+	b.wait()
+	if len(g.notifies) != 0 {
+		t.Errorf("notified again: %v", g.notifies)
+	}
+	if b.Snapshot().Update.State != "available" {
+		t.Error("update not offered")
+	}
+	g.latest.Version = "2.0.1"
+	_ = b.Do("checkUpdate", nil)
+	b.wait()
+	if len(g.notifies) != 1 {
+		t.Errorf("newer version not notified: %v", g.notifies)
+	}
+}
+
+func TestPanicInLookupIsContained(t *testing.T) {
+	f := newFake()
+	f.latestPanic = true
+	a, _ := newApp(t, f, config.Config{})
+	a.Tick()
+	a.wait()
+	s := a.Snapshot()
+	if s.Update.State != "idle" || s.Update.Error == "" {
+		t.Fatalf("update = %+v", s.Update)
+	}
+	for range 3 {
+		a.Tick()
+		a.wait()
+	}
+	if f.count("Latest") != 1 {
+		t.Errorf("retried at once: %d lookups", f.count("Latest"))
+	}
+	f.mu.Lock()
+	f.now = f.now.Add(time.Hour)
+	f.mu.Unlock()
+	f.latestPanic = false
+	a.Tick()
+	a.wait()
+	if f.count("Latest") != 2 || a.Snapshot().Update.State != "available" {
+		t.Errorf("no retry after an hour: %s", f.order())
+	}
+	if err := a.Do("checkUpdate", nil); err != nil {
+		t.Errorf("busy flag left set: %v", err)
+	}
+	a.wait()
+}
+
+func TestPanicInUpdateFailsIt(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{})
+	f.mu.Lock()
+	f.fetchPanic = true
+	f.mu.Unlock()
+	_ = a.Do("startUpdate", nil)
+	a.wait()
+	s := a.Snapshot()
+	if s.Update.State != "failed" || s.Update.Error == "" || f.quits != 0 {
+		t.Fatalf("update = %+v quits %d", s.Update, f.quits)
+	}
+	if len(f.removed) != 1 {
+		t.Errorf("temp folder left: %v", f.removed)
+	}
+	f.fetchPanic = false
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Errorf("cannot retry: %v", err)
+	}
+	a.wait()
 }

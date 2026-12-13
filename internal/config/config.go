@@ -26,6 +26,9 @@ type Config struct {
 	Appearance string `json:"appearance"`
 	// SetupDone records that the first-run setup has been completed.
 	SetupDone bool `json:"setupDone"`
+	// NotifiedVersion is the release the user was last told about by a
+	// notification, so a restart does not announce it again.
+	NotifiedVersion string `json:"notifiedVersion"`
 }
 
 // NormalAppearance maps s to one of "system", "night" or "day". Matching is

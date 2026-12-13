@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	instanceWait   = 5 * time.Second // after an update, for the old process to let go
+	instanceWait   = 20 * time.Second // after an update, for the old process to let go
 	instanceStep   = 100 * time.Millisecond
 	signalWait     = time.Second
 	windowCloseMax = 3 * time.Second
@@ -44,6 +44,8 @@ func run() int {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	trace := flag.Bool("trace", false, "log one line per answer (for measuring; off by default so the log stays small)")
 	updated := flag.Bool("updated", false, "set by the updater on the new program it starts")
+	restartGame := flag.Bool("restart-game", false, "set with -updated when the update added addon files, which the game only sees after a restart")
+	addonUpdated := flag.Bool("addon-updated", false, "set with -updated when the update also installed the addon")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("wowify-companion %s\n", version.String())
@@ -133,7 +135,10 @@ func run() int {
 		Store:   store,
 		Version: version.String(),
 		Status: func() engine.Status {
-			st, _ := host.Status()
+			st, ok := host.Status()
+			if !ok {
+				return engine.Status{Phase: engine.Stopped}
+			}
 			return st
 		},
 		Detect: func(c config.Config) (string, bool) {
@@ -176,6 +181,18 @@ func run() int {
 	tickStop := make(chan struct{})
 	tickDone := make(chan struct{})
 	go tickLoop(a, logger, tickStop, tickDone)
+
+	// The old program is often still exiting, so its file may be locked at
+	// first: try again for a few seconds.
+	if *updated {
+		if exe, err := ownExe(); err == nil {
+			go retryUntil(func() bool {
+				update.CleanupOld(exe)
+				_, err := os.Lstat(exe + ".old")
+				return err != nil
+			}, 10, time.Second, tickStop)
+		}
+	}
 
 	// A later launch asks this one to open its window. The request event is
 	// created only now that the window can open; a launch that comes earlier
@@ -245,7 +262,11 @@ func run() int {
 		}
 		return tooltipText(s, a.Snapshot().Update.State == "available")
 	}
-	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnActivate: func() {
+	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnReady: func() {
+		if *updated {
+			tray.Notify(updatedNotice(version.String(), *restartGame, *addonUpdated))
+		}
+	}, OnActivate: func() {
 		page := ""
 		if updateNotice.Swap(false) {
 			page = "updates" // the click was on the update notification

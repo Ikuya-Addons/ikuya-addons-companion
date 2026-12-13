@@ -174,6 +174,7 @@ type tray struct {
 	added      bool
 	taskbarMsg uint32
 	onActivate func()
+	onReady    func()
 	pending    []balloon // guarded by mu
 }
 
@@ -184,6 +185,9 @@ type Options struct {
 	// OnActivate runs (on its own goroutine) for a left click on the icon and
 	// for a click on a notification. When nil, a left click shows the menu.
 	OnActivate func()
+	// OnReady runs once, on its own goroutine, after the icon has been added
+	// to the notification area. Notify does nothing before that point.
+	OnReady func()
 }
 
 // Notify shows a balloon from the tray icon. It is safe from any goroutine and
@@ -263,7 +267,7 @@ func loadIcon(ico []byte) (h uintptr, own bool) {
 }
 
 func run(icon []byte, status func() string, items []Item, o Options) error {
-	t := &tray{status: status, items: items, onActivate: o.OnActivate}
+	t := &tray{status: status, items: items, onActivate: o.OnActivate, onReady: o.OnReady}
 	wndProcOnce.Do(func() { wndProcPtr = syscall.NewCallback(wndProc) })
 
 	hinst, _, _ := procGetModuleHandleW.Call(0)
@@ -340,6 +344,16 @@ func (t *tray) notify(op uintptr) bool {
 			t.added = r != 0
 			if r == 0 {
 				logf("tray: Shell_NotifyIcon(NIM_ADD) failed; will retry")
+			} else if f := t.onReady; f != nil {
+				t.onReady = nil
+				go func() {
+					defer func() {
+						if r := recover(); r != nil {
+							logf("tray: ready handler panic: %v", r)
+						}
+					}()
+					f()
+				}()
 			}
 		}
 	}

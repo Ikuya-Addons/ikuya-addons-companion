@@ -56,10 +56,13 @@ const (
 	NoAddon                // game seen, addon folder (or link files) unavailable
 	Listening              // reading strips, no hello adopted yet
 	Linked                 // a window said hello; requests are answered
+	// Stopped is not a state of a running engine: the host reports it when it
+	// has no engine at all (a rebuild failed, or one is being replaced).
+	Stopped
 )
 
 func (p Phase) String() string {
-	return [...]string{"Asleep", "NoAddon", "Listening", "Linked"}[p]
+	return [...]string{"Asleep", "NoAddon", "Listening", "Linked", "Stopped"}[p]
 }
 
 // Status is what the tray shows.

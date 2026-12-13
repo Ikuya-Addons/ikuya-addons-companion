@@ -40,8 +40,6 @@ import (
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
-const defaultDir = `C:\Games\Battle.net\World of Warcraft\_forever_\Interface\AddOns\WoWify\linkdata`
-
 // The harness cadence. Must match addon/WoWify/Link/Session.lua.
 const (
 	cadence = 2 * time.Second
@@ -269,18 +267,21 @@ func (h *harness) skip(now time.Time) {
 func main() {
 	nonceFlag := flag.String("nonce", "", "the 8 hex digit nonce the addon printed (required)")
 	slotFlag := flag.Uint("slot", 0, "the first slot the addon will read, as the addon printed it (required)")
-	dir := flag.String("dir", defaultDir, "the addon's linkdata directory")
+	dir := flag.String("dir", "", "the addon's WoWify/linkdata directory (required)")
 	keep := flag.Int("keep", 20, "messages to keep on disk before sweeping")
 	verbose := flag.Bool("verbose", false, "print one line per request answer: the slot and whether it was a full state or no-change")
 	index := flag.Uint("index", 0, "restart mid-session: begin at this cadence index (reads slot N + index - 1) and start at once")
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: linkcheck -nonce XXXXXXXX -slot N [flags]\n"+
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: linkcheck -nonce XXXXXXXX -slot N -dir <.../WoWify/linkdata> [flags]\n"+
 			"At cadence index j (2 s each, from the Enter key) the addon reads slot N + j - 1;\n"+
 			"the harness keeps slots N+j-1 .. N+j+1 rewritten every 500 ms.\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 
+	if *dir == "" {
+		log.Fatal("linkcheck: -dir is required: the addon's WoWify/linkdata folder inside the game's Interface/AddOns")
+	}
 	if len(*nonceFlag) != 8 {
 		log.Fatal("linkcheck: -nonce must be exactly 8 hex digits, as printed by the addon at login")
 	}

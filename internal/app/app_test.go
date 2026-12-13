@@ -32,9 +32,11 @@ type fake struct {
 	installErr  error
 	latest      update.Release
 	latestErr   error
+	latestPanic bool
 	latestGate  chan struct{} // when set, Latest waits for it to close
 	fetchErr    error
 	fetchGate   chan struct{} // when set, Fetch waits for it to close
+	fetchPanic  bool
 	fetchProg   [][2]int64
 	writableErr error
 	swapErr     error
@@ -125,6 +127,9 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		},
 		Latest: func(context.Context) (update.Release, error) {
 			f.rec("Latest")
+			if f.latestPanic {
+				panic("boom")
+			}
 			if f.latestGate != nil {
 				<-f.latestGate
 			}
@@ -132,6 +137,12 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		},
 		Fetch: func(_ context.Context, _ update.Release, dir string, p update.Progress) (string, string, error) {
 			f.rec("Fetch")
+			f.mu.Lock()
+			boom := f.fetchPanic
+			f.mu.Unlock()
+			if boom {
+				panic("boom")
+			}
 			for _, pr := range f.fetchProg {
 				p(pr[0], pr[1])
 			}
@@ -162,6 +173,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		Now:        func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now },
 		TempDir:    func() (string, error) { return `T:\tmp`, nil },
 		RemoveAll: func(d string) error {
+			f.rec("RemoveAll")
 			f.mu.Lock()
 			f.removed = append(f.removed, d)
 			f.mu.Unlock()
@@ -266,6 +278,7 @@ func TestHeadlineByPhase(t *testing.T) {
 		{"linked none", engine.Status{Phase: engine.Linked}, true, "Nothing playing", "Linked", true, false},
 		{"listening", engine.Status{Phase: engine.Listening}, true, "Waiting for the addon", "Type /reload in game if this persists", false, false},
 		{"no addon", engine.Status{Phase: engine.NoAddon}, true, "Set up WoWify", "The addon is not installed yet", false, false},
+		{"no engine", engine.Status{Phase: engine.Stopped}, true, "The link is not running", "See the log for the reason", false, false},
 		{"asleep", engine.Status{Phase: engine.Asleep}, true, "Waiting for World of Warcraft", "Start the game", false, false},
 		{"before setup", engine.Status{Phase: engine.Listening}, false, "Set up WoWify", "Three steps. The last one happens by itself when the game is open.", false, false},
 	}
@@ -365,7 +378,7 @@ func TestInstallAddonHintByNewFiles(t *testing.T) {
 		if s.Addon.Hint != tc.hint || s.Toast == nil || s.Toast.Text != tc.hint || s.Toast.Action != "" {
 			t.Errorf("newFiles %v: hint %q toast %+v", tc.newFiles, s.Addon.Hint, s.Toast)
 		}
-		if f.order() != "Latest,Fetch,Install" {
+		if f.order() != "Latest,Fetch,Install,RemoveAll" {
 			t.Errorf("order = %s", f.order())
 		}
 		if len(f.removed) != 1 || f.installs[0] != `T:\tmp\a.zip|`+filepath.Join(f.root, "WoWify") {

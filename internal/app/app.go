@@ -313,6 +313,8 @@ func (a *App) pageLocked(setupDone bool) string {
 
 func headline(st engine.Status, setupDone bool, folderErr string) (head, sub string) {
 	switch {
+	case st.Phase == engine.Stopped:
+		return "The link is not running", "See the log for the reason"
 	case st.Phase == engine.Linked && st.Title != "":
 		return st.Title, "Linked. Playing"
 	case st.Phase == engine.Linked:

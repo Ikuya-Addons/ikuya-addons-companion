@@ -39,16 +39,44 @@ func (a *App) begin(pre func() error, fn func(ctx context.Context)) error {
 		ctx, cancel := context.WithTimeout(context.Background(), workDeadline)
 		defer cancel()
 		defer func() {
-			if r := recover(); r != nil {
+			r := recover()
+			var now time.Time
+			if r != nil {
 				a.d.Log("background work stopped: %v", r)
+				now = a.d.Now()
 			}
 			a.mu.Lock()
+			if r != nil {
+				a.stoppedLocked(now)
+			}
 			a.busy = false
 			a.mu.Unlock()
 		}()
 		fn(ctx)
 	}()
 	return nil
+}
+
+// stoppedLocked puts the update state right after a job panicked: a lookup
+// ends as idle (or available when a newer release is known), a download as
+// failed, and the next check waits an hour.
+func (a *App) stoppedLocked(now time.Time) {
+	a.nextCheck = now.Add(retryAfter)
+	text := "Something went wrong."
+	switch a.upd.state {
+	case "checking":
+		a.upd.state = "idle"
+		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
+			a.upd.state = "available"
+		}
+	case "downloading", "installing":
+		a.upd.state = "failed"
+		a.setToastLocked(Toast{Text: text}, "", true)
+	default:
+		a.setToastLocked(Toast{Text: text}, "", true)
+	}
+	a.upd.needsConfirm = false
+	a.upd.err = text
 }
 
 // spawn runs fn on a tracked goroutine that is not a long job.
@@ -128,6 +156,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	open := a.d.WindowOpen()
 
 	var notifyVersion string
+	told := a.d.Store.Get().NotifiedVersion
 	a.mu.Lock()
 	a.nextCheck = now.Add(checkEvery)
 	switch {
@@ -163,7 +192,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 					Label:  "See what changed",
 				}, rel.Version, a.toast != nil && a.toast.Action == "") // a toast without an action is only a passing message
 			}
-		case a.notified != rel.Version:
+		case a.notified != rel.Version && told != rel.Version:
 			a.notified = rel.Version
 			notifyVersion = rel.Version
 		}
@@ -171,6 +200,8 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	a.mu.Unlock()
 	if notifyVersion != "" {
 		a.d.Notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.")
+		// Fails quietly: the worst case is one more notification next start.
+		_, _ = a.d.Store.Update(func(c *config.Config) { c.NotifiedVersion = notifyVersion })
 	}
 }
 
@@ -259,6 +290,12 @@ func (a *App) runUpdate(ctx context.Context) {
 		return
 	}
 	cleanup = func() { _ = a.d.RemoveAll(dir) }
+	defer func() {
+		if r := recover(); r != nil {
+			cleanup()
+			panic(r) // begin records it
+		}
+	}()
 
 	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
 	if err != nil {
@@ -268,16 +305,25 @@ func (a *App) runUpdate(ctx context.Context) {
 	a.mu.Lock()
 	a.upd.state = "installing"
 	a.mu.Unlock()
-	installed := false
+	installed, newFiles := false, false
 	if !skipAddon {
-		_, err := a.d.Install(zip, addonDir)
+		res, err := a.d.Install(zip, addonDir)
 		if err != nil && !errors.Is(err, addon.ErrDevInstall) {
 			a.failUpdate("failed", err, "", cleanup)
 			return
 		}
 		installed = err == nil
+		newFiles = installed && res.NewFiles
 	}
-	if err := a.d.Swap(exe, []string{"-updated"}); err != nil {
+	// The new process tells the user what to do next.
+	args := []string{"-updated"}
+	if installed {
+		args = append(args, "-addon-updated")
+	}
+	if newFiles {
+		args = append(args, "-restart-game")
+	}
+	if err := a.d.Swap(exe, args); err != nil {
 		suffix := ""
 		if installed {
 			a.refresh()
@@ -287,6 +333,7 @@ func (a *App) runUpdate(ctx context.Context) {
 		return
 	}
 	a.d.Log("update to %s installed", rel.Version)
+	cleanup() // Swap moved the new program out of the folder
 	a.d.Quit()
 }
 

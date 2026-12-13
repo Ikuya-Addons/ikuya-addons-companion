@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,5 +80,58 @@ func TestSignalWithRetry(t *testing.T) {
 	ok = signalWithRetry(func() bool { calls++; return false }, time.Second, 100*time.Millisecond, func(d time.Duration) { slept += d })
 	if ok || slept != time.Second || calls != 11 {
 		t.Fatalf("ok=%v calls=%d slept=%v", ok, calls, slept)
+	}
+}
+
+func TestUpdatedNotice(t *testing.T) {
+	cases := []struct {
+		restart, addon bool
+		text           string
+	}{
+		{true, true, "Restart the game to load the new addon files."},
+		{true, false, "Restart the game to load the new addon files."},
+		{false, true, "Type /reload in game to load the new addon."},
+		{false, false, "You are on the latest version."},
+	}
+	for _, c := range cases {
+		title, text := updatedNotice("1.2.3", c.restart, c.addon)
+		if title != "WoWify updated to 1.2.3" || text != c.text {
+			t.Errorf("restart=%v addon=%v: %q / %q", c.restart, c.addon, title, text)
+		}
+	}
+}
+
+func TestRetryUntilStopsAtSuccess(t *testing.T) {
+	calls := 0
+	retryUntil(func() bool { calls++; return calls == 3 }, 10, time.Millisecond, make(chan struct{}))
+	if calls != 3 {
+		t.Errorf("calls = %d", calls)
+	}
+}
+
+func TestRetryUntilGivesUp(t *testing.T) {
+	calls := 0
+	retryUntil(func() bool { calls++; return false }, 4, time.Millisecond, make(chan struct{}))
+	if calls != 4 {
+		t.Errorf("calls = %d", calls)
+	}
+}
+
+func TestRetryUntilStopsOnQuit(t *testing.T) {
+	var calls atomic.Int32
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		retryUntil(func() bool { calls.Add(1); return false }, 1000, time.Hour, stop)
+		close(done)
+	}()
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not stop")
+	}
+	if calls.Load() > 1 {
+		t.Errorf("calls = %d", calls.Load())
 	}
 }

@@ -19,6 +19,7 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 		AutoUpdate:    true,
 		Appearance:    "night",
 		SetupDone:     true,
+		NotifiedVersion: "1.2.3",
 	}
 	if err := Save(p, want); err != nil {
 		t.Fatalf("Save: %v", err)
