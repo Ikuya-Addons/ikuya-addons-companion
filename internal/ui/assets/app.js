@@ -175,6 +175,11 @@
     root.setAttribute('data-field', s.flowing ? 'on' : 'off');
     root.setAttribute('data-linked', s.linked ? 'on' : 'off');
     swapText($('headline'), s.headline || 'WoWify');
+    // While a track plays, the line above the title says so and the line
+    // under it is not needed.
+    var playing = !!s.flowing;
+    show($('eyebrow'), playing);
+    show($('sub'), !playing);
     swapText($('sub'), s.sub || '');
 
     var page = s.setupDone ? s.page : 'setup';
