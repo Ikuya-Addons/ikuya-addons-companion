@@ -668,6 +668,12 @@ func (w *window) show() {
 	pKillTimer.Call(h, 1)
 	w.applyTitleBar()
 	pShowWindow.Call(h, swShow)
+	if w.ctrl != nil {
+		// The WebView was created inside a hidden window and stays invisible
+		// until it is told otherwise; without this the window is blank.
+		_ = w.ctrl.PutIsVisible(true)
+		w.resize()
+	}
 	pSetForegroundWin.Call(h)
 	isOpen.Store(true)
 	w.signal(nil)
