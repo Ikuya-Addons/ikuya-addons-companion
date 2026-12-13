@@ -360,7 +360,7 @@
   }
  ],
  "slots": {
-  "_doc": "Slot channel (docs/superpowers/specs/2026-12-12-wowify-slot-channel-design.md). body = kind(1) slot(2 BE) nonce(4 BE) crc8-of-those-7 (1) then, for kind 1, one protocol frame.",
+  "_doc": "Slot channel. body = kind(1) slot(2 BE) nonce(4 BE) crc8-of-those-7 (1) then, for kind 1, one protocol frame.",
   "constants": {
    "poolSize": 16384,
    "prefixBytes": 8,
