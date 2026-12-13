@@ -1,0 +1,13 @@
+{
+  "tag_name": "v0.2.0",
+  "name": "WoWify 0.2.0",
+  "draft": true,
+  "prerelease": false,
+  "html_url": "https://github.com/example/wowify/releases/tag/v0.2.0",
+  "body": "Fixes the link retry.\r\nAdds a window.",
+  "assets": [
+    {"name": "wowify-companion.exe", "browser_download_url": "https://github.com/example/wowify/releases/download/v0.2.0/wowify-companion.exe"},
+    {"name": "WoWify-0.2.0.zip", "browser_download_url": "https://github.com/example/wowify/releases/download/v0.2.0/WoWify-0.2.0.zip"},
+    {"name": "checksums.txt", "browser_download_url": "https://github.com/example/wowify/releases/download/v0.2.0/checksums.txt"}
+  ]
+}

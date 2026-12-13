@@ -1,0 +1,210 @@
+package update
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Progress receives the cumulative bytes downloaded across both assets and
+// their combined size (0 when a size is unknown).
+type Progress func(done, total int64)
+
+type progressTracker struct {
+	fn      Progress
+	done    int64
+	total   int64
+	unknown bool
+	last    time.Time
+}
+
+func (p *progressTracker) add(n int) {
+	p.done += int64(n)
+	p.report(false)
+}
+
+func (p *progressTracker) report(force bool) {
+	if p.fn == nil {
+		return
+	}
+	if !force && time.Since(p.last) < 100*time.Millisecond {
+		return
+	}
+	p.last = time.Now()
+	total := p.total
+	if p.unknown {
+		total = 0
+	}
+	p.fn(p.done, total)
+}
+
+func safeName(name string) error {
+	if name == "" || name == "." || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") || strings.ContainsRune(name, 0) {
+		return fmt.Errorf("the release asset name %q is not allowed", name)
+	}
+	return nil
+}
+
+func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
+	if !strings.HasPrefix(url, "https://") && !allowInsecure {
+		return nil, errors.New("refusing to download from a non-HTTPS address")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", c.userAgent())
+	req.Header.Set("Accept", "application/octet-stream")
+	resp, err := c.httpClient(0).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, statusError(resp)
+	}
+	return resp, nil
+}
+
+// Fetch downloads checksums.txt, the companion executable and the addon
+// archive for r into dir (which must exist), verifies both SHA-256 digests,
+// and returns the final paths. On any error every file it created is removed.
+func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (exePath, zipPath string, err error) {
+	zipName, zipURL, zipOK := r.AddonAsset()
+	exeURL, exeOK := r.CompanionAsset()
+	sumsURL := r.Assets[checksumsAsset]
+	switch {
+	case !exeOK:
+		return "", "", fmt.Errorf("the release has no %s", companionAsset)
+	case !zipOK:
+		return "", "", fmt.Errorf("the release has no %s", zipName)
+	case sumsURL == "":
+		return "", "", fmt.Errorf("the release has no %s", checksumsAsset)
+	}
+	if err := safeName(zipName); err != nil {
+		return "", "", err
+	}
+
+	exeTmp := filepath.Join(dir, companionAsset+".download")
+	zipTmp := filepath.Join(dir, zipName+".download")
+	exeFinal := filepath.Join(dir, companionAsset)
+	zipFinal := filepath.Join(dir, zipName)
+	var created []string
+	defer func() {
+		if err != nil {
+			for _, f := range created {
+				os.Remove(f)
+			}
+		}
+	}()
+
+	sums, err := c.fetchChecksums(ctx, sumsURL)
+	if err != nil {
+		return "", "", err
+	}
+	for _, name := range []string{companionAsset, zipName} {
+		if sums[name] == "" {
+			return "", "", fmt.Errorf("checksums.txt has no entry for %s", name)
+		}
+	}
+
+	pt := &progressTracker{fn: p}
+	created = append(created, exeTmp)
+	if err = c.download(ctx, exeURL, exeTmp, companionAsset, sums[companionAsset], pt); err != nil {
+		return "", "", err
+	}
+	created = append(created, zipTmp)
+	if err = c.download(ctx, zipURL, zipTmp, zipName, sums[zipName], pt); err != nil {
+		return "", "", err
+	}
+
+	if err = os.Rename(exeTmp, exeFinal); err != nil {
+		return "", "", err
+	}
+	created = append(created, exeFinal)
+	if err = os.Rename(zipTmp, zipFinal); err != nil {
+		return "", "", err
+	}
+	pt.report(true)
+	return exeFinal, zipFinal, nil
+}
+
+func (c *Client) fetchChecksums(ctx context.Context, url string) (map[string]string, error) {
+	resp, err := c.get(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumsText+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxChecksumsText {
+		return nil, errors.New("checksums.txt is larger than expected")
+	}
+	return ParseChecksums(string(data))
+}
+
+// download streams url into path, checking size and digest. The caller removes
+// path on error.
+func (c *Client) download(ctx context.Context, url, path, name, wantSum string, pt *progressTracker) error {
+	resp, err := c.get(ctx, url)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.ContentLength > maxAssetBytes {
+		return fmt.Errorf("%s is larger than the %d MiB limit", name, maxAssetBytes>>20)
+	}
+	if resp.ContentLength < 0 {
+		pt.unknown = true
+	} else {
+		pt.total += resp.ContentLength
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	var written int64
+	buf := make([]byte, 32<<10)
+	body := io.LimitReader(resp.Body, maxAssetBytes+1)
+	for {
+		n, rerr := body.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > maxAssetBytes {
+				f.Close()
+				return fmt.Errorf("%s is larger than the %d MiB limit", name, maxAssetBytes>>20)
+			}
+			h.Write(buf[:n])
+			if _, werr := f.Write(buf[:n]); werr != nil {
+				f.Close()
+				return werr
+			}
+			pt.add(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			f.Close()
+			return rerr
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != wantSum {
+		return fmt.Errorf("the download of %s does not match its checksum", name)
+	}
+	return nil
+}

@@ -1,0 +1,217 @@
+// Package update looks up the latest published release on GitHub and downloads
+// it with SHA-256 verification. It is the companion's only network code: every
+// request is a plain GET that carries a fixed User-Agent and Accept header and
+// nothing else (no query string, no version, no identifiers).
+package update
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+)
+
+// Repo is the "owner/name" of the GitHub repository that publishes releases.
+// It is set at build time; empty means updates are not set up.
+var Repo = ""
+
+var (
+	// ErrNotConfigured means this build has no release repository.
+	ErrNotConfigured = errors.New("updates are not set up in this build")
+	// ErrNoRelease means GitHub has no published release to offer.
+	ErrNoRelease = errors.New("no published release yet")
+)
+
+const (
+	defaultBaseURL   = "https://api.github.com"
+	defaultUserAgent = "WoWify-companion"
+	companionAsset   = "wowify-companion.exe"
+	checksumsAsset   = "checksums.txt"
+
+	maxReleaseJSON   = 2 << 20
+	maxChecksumsText = 64 << 10
+)
+
+// allowInsecure lets tests talk to an httptest server over plain HTTP.
+var allowInsecure = false
+
+// maxAssetBytes caps one downloaded asset. A variable so tests can lower it.
+var maxAssetBytes int64 = 200 << 20
+
+// Release describes one published release.
+type Release struct {
+	Version string            // tag without the leading v, e.g. "0.2.0"
+	Notes   string            // release notes as written on GitHub
+	PageURL string            // the release's web page
+	Assets  map[string]string // asset name -> download URL
+}
+
+// Client fetches releases. The zero value works.
+type Client struct {
+	HTTP      *http.Client // nil: 30 s timeout for lookups, no overall timeout for downloads
+	BaseURL   string       // default https://api.github.com
+	UserAgent string       // default WoWify-companion
+}
+
+type releaseJSON struct {
+	TagName    string `json:"tag_name"`
+	Body       string `json:"body"`
+	HTMLURL    string `json:"html_url"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	Assets     []struct {
+		Name string `json:"name"`
+		URL  string `json:"browser_download_url"`
+	} `json:"assets"`
+}
+
+func (c *Client) userAgent() string {
+	if c.UserAgent != "" {
+		return c.UserAgent
+	}
+	return defaultUserAgent
+}
+
+func (c *Client) baseURL() string {
+	if c.BaseURL != "" {
+		return strings.TrimRight(c.BaseURL, "/")
+	}
+	return defaultBaseURL
+}
+
+// httpClient returns a copy of the configured client (or a default one) whose
+// redirects stay on HTTPS. timeout applies only when no client was supplied.
+func (c *Client) httpClient(timeout time.Duration) *http.Client {
+	var hc http.Client
+	if c.HTTP != nil {
+		hc = *c.HTTP
+	} else {
+		hc.Timeout = timeout
+	}
+	hc.CheckRedirect = checkRedirect
+	return &hc
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many redirects")
+	}
+	if req.URL.Scheme != "https" && !allowInsecure {
+		return errors.New("refusing a redirect to a non-HTTPS address")
+	}
+	return nil
+}
+
+func statusError(resp *http.Response) error {
+	return fmt.Errorf("GitHub answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+}
+
+// Latest returns the newest published release. Drafts and pre-releases and a
+// missing release all read as ErrNoRelease.
+func (c *Client) Latest(ctx context.Context) (Release, error) {
+	if Repo == "" {
+		return Release{}, ErrNotConfigured
+	}
+	if strings.Count(Repo, "/") != 1 || strings.ContainsAny(Repo, "?#\\ ") || strings.Contains(Repo, "..") {
+		return Release{}, fmt.Errorf("update repository %q is not valid", Repo)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/repos/"+Repo+"/releases/latest", nil)
+	if err != nil {
+		return Release{}, err
+	}
+	req.Header.Set("User-Agent", c.userAgent())
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := c.httpClient(30 * time.Second).Do(req)
+	if err != nil {
+		return Release{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return Release{}, fmt.Errorf("%w (GitHub answered 404 Not Found)", ErrNoRelease)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Release{}, statusError(resp)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseJSON+1))
+	if err != nil {
+		return Release{}, err
+	}
+	if len(data) > maxReleaseJSON {
+		return Release{}, errors.New("the release information is larger than expected")
+	}
+	var rj releaseJSON
+	if err := json.Unmarshal(data, &rj); err != nil {
+		return Release{}, fmt.Errorf("could not read the release information: %w", err)
+	}
+	if rj.Draft || rj.Prerelease {
+		return Release{}, ErrNoRelease
+	}
+	version := strings.TrimPrefix(rj.TagName, "v")
+	if _, _, _, _, ok := addon.ParseVersion(version); !ok {
+		return Release{}, fmt.Errorf("the release tag %q is not a version", rj.TagName)
+	}
+	r := Release{Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}}
+	for _, a := range rj.Assets {
+		r.Assets[a.Name] = a.URL
+	}
+	return r, nil
+}
+
+// Newer reports whether the release is strictly higher than the given version.
+// It is false when the two cannot be compared.
+func (r Release) Newer(than string) bool {
+	cmp, ok := addon.Compare(r.Version, than)
+	return ok && cmp > 0
+}
+
+// CompanionAsset returns the download URL of the companion executable.
+func (r Release) CompanionAsset() (url string, ok bool) {
+	url, ok = r.Assets[companionAsset]
+	return url, ok && url != ""
+}
+
+// AddonAsset returns the name and download URL of the addon archive.
+func (r Release) AddonAsset() (name, url string, ok bool) {
+	name = "WoWify-" + r.Version + ".zip"
+	url, ok = r.Assets[name]
+	return name, url, ok && url != ""
+}
+
+// ParseChecksums reads "<hex sha256>  <name>" lines, ignoring blank ones and
+// accepting CRLF. Digests come back lower-case.
+func ParseChecksums(text string) (map[string]string, error) {
+	out := map[string]string{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		sum, name, found := strings.Cut(line, "  ")
+		name = strings.TrimSpace(name)
+		if !found || name == "" || !isSHA256Hex(sum) {
+			return nil, fmt.Errorf("checksums.txt line %d is not a checksum entry", i+1)
+		}
+		out[name] = strings.ToLower(sum)
+	}
+	return out, nil
+}
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
