@@ -1,0 +1,116 @@
+package main
+
+import (
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/spicetify"
+)
+
+// spotifyPorts is the range the extension is told to look in.
+var spotifyPorts = []int{47611, 47612, 47613, 47614, 47615}
+
+// spotifyLink owns the Spicetify server for app.SpotifyLink. The server exists
+// only between Start and Stop, so the port is free whenever the feature is off.
+type spotifyLink struct {
+	store *config.Store
+	logf  func(string, ...any)
+	ports []int
+	start func(spicetify.Options) (*spicetify.Server, error)
+
+	mu  sync.Mutex
+	srv *spicetify.Server
+}
+
+func newSpotifyLink(store *config.Store, logf func(string, ...any)) *spotifyLink {
+	return &spotifyLink{store: store, logf: logf, ports: spotifyPorts, start: spicetify.Start}
+}
+
+func (l *spotifyLink) server() *spicetify.Server {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.srv
+}
+
+// Start opens the listener; a running link stays as it is.
+func (l *spotifyLink) Start() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.srv != nil {
+		return nil
+	}
+	srv, err := l.start(spicetify.Options{
+		Ports:     l.ports,
+		TokenHash: func() string { return l.store.Get().SpicetifyTokenHash },
+		SaveTokenHash: func(h string) error {
+			_, err := l.store.Update(func(c *config.Config) { c.SpicetifyTokenHash = h })
+			return err
+		},
+		Log: l.serverLog,
+		Now: time.Now,
+	})
+	if err != nil {
+		return err
+	}
+	l.srv = srv
+	return nil
+}
+
+// serverLog passes on the server's rare events, except the two the app's own
+// "link on" line and start error already say.
+func (l *spotifyLink) serverLog(format string, args ...any) {
+	if strings.HasPrefix(format, "spicetify: listening") || strings.HasPrefix(format, "spicetify: could not listen") {
+		return
+	}
+	l.logf(format, args...)
+}
+
+// Stop closes the listener. The engine may still hold the extension's player
+// for a moment; with its connection gone it reports nothing and the system
+// session answers.
+func (l *spotifyLink) Stop() {
+	l.mu.Lock()
+	srv := l.srv
+	l.srv = nil
+	l.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+	}
+}
+
+func (l *spotifyLink) Running() bool { return l.server() != nil }
+
+func (l *spotifyLink) Status() spicetify.Status {
+	if srv := l.server(); srv != nil {
+		return srv.Status()
+	}
+	return spicetify.Status{}
+}
+
+// Forget ends the pairing, running or not.
+func (l *spotifyLink) Forget() error {
+	if srv := l.server(); srv != nil {
+		return srv.Forget()
+	}
+	_, err := l.store.Update(func(c *config.Config) { c.SpicetifyTokenHash = "" })
+	return err
+}
+
+func (l *spotifyLink) Install() error                 { return spicetify.Install() }
+func (l *spotifyLink) Remove() error                  { return spicetify.Remove() }
+func (l *spotifyLink) Installed() (present, cur bool) { return spicetify.Installed() }
+func (l *spotifyLink) Found() bool                    { _, ok := spicetify.ExtensionDir(); return ok }
+
+// wrapPlayer is the player the engine reads: the Windows session alone, or
+// merged with the extension while the link is running.
+func (l *spotifyLink) wrapPlayer(system media.Player) media.Player {
+	srv := l.server()
+	if srv == nil {
+		return system
+	}
+	src := srv.Player()
+	return media.NewChooser(system, src, src.Connected)
+}

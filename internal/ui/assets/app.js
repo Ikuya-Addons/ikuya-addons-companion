@@ -40,6 +40,9 @@
       game: { folder: 'C:\\Program Files (x86)\\World of Warcraft', found: true, error: '' },
       addon: { state: 'ok', version: '0.1.0', hint: '' },
       linked: true, linkHint: '',
+      spotify: { enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
+        commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
+        removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, appearance: 'night', capture: 'screen' },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
       toast: null
@@ -73,6 +76,30 @@
         s.page = 'updates';
         s.update.state = 'notWritable'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
         break;
+      case 'spotify-pairing':
+        s.spotify.enabled = true; s.spotify.state = 'pairing'; s.spotify.code = 'K7QX2M'; s.spotify.port = 47611;
+        s.spotify.installed = true; s.spotify.current = true;
+        break;
+      case 'spotify-notinstalled':
+        s.spotify.enabled = true; s.spotify.state = 'notInstalled'; s.spotify.port = 47611;
+        break;
+      case 'spotify-outdated':
+        s.spotify.enabled = true; s.spotify.state = 'waiting'; s.spotify.port = 47611;
+        s.spotify.installed = true; s.spotify.current = false;
+        break;
+      case 'spotify-connected':
+        s.spotify.enabled = true; s.spotify.state = 'connected'; s.spotify.port = 47611;
+        s.spotify.installed = true; s.spotify.current = true;
+        break;
+      case 'spotify-notfound':
+        s.spotify.enabled = true; s.spotify.state = 'notFound'; s.spotify.found = false;
+        break;
+      case 'spotify-busy':
+        s.spotify.enabled = true; s.spotify.state = 'portsBusy';
+        break;
+      case 'spotify-mismatch':
+        s.spotify.enabled = true; s.spotify.state = 'mismatch'; s.spotify.mismatch = 'extension'; s.spotify.installed = true; s.spotify.current = true;
+        break;
       default: // firstrun
         s.page = 'setup'; s.setupDone = false; s.linked = false; s.flowing = false;
         s.headline = 'Set up WoWify';
@@ -97,6 +124,7 @@
   var ready = false;        // the first snapshot has been drawn
   var lastView = '';        // the page on screen, so only a real change animates
   var toastSwap = 0;
+  var removedAsked = false; // the extension was removed from this window, so its two commands are shown
 
   function send(action, arg) {
     if (!bridge) { fixtureAction(action, arg); return; }
@@ -117,7 +145,20 @@
     if (action === 'setCapture') { s.settings.capture = arg; }
     if (action === 'setAutostart') { s.settings.autostart = !!arg; }
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
+    fixtureSpotify(s.spotify, action, arg);
     render(s);
+  }
+
+  // Just enough of the Go side's behaviour to click through the Spotify section.
+  function fixtureSpotify(sp, action, arg) {
+    if (action === 'setSpicetify') {
+      sp.enabled = !!arg;
+      sp.state = !arg ? 'off' : (sp.installed ? 'pairing' : 'notInstalled');
+      sp.code = sp.state === 'pairing' ? 'K7QX2M' : '';
+    }
+    if (action === 'installExtension') { sp.installed = true; sp.current = true; sp.state = 'pairing'; sp.code = 'K7QX2M'; removedAsked = false; }
+    if (action === 'removeExtension') { sp.installed = false; sp.current = false; sp.state = 'notInstalled'; sp.code = ''; removedAsked = true; }
+    if (action === 'forgetExtension') { sp.state = 'pairing'; sp.code = 'K7QX2M'; }
   }
 
   function onMessage(ev) {
@@ -134,6 +175,8 @@
       // polling snapshot) succeeds, or a few seconds pass.
       if (!m.ok) { localToast = m.error || 'Something went wrong.'; armToastTimer(); }
       else if (req.a !== 'snapshot') { localToast = null; armToastTimer(); }
+      if (m.ok && req.a === 'removeExtension') { removedAsked = true; }
+      if (m.ok && req.a === 'installExtension') { removedAsked = false; }
     }
     if (m.snapshot) { render(m.snapshot); }
   }
@@ -210,6 +253,7 @@
 
     renderSetup(s);
     renderSettings(s);
+    renderSpotify(s);
     renderUpdates(s);
     renderToast(s);
     reportTheme(s);
@@ -280,6 +324,104 @@
     $('set-autostart').checked = !!s.settings.autostart;
     $('set-autoupdate').checked = !!s.settings.autoUpdate;
     markChoice($('appearance-choice'), s.settings.appearance);
+  }
+
+  var spotifyLines = {
+    notFound: 'Spicetify was not found on this PC.',
+    notInstalled: 'Install the WoWify extension to continue.',
+    pairing: 'In Spotify, open your profile menu, choose WoWify and type this code:',
+    waiting: 'Waiting for Spotify.',
+    connected: 'Connected to Spotify.',
+    portsBusy: 'Could not listen on this PC (ports 47611-47615 are in use).'
+  };
+
+  function renderSpotify(s) {
+    var sp = s.spotify;
+    var state = sp.state;
+    $('set-spotify').checked = !!sp.enabled;
+    var on = state !== 'off';
+    show($('spot-body'), on);
+    if (!on) { return; }
+
+    var line = spotifyLines[state] || '';
+    if (state === 'mismatch') {
+      line = 'WoWify and its Spotify extension are different versions. Update the ' + (sp.mismatch || 'extension') + '.';
+    }
+    setText($('spot-line'), line);
+
+    var code = $('spot-code');
+    show(code, state === 'pairing' && !!sp.code);
+    setText(code, state === 'pairing' ? sp.code : '');
+
+    var outdated = sp.installed && !sp.current;
+    var note = $('spot-note');
+    show(note, outdated);
+    setText(note, outdated ? 'The extension needs updating.' : '');
+
+    // Two commands finish an install or a removal; they are shown as long as
+    // they are still to be run.
+    var cmds = null;
+    var lead = '';
+    if (sp.installed && state !== 'connected') {
+      cmds = sp.commands;
+      lead = 'Then run these two commands and restart Spotify:';
+    } else if (removedAsked && !sp.installed) {
+      cmds = sp.removeCommands;
+      lead = 'To finish removing it, run these two commands and restart Spotify:';
+    }
+    show($('spot-cmds'), !!cmds);
+    setText($('spot-cmds-lead'), lead);
+    renderCommands(cmds || []);
+
+    var canInstall = sp.found && (state === 'notInstalled' || outdated);
+    var btn = $('spot-install');
+    show(btn, canInstall);
+    setText(btn, sp.installed ? 'Update' : 'Install extension');
+    show($('spot-remove'), !!sp.installed);
+    show($('spot-forget'), state === 'waiting' || state === 'connected');
+  }
+
+  // One row per command: the text, then a Copy button. Rebuilt only when the commands change.
+  function renderCommands(cmds) {
+    var list = $('spot-cmds-list');
+    var key = cmds.join('\n');
+    if (list.getAttribute('data-cmds') === key) { return; }
+    list.setAttribute('data-cmds', key);
+    list.textContent = '';
+    cmds.forEach(function (text) {
+      var li = document.createElement('li');
+      var code = document.createElement('code');
+      code.textContent = text;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'text';
+      btn.textContent = 'Copy';
+      btn.setAttribute('aria-label', 'Copy ' + text);
+      btn.addEventListener('click', function () { copyCommand(code, btn); });
+      li.appendChild(code);
+      li.appendChild(btn);
+      list.appendChild(li);
+    });
+  }
+
+  function copyCommand(code, btn) {
+    var done = function () {
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+    };
+    // Without clipboard access the text is selected, ready for Ctrl+C.
+    var select = function () {
+      var range = document.createRange();
+      range.selectNodeContents(code);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code.textContent).then(done, select);
+    } else {
+      select();
+    }
   }
 
   function markChoice(group, value) {
@@ -463,6 +605,10 @@
     $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
+    $('set-spotify').addEventListener('change', function (e) { send('setSpicetify', e.target.checked); });
+    $('spot-install').addEventListener('click', function () { send('installExtension'); });
+    $('spot-remove').addEventListener('click', function () { send('removeExtension'); });
+    $('spot-forget').addEventListener('click', function () { send('forgetExtension'); });
 
     $('upd-go').addEventListener('click', function () {
       var s = last;

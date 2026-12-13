@@ -19,6 +19,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/spicetify"
 	"github.com/wowify/wowify/companion/internal/update"
 )
 
@@ -56,6 +57,8 @@ type Deps struct {
 	// RemoveAll deletes a directory made by TempDir. Nil leaves it alone.
 	RemoveAll func(dir string) error
 	Log       func(string, ...any)
+	// Spotify is the optional Spicetify link. Nil means the feature is absent.
+	Spotify SpotifyLink
 }
 
 // Toast is the one short message the window may show at a time. Action, when
@@ -103,7 +106,8 @@ type Snapshot struct {
 		PageURL      string      `json:"pageUrl"`
 		NeedsConfirm bool        `json:"needsConfirm"`
 	} `json:"update"`
-	Toast *Toast `json:"toast"`
+	Spotify SpotifyView `json:"spotify"`
+	Toast   *Toast      `json:"toast"`
 }
 
 const (
@@ -132,6 +136,7 @@ type App struct {
 	wg sync.WaitGroup // every goroutine the App starts; see wait
 
 	refreshMu sync.Mutex // serialises refresh so the newest read wins
+	spotMu    sync.Mutex // one Spotify action at a time; never held with mu
 
 	mu sync.Mutex
 	// Cache of slow reads, filled by refresh.
@@ -143,6 +148,8 @@ type App struct {
 	refreshedAt time.Time
 	refreshing  bool
 	savingSetup bool
+	// Spicetify's folder and extension file, read by refresh.
+	spotFound, spotInstalled, spotCurrent bool
 
 	page         string
 	folderErr    string
@@ -211,6 +218,7 @@ func New(d Deps) *App {
 	}
 	a := &App{d: d}
 	a.upd.state = updIdle
+	a.startSpotify()
 	a.refresh()
 	return a
 }
@@ -238,8 +246,14 @@ func (a *App) refresh() {
 	if a.d.Autostart != nil {
 		on, onErr = a.d.Autostart.Enabled()
 	}
+	var found, present, current bool
+	if l := a.d.Spotify; l != nil {
+		found = l.Found()
+		present, current = l.Installed()
+	}
 	now := a.d.Now()
 	a.mu.Lock()
+	a.spotFound, a.spotInstalled, a.spotCurrent = found, present, current
 	a.root, a.rootOK, a.addonDir, a.ast = root, ok, dir, st
 	if onErr == nil {
 		a.autostart = on
@@ -261,6 +275,12 @@ func (a *App) UpdateAvailable() bool {
 func (a *App) Snapshot() Snapshot {
 	st := a.d.Status()
 	cfg := a.d.Store.Get()
+	var spotSt spicetify.Status
+	var spotRunning bool
+	if l := a.d.Spotify; l != nil && cfg.Spicetify {
+		spotRunning = l.Running()
+		spotSt = l.Status()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -313,6 +333,8 @@ func (a *App) Snapshot() Snapshot {
 		u.PageURL = r.PageURL
 	}
 	u.NeedsConfirm = a.upd.needsConfirm && linked
+
+	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
 
 	if a.toast != nil {
 		t := *a.toast
@@ -440,6 +462,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		}
 		_, err := a.d.Store.Update(func(c *config.Config) { c.AutoUpdate = on })
 		return err
+	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
+		return a.doSpotify(action, arg)
 	case "checkUpdate":
 		return a.startCheck(true)
 	case "startUpdate":

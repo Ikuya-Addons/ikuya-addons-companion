@@ -104,6 +104,28 @@
           </div>
         </div>
       </dl>
+      <h2 class="subhead display" id="spot-title">Spotify</h2>
+      <dl class="set">
+        <div>
+          <dt><label for="set-spotify">Connect to Spotify through Spicetify</label></dt>
+          <dd>Spicetify modifies the Spotify app, which Spotify's terms do not allow. This is optional.</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-spotify"></div>
+        </div>
+      </dl>
+      <div class="spotbody" id="spot-body" hidden>
+        <p class="spotline" id="spot-line" aria-live="polite"></p>
+        <p class="code" id="spot-code" hidden></p>
+        <p class="spotline" id="spot-note" hidden></p>
+        <div id="spot-cmds" hidden>
+          <p class="spotline" id="spot-cmds-lead"></p>
+          <ul class="cmds" id="spot-cmds-list"></ul>
+        </div>
+        <div class="spotacts">
+          <button class="btn go" id="spot-install" type="button">Install extension</button>
+          <button class="text" id="spot-remove" type="button">Remove extension</button>
+          <button class="text" id="spot-forget" type="button">Forget the extension</button>
+        </div>
+      </div>
       <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
     </section>
 

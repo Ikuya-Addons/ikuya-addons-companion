@@ -30,6 +30,12 @@ type Config struct {
 	// NotifiedVersion is the release the user was last told about by a
 	// notification, so a restart does not announce it again.
 	NotifiedVersion string `json:"notifiedVersion"`
+	// Spicetify turns on the optional link to Spotify through its Spicetify
+	// extension. Off by default.
+	Spicetify bool `json:"spicetify"`
+	// SpicetifyTokenHash is the SHA-256 hex of the paired extension's token,
+	// empty when nothing is paired.
+	SpicetifyTokenHash string `json:"spicetifyTokenHash"`
 }
 
 // NormalAppearance maps s to one of "system", "night" or "day". Matching is

@@ -110,8 +110,8 @@ func run() int {
 	if *trace {
 		traceLog = logger
 	}
-	host := newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, traceLog, logger) }, logger)
-	host.Restart()
+	spot := newSpotifyLink(store, logger)
+	host := newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, traceLog, logger) }, logger)
 
 	// 6. the window and what drives it
 	var (
@@ -176,8 +176,12 @@ func run() int {
 		},
 		RemoveAll: os.RemoveAll,
 		Log:       logger,
+		Spotify:   spot,
 	})
 	op.model = appModel{a}
+	// After app.New, which starts the Spotify link when it was left on, so the
+	// first engine already reads from it.
+	host.Restart()
 
 	tickStop := make(chan struct{})
 	tickDone := make(chan struct{})
@@ -296,7 +300,7 @@ func ownExe() (string, error) {
 // returned function releases what the engine used once its runner has ended.
 // The music app and the game folder are read from the store when the engine
 // asks for them, so a change takes effect without waiting for a rebuild.
-func buildEngine(store *config.Store, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
+func buildEngine(store *config.Store, spot *spotifyLink, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
 	cfg := store.Get()
 	capt, err := capture.New(cfg.CaptureMethod)
 	if err != nil {

@@ -1,0 +1,80 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/wowify/wowify/companion/internal/spicetify"
+)
+
+type stubPlayer struct{}
+
+func (stubPlayer) State(time.Time) protocol.State        { return protocol.State{} }
+func (stubPlayer) Cover() ([]byte, uint64)               { return nil, 0 }
+func (stubPlayer) Queue() ([]protocol.QueueTrack, uint8) { return nil, 0 }
+func (stubPlayer) AppID() string                         { return "" }
+func (stubPlayer) Changes() <-chan struct{}              { return nil }
+func (stubPlayer) Do(protocol.Command) error             { return nil }
+func (stubPlayer) Close() error                          { return nil }
+
+func testLink(t *testing.T) *spotifyLink {
+	t.Helper()
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.Config{})
+	l := newSpotifyLink(store, func(string, ...any) {})
+	l.ports = []int{0} // any free port
+	t.Cleanup(l.Stop)
+	return l
+}
+
+func TestWrapPlayerIsTheSystemPlayerUntilTheLinkRuns(t *testing.T) {
+	l := testLink(t)
+	var sys media.Player = stubPlayer{}
+	if got := l.wrapPlayer(sys); got != sys {
+		t.Fatal("wrapped while the link is off")
+	}
+	if err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got := l.wrapPlayer(sys)
+	if got == sys {
+		t.Fatal("not wrapped while the link runs")
+	}
+	_ = got.Close()
+	l.Stop()
+	if got := l.wrapPlayer(sys); got != sys {
+		t.Fatal("wrapped after Stop")
+	}
+}
+
+func TestSpotifyLinkStartIsIdempotentAndStopFreesIt(t *testing.T) {
+	l := testLink(t)
+	if l.Running() {
+		t.Fatal("running before Start")
+	}
+	if err := l.Start(); err != nil || !l.Running() {
+		t.Fatalf("start: %v", err)
+	}
+	first := l.server()
+	if err := l.Start(); err != nil || l.server() != first {
+		t.Fatal("a second Start must keep the first server")
+	}
+	if l.Status().Port == 0 {
+		t.Error("no port in the status")
+	}
+	l.Stop()
+	if l.Running() || l.Status() != (spicetify.Status{}) {
+		t.Error("still running after Stop")
+	}
+}
+
+func TestSpotifyLinkForgetWithoutServerClearsTheHash(t *testing.T) {
+	l := testLink(t)
+	_, _ = l.store.Update(func(c *config.Config) { c.SpicetifyTokenHash = "abc" })
+	if err := l.Forget(); err != nil || l.store.Get().SpicetifyTokenHash != "" {
+		t.Fatalf("forget: %v %q", err, l.store.Get().SpicetifyTokenHash)
+	}
+}
