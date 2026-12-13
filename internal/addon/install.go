@@ -80,7 +80,7 @@ func isRuntimeDir(name string) bool {
 func Install(zipPath, addonDir string) (InstallResult, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return InstallResult{}, fmt.Errorf("%w: %v", ErrBadArchive, err)
+		return InstallResult{}, fmt.Errorf("%w: %w", ErrBadArchive, err)
 	}
 	defer zr.Close()
 
@@ -399,7 +399,7 @@ func unpack(dir string, files []archiveFile, dirs []string) error {
 func extract(zf *zip.File, dst string, budget int64) (int64, error) {
 	rc, err := zf.Open()
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrBadArchive, err)
+		return 0, fmt.Errorf("%w: %w", ErrBadArchive, err)
 	}
 	defer rc.Close()
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

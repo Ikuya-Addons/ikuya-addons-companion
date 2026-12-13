@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,15 +73,31 @@ func safeName(name string) error {
 	return nil
 }
 
-// checkAssetURL requires an asset to come from https://github.com. Tests that
-// set allowInsecure may use their own server.
+// checkAssetURL requires an asset to live under this build's own release
+// downloads: https://github.com/<Repo>/releases/download/. The check is made
+// on the parsed URL; userinfo, a port, a query, a fragment, escaped path
+// characters and unclean paths are all refused. Tests that set allowInsecure
+// may use their own server.
 func checkAssetURL(raw string) error {
 	if allowInsecure {
 		return nil
 	}
+	bad := errors.New("refusing to download from outside this project's GitHub releases")
+	if !validRepo(Repo) {
+		return bad
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "github.com" {
-		return errors.New("refusing to download from an address outside github.com")
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != "github.com" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return bad
+	}
+	// RawPath is only set when the path carries escapes that the default
+	// encoding would not produce (such as %2F or %2e), so require it empty.
+	if u.RawPath != "" || strings.ContainsAny(u.Path, `\%`) || path.Clean(u.Path) != u.Path {
+		return bad
+	}
+	if !strings.HasPrefix(u.Path, "/"+Repo+"/releases/download/") {
+		return bad
 	}
 	return nil
 }

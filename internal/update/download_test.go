@@ -215,7 +215,7 @@ func TestCheckRedirectRefusesPlainHTTP(t *testing.T) {
 	if err := checkRedirect(req, nil); err == nil {
 		t.Error("http redirect should be refused")
 	}
-	req = httptest.NewRequest(http.MethodGet, "https://example.com/x", nil)
+	req = httptest.NewRequest(http.MethodGet, "https://github.com/x", nil)
 	if err := checkRedirect(req, nil); err != nil {
 		t.Errorf("https redirect: %v", err)
 	}
@@ -447,9 +447,68 @@ func TestSuppliedClientKeepsRedirectPolicy(t *testing.T) {
 	if plainHits != 0 {
 		t.Errorf("plain server was contacted %d times", plainHits)
 	}
-	resp, err := c.get(context.Background(), hop.URL+"/ok")
-	if err != nil {
-		t.Fatalf("https redirect: %v", err)
+	// The secure server is HTTPS but not a GitHub host: also refused.
+	if resp, err := c.get(context.Background(), hop.URL+"/ok"); err == nil {
+		resp.Body.Close()
+		t.Error("redirect to a non-GitHub https host should be refused")
 	}
-	resp.Body.Close()
+}
+
+func TestCheckRedirectHosts(t *testing.T) {
+	old := allowInsecure
+	defer func() { allowInsecure = old }()
+	allowInsecure = false
+	for _, u := range []string{
+		"https://objects.githubusercontent.com/x", "https://release-assets.githubusercontent.com/x",
+		"https://github.com/x", "https://api.github.com/x",
+	} {
+		if err := checkRedirect(httptest.NewRequest(http.MethodGet, u, nil), nil); err != nil {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	for _, u := range []string{
+		"https://example.com/x", "https://githubusercontent.com.evil.test/x", "https://evilgithubusercontent.com/x",
+		"https://github.com.evil.test/x", "https://u@github.com/x", "https://github.com:8443/x",
+	} {
+		if err := checkRedirect(httptest.NewRequest(http.MethodGet, u, nil), nil); err == nil {
+			t.Errorf("%s: want refusal", u)
+		}
+	}
+	via := make([]*http.Request, 10)
+	if err := checkRedirect(httptest.NewRequest(http.MethodGet, "https://github.com/x", nil), via); err == nil {
+		t.Error("the eleventh hop should be refused")
+	}
+}
+
+func TestCheckAssetURLBindsRepo(t *testing.T) {
+	oldI, oldR := allowInsecure, Repo
+	defer func() { allowInsecure, Repo = oldI, oldR }()
+	allowInsecure, Repo = false, "owner/wowify"
+	base := "https://github.com/owner/wowify/releases/download/v1.0.0/"
+	if err := checkAssetURL(base + "wowify-companion.exe"); err != nil {
+		t.Errorf("own release asset: %v", err)
+	}
+	for _, bad := range []string{
+		"https://github.com/other/wowify/releases/download/v1.0.0/a.exe",
+		"https://github.com/owner/wowify2/releases/download/v1.0.0/a.exe",
+		"https://github.com/owner/wowify/archive/v1.0.0.zip",
+		base + "../../../../evil/x/releases/download/v1/a.exe",
+		"https://github.com/owner/wowify/releases/download/../../../evil/a",
+		"https://github.com/owner/wowify/releases/download%2Fv1/a.exe",
+		"https://github.com/owner%2Fwowify/releases/download/v1/a.exe",
+		"https://github.com/owner/wowify/releases/%2e%2e/download/a.exe",
+		"https://github.com/owner/wowify/releases/download//a.exe",
+		"https://github.com:443" + "/owner/wowify/releases/download/v1/a.exe",
+		"https://user@github.com/owner/wowify/releases/download/v1/a.exe",
+		base + "a.exe?x=1", base + "a.exe#f", base + "a.exe?",
+		"http://github.com/owner/wowify/releases/download/v1/a.exe",
+	} {
+		if err := checkAssetURL(bad); err == nil {
+			t.Errorf("%s: want refusal", bad)
+		}
+	}
+	Repo = ""
+	if err := checkAssetURL(base + "a.exe"); err == nil {
+		t.Error("empty Repo must refuse every URL")
+	}
 }

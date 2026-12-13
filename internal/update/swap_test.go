@@ -2,6 +2,7 @@ package update
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -177,5 +178,13 @@ func TestCleanupOld(t *testing.T) {
 	CleanupOld(d)
 	if !exists(filepath.Join(d+".old", "inner")) {
 		t.Error("a directory named .old must be left alone")
+	}
+}
+
+func TestWritableKeepsCause(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-dir", "wowify.exe")
+	err := Swapper{Exe: missing}.Writable()
+	if !errors.Is(err, ErrNotWritable) || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotWritable wrapping fs.ErrNotExist", err)
 	}
 }

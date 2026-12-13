@@ -107,3 +107,31 @@ func TestDefaultPathNoAppData(t *testing.T) {
 		t.Fatalf("relative path %q", p)
 	}
 }
+
+func TestLoadCorruptKeepsCopy(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	orig := []byte(`{"wowDir": "C:\Games\WoW", oops`)
+	write(t, p, orig)
+	write(t, p+".bad", []byte("older"))
+	c, err := Load(p)
+	if err == nil || c != (Config{}) {
+		t.Fatalf("cfg=%+v err=%v, want defaults and an error", c, err)
+	}
+	got, rerr := os.ReadFile(p + ".bad")
+	if rerr != nil || string(got) != string(orig) {
+		t.Fatalf(".bad = %q, %v", got, rerr)
+	}
+	if now, _ := os.ReadFile(p); string(now) != string(orig) {
+		t.Fatal("the original file was changed")
+	}
+}
+
+func TestLoadMissingLeavesNoBad(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	if _, err := Load(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(p + ".bad"); err == nil {
+		t.Fatal(".bad written for a missing file")
+	}
+}

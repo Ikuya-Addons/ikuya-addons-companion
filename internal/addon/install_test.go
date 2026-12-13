@@ -952,3 +952,14 @@ func TestInstallRefusesALeftoverHoldingCovers(t *testing.T) {
 		t.Fatal("leftover changed")
 	}
 }
+
+func TestInstallBadArchiveKeepsCause(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.zip")
+	if err := os.WriteFile(p, []byte("not a zip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Install(p, t.TempDir())
+	if !errors.Is(err, ErrBadArchive) || !errors.Is(err, zip.ErrFormat) {
+		t.Fatalf("err = %v, want ErrBadArchive wrapping zip.ErrFormat", err)
+	}
+}

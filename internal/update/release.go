@@ -122,10 +122,23 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("too many redirects")
 	}
-	if req.URL.Scheme != "https" && !allowInsecure {
+	if allowInsecure {
+		return nil
+	}
+	if req.URL.Scheme != "https" {
 		return errors.New("refusing a redirect to a non-HTTPS address")
 	}
+	if req.URL.User != nil || req.URL.Port() != "" || !githubHost(req.URL.Hostname()) {
+		return errors.New("refusing a redirect to an address outside GitHub")
+	}
 	return nil
+}
+
+// githubHost reports whether host is one GitHub serves releases from.
+func githubHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "github.com" || host == "api.github.com" ||
+		strings.HasSuffix(host, ".githubusercontent.com")
 }
 
 func statusError(resp *http.Response) error {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestStoreUpdateRollsBackOnSaveError(t *testing.T) {
@@ -76,5 +77,36 @@ func TestStoreConcurrentUpdates(t *testing.T) {
 	b, err := os.ReadFile(p)
 	if err != nil || strings.Count(string(b), "x") != 50 {
 		t.Fatalf("on disk: %s err=%v", b, err)
+	}
+}
+
+func TestStoreGetDoesNotBlockDuringSlowUpdate(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "c.json"), Config{WowDir: "old"})
+	entered, release := make(chan struct{}), make(chan struct{})
+	s.save = func(string, Config) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Update(func(c *Config) { c.WowDir = "new" })
+	}()
+	<-entered
+	got := make(chan Config, 1)
+	go func() { got <- s.Get() }()
+	select {
+	case c := <-got:
+		if c.WowDir != "old" {
+			t.Errorf("Get during save = %q, want the unpublished value to stay hidden", c.WowDir)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("Get blocked while Update was saving")
+	}
+	close(release)
+	<-done
+	if s.Get().WowDir != "new" {
+		t.Errorf("after save = %q", s.Get().WowDir)
 	}
 }

@@ -78,10 +78,22 @@ func Load(path string) (Config, error) {
 	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 	var c Config
 	if err := json.Unmarshal(b, &c); err != nil {
+		keepBad(path)
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
 	c.Appearance = NormalAppearance(c.Appearance)
 	return c, nil
+}
+
+// keepBad copies an unreadable config file to path+".bad", replacing an older
+// copy, so the next Save does not destroy the only record of the user's
+// settings. It is best effort: failures are ignored.
+func keepBad(path string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path+".bad", b, 0o600)
 }
 
 // Exists reports whether path names an existing file.

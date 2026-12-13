@@ -35,16 +35,16 @@ func (s Swapper) exe() (string, error) {
 func (s Swapper) Writable() error {
 	exe, err := s.exe()
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrNotWritable, err)
+		return fmt.Errorf("%w: %w", ErrNotWritable, err)
 	}
 	f, err := os.CreateTemp(filepath.Dir(exe), "wowify-probe-*")
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrNotWritable, err)
+		return fmt.Errorf("%w: %w", ErrNotWritable, err)
 	}
 	name := f.Name()
 	f.Close()
 	if err := os.Remove(name); err != nil {
-		return fmt.Errorf("%w: %v", ErrNotWritable, err)
+		return fmt.Errorf("%w: %w", ErrNotWritable, err)
 	}
 	return nil
 }
