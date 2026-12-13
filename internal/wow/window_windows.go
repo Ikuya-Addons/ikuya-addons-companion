@@ -4,11 +4,12 @@ package wow
 
 import (
 	"image"
+	"slices"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -17,6 +18,11 @@ import (
 // requested, and nothing is sent to the window.
 
 const windowTitle = "World of Warcraft"
+
+// windowTitle16 is windowTitle as the system returns titles, so the match in
+// enumProc, which runs for every window on the desktop many times a second,
+// builds no string.
+var windowTitle16 = utf16.Encode([]rune(windowTitle))
 
 var (
 	user32              = syscall.NewLazyDLL("user32.dll")
@@ -101,7 +107,7 @@ func enumProc(hwnd uintptr, _ uintptr) (ret uintptr) {
 	}
 	var buf [64]uint16
 	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-	if n == 0 || windows.UTF16ToString(buf[:n]) != windowTitle {
+	if int(n) != len(windowTitle16) || !slices.Equal(buf[:n], windowTitle16) {
 		return 1
 	}
 	var rc rect

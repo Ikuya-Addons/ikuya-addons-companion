@@ -1,6 +1,9 @@
 package protocol
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"unicode/utf8"
+)
 
 // State is the player state a MsgState payload carries. The byte layout is
 // specified in addon/WoWify/Link/Ingest.lua ("PAYLOAD WIRE FORMAT"); this is
@@ -30,9 +33,29 @@ type State struct {
 
 const stateVersion = 1
 
-// EncodeState serializes s as a MsgState body. Strings longer than 65535 bytes
-// are cut at that length (callers are expected to stay far below it, and a
-// single chunk only carries 255 bytes in total).
+// MaxTextBytes is the most bytes of a title, artist, album or source that are
+// sent. The text comes from whatever media app is playing, and every 255 bytes
+// of state cost the addon one more slot file: without a bound, one very long
+// title would use hundreds of them or fail to send at all.
+const MaxTextBytes = 120
+
+const ellipsis = "…"
+
+// clip returns s cut to at most MaxTextBytes bytes, ending in an ellipsis when
+// it was cut. The cut never splits a UTF-8 sequence.
+func clip(s string) string {
+	if len(s) <= MaxTextBytes {
+		return s
+	}
+	n := MaxTextBytes - len(ellipsis)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + ellipsis
+}
+
+// EncodeState serializes s as a MsgState body. Text longer than MaxTextBytes
+// is clipped.
 func EncodeState(s State) []byte {
 	b := []byte{stateVersion}
 	boolean := func(tag byte, v bool) {
@@ -43,9 +66,7 @@ func EncodeState(s State) []byte {
 		b = append(b, tag, x)
 	}
 	str := func(tag byte, v string) {
-		if len(v) > 0xFFFF {
-			v = v[:0xFFFF]
-		}
+		v = clip(v)
 		b = append(b, tag, byte(len(v)>>8), byte(len(v)))
 		b = append(b, v...)
 	}

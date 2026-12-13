@@ -109,6 +109,7 @@ type gdiCapturer struct {
 	method string
 
 	stripDC, stripBmp, stripOld uintptr
+	closed                      bool
 
 	winDC, winBmp, winOld uintptr
 	winW, winH            int
@@ -169,7 +170,13 @@ func screenBitmap(w, h int) (uintptr, error) {
 
 // Close frees the GDI objects. Safe to call twice.
 func (c *gdiCapturer) Close() error {
+	c.closed = true
 	c.freeWindowBitmap()
+	c.freeStrip()
+	return nil
+}
+
+func (c *gdiCapturer) freeStrip() {
 	if c.stripDC != 0 {
 		if c.stripOld != 0 {
 			procSelectObject.Call(c.stripDC, c.stripOld)
@@ -180,7 +187,6 @@ func (c *gdiCapturer) Close() error {
 		procDeleteObject.Call(c.stripBmp)
 	}
 	c.stripDC, c.stripBmp, c.stripOld = 0, 0, 0
-	return nil
 }
 
 func (c *gdiCapturer) freeWindowBitmap() {
@@ -199,8 +205,16 @@ func (c *gdiCapturer) freeWindowBitmap() {
 // Capture implements Capturer. It returns an error and no pixels if any step
 // fails. Black pixels from a successful capture are returned as-is.
 func (c *gdiCapturer) Capture(w wow.Window) ([]color.RGBA, error) {
-	if c.stripDC == 0 {
+	if c.closed {
 		return nil, errors.New("capture: closed")
+	}
+	if c.stripDC == 0 {
+		// readStrip gave the strip surface up after a failed reselect: make a
+		// new one rather than fail until the program is restarted.
+		if err := c.initStrip(); err != nil {
+			c.freeStrip()
+			return nil, err
+		}
 	}
 	if w.Strip.Dx() != StripWidth || w.Strip.Dy() != StripHeight {
 		return nil, fmt.Errorf("capture: strip rectangle is %dx%d, want %dx%d", w.Strip.Dx(), w.Strip.Dy(), StripWidth, StripHeight)

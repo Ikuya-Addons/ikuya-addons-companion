@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/wowify/wowify/companion/internal/protocol"
@@ -31,6 +32,8 @@ type fileSystem interface {
 	// Create makes an empty file at p unless one exists; created reports whether
 	// it did. An existing file is never modified.
 	Create(p string) (created bool, err error)
+	// Names lists the entries of dir.
+	Names(dir string) ([]string, error)
 	WriteFile(p string, data []byte) error
 	Rename(oldp, newp string) error
 	Truncate(p string) error
@@ -48,6 +51,14 @@ func (osFS) Create(p string) (bool, error) {
 		return false, err
 	}
 	return true, f.Close()
+}
+func (osFS) Names(dir string) ([]string, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Readdirnames(-1)
 }
 func (osFS) WriteFile(p string, data []byte) error { return os.WriteFile(p, data, 0o644) }
 func (osFS) Rename(o, n string) error              { return os.Rename(o, n) }
@@ -71,10 +82,28 @@ type Writer struct {
 	pool   uint32 // slot count; 0 means protocol.PoolSize
 }
 
+// Option configures a Writer.
+type Option func(*Writer)
+
+// WithPool makes the pool n slots instead of protocol.PoolSize, which is what
+// the addon expects: it is for tests and tools that need a small directory. It
+// sets what EnsurePool creates and the slot range every send is checked
+// against. It panics when n is outside 1..protocol.PoolSize.
+func WithPool(n int) Option {
+	if n < 1 || n > protocol.PoolSize {
+		panic(fmt.Sprintf("link: pool size %d outside 1..%d", n, protocol.PoolSize))
+	}
+	return func(w *Writer) { w.pool = uint32(n) }
+}
+
 // NewWriter returns a writer for dir (the addon's linkdata directory). The
 // nonce is the addon load the answers are for; it is baked into every slot body.
-func NewWriter(dir string, nonce uint32) *Writer {
-	return &Writer{dir: dir, nonce: nonce, fs: osFS{}, rand: randomUint32}
+func NewWriter(dir string, nonce uint32, opts ...Option) *Writer {
+	w := &Writer{dir: dir, nonce: nonce, fs: osFS{}, rand: randomUint32}
+	for _, o := range opts {
+		o(w)
+	}
+	return w
 }
 
 // SetNonce points the writer at a new addon load (a /reload draws a new nonce)
@@ -126,21 +155,6 @@ func (w *Writer) writeAtomic(name string, body []byte) error {
 	return nil
 }
 
-// SetPoolSize shrinks the pool to n slots. Tests only: production uses the
-// protocol pool size, which is what the addon's linkdata holds. n must be in
-// 1..protocol.PoolSize. It changes EnsurePool and the slot range every send is
-// checked against; Clean and Sweep only touch files that exist or were sent, so
-// they follow.
-func (w *Writer) SetPoolSize(n int) error {
-	if n < 1 || n > protocol.PoolSize {
-		return fmt.Errorf("link: pool size %d outside 1..%d", n, protocol.PoolSize)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.pool = uint32(n)
-	return nil
-}
-
 func (w *Writer) poolSize() uint32 {
 	if w.pool == 0 {
 		return protocol.PoolSize
@@ -177,12 +191,25 @@ func (w *Writer) EnsurePool() (created int, err error) {
 	if err := os.Mkdir(w.dir, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return 0, err
 	}
+	// One listing instead of one open per file: on every start but the first
+	// the whole pool is already there.
+	listed, err := w.fs.Names(w.dir)
+	if err != nil {
+		return 0, err
+	}
+	have := make(map[string]struct{}, len(listed))
+	for _, n := range listed {
+		have[strings.ToLower(n)] = struct{}{} // the file system does not tell case apart
+	}
 	names := make([]string, 0, w.poolSize()+1)
 	for n := uint32(1); n <= w.poolSize(); n++ {
 		names = append(names, SlotName(n))
 	}
 	names = append(names, SessionFileName)
 	for _, n := range names {
+		if _, ok := have[n]; ok {
+			continue
+		}
 		made, err := w.fs.Create(filepath.Join(w.dir, n))
 		if err != nil {
 			return created, err

@@ -170,7 +170,20 @@ func newRig(t *testing.T) *rig { return makeRig(t, false) }
 // newRigEmpty has no pool yet and the production writer, so the engine's
 // EnsurePool creates the whole real pool. It is the one test of the default
 // wiring (nil Deps.NewWriter).
-func newRigEmpty(t *testing.T) *rig { return makeRig(t, true) }
+func newRigEmpty(t *testing.T) *rig {
+	if testing.Short() {
+		t.Skip("creates the whole production pool")
+	}
+	return makeRig(t, true)
+}
+
+// newRigFresh is a first run on a small pool: nothing is on disk yet, and the
+// cover store is the real one in the art folder beside the link folder.
+func newRigFresh(t *testing.T) *rig {
+	r := makeRig(t, true)
+	r.e.d.NewWriter = func(d string) *link.Writer { return link.NewWriter(d, 0, link.WithPool(testPool)) }
+	return r
+}
 
 func makeRig(t *testing.T, empty bool) *rig {
 	t.Helper()
@@ -186,11 +199,7 @@ func makeRig(t *testing.T, empty bool) *rig {
 	if !empty {
 		newCovers = func(string) Covers { return covers }
 		newWriter = func(d string) *link.Writer {
-			w := link.NewWriter(d, 0)
-			if err := w.SetPoolSize(testPool); err != nil {
-				t.Fatal(err)
-			}
-			return w
+			return link.NewWriter(d, 0, link.WithPool(testPool))
 		}
 		if _, err := newWriter(dir).EnsurePool(); err != nil {
 			t.Fatal(err)
@@ -1436,7 +1445,7 @@ func TestEngineCoverWriteErrorsAreLoggedSparingly(t *testing.T) {
 }
 
 func TestEngineDefaultCoverStoreIsTheArtFolderBesideTheLink(t *testing.T) {
-	r := newRigEmpty(t)
+	r := newRigFresh(t)
 	r.link(nonceA)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(r.dir), "art", "a255.tga")); err != nil {
 		t.Fatal(err)
@@ -1449,7 +1458,7 @@ func TestEngineDefaultCoverStoreIsTheArtFolderBesideTheLink(t *testing.T) {
 // The companion ran first and made every file; the game then loaded with them
 // in place and says so by reporting the session token. No reload is needed.
 func TestEngineNewFilesSeenByALaterGameLoadNeedNoReload(t *testing.T) {
-	r := newRigEmpty(t)
+	r := newRigFresh(t)
 	r.see(win1, helloPx(nonceA, 0x5151))
 	if r.e.Status().Phase != Linked || r.e.Status().ReloadNeeded {
 		t.Fatalf("status %+v", r.e.Status())

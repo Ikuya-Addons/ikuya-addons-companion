@@ -18,6 +18,12 @@ type failFS struct {
 	failWrite  bool
 	failRename bool
 	renames    []string // base names renamed to
+	creates    int      // Create calls
+}
+
+func (f *failFS) Create(p string) (bool, error) {
+	f.creates++
+	return f.osFS.Create(p)
 }
 
 var errInjected = errors.New("injected")
@@ -145,6 +151,9 @@ func TestNonceGolden(t *testing.T) {
 }
 
 func TestEnsurePoolCreatesEveryEmptySlotAndSentinel(t *testing.T) {
+	if testing.Short() {
+		t.Skip("creates the whole production pool")
+	}
 	dir := filepath.Join(t.TempDir(), "linkdata") // does not exist yet
 	w := NewWriter(dir, 1)
 	n, err := w.EnsurePool()
@@ -169,9 +178,17 @@ func TestEnsurePoolCreatesEveryEmptySlotAndSentinel(t *testing.T) {
 }
 
 func TestEnsurePoolIsIdempotentAndNeverModifies(t *testing.T) {
-	w, _, dir := newTest(t)
+	dir := t.TempDir()
+	f := &failFS{}
+	w := NewWriter(dir, testNonce, WithPool(128))
+	w.fs = f
 	if _, err := w.EnsurePool(); err != nil {
 		t.Fatal(err)
+	}
+	// A complete pool is recognised from one listing: nothing is opened.
+	f.creates = 0
+	if n, err := w.EnsurePool(); err != nil || n != 0 || f.creates != 0 {
+		t.Fatalf("complete pool: created %d, %d create calls, err %v", n, f.creates, err)
 	}
 	if err := w.Send(5, protocol.MsgState, []byte{1, 2, 3}); err != nil {
 		t.Fatal(err)
@@ -189,8 +206,8 @@ func TestEnsurePoolIsIdempotentAndNeverModifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Fatalf("created %d on the second run, want 1", n)
+	if n != 1 || f.creates != 1 {
+		t.Fatalf("created %d with %d create calls, want 1 and 1", n, f.creates)
 	}
 	if after, _ := os.ReadFile(filepath.Join(dir, SlotName(5))); !bytes.Equal(after, slot5) || len(after) == 0 {
 		t.Error("a written slot was modified")
@@ -657,15 +674,17 @@ func TestSetNonceChangesBodiesAndResetsSeq(t *testing.T) {
 
 func TestSmallPoolCreatesExactlyNSlots(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "linkdata")
-	w := NewWriter(dir, 1)
 	for _, bad := range []int{0, -1, protocol.PoolSize + 1} {
-		if err := w.SetPoolSize(bad); err == nil {
-			t.Fatalf("SetPoolSize(%d) accepted", bad)
-		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("WithPool(%d) accepted", bad)
+				}
+			}()
+			WithPool(bad)
+		}()
 	}
-	if err := w.SetPoolSize(8); err != nil {
-		t.Fatal(err)
-	}
+	w := NewWriter(dir, 1, WithPool(8))
 	n, err := w.EnsurePool()
 	if err != nil || n != 9 {
 		t.Fatalf("created %d, err %v; want 8 slots + session", n, err)

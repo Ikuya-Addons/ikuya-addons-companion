@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // The "state" section of testdata/golden.json is the single source for the
@@ -75,5 +77,33 @@ func TestEncodeStateFitsOneChunk(t *testing.T) {
 	got := EncodeState(State{Title: "Darnassus at Dusk", Artist: "Moonwell Static", Album: "Fixture Sessions, Vol. 2", Source: "linkcheck"})
 	if len(got) > MaxChunkPayload {
 		t.Fatalf("%d bytes does not fit one chunk", len(got))
+	}
+}
+
+func TestEncodeStateClipsLongText(t *testing.T) {
+	long := strings.Repeat("ż", 4000) // two bytes each
+	got := EncodeState(State{Title: long, Artist: long, Album: long, Source: long})
+	if len(got) > 4*(3+MaxTextBytes)+60 {
+		t.Fatalf("%d bytes for four long strings", len(got))
+	}
+	// title: tag 0x02 at offset 3, then a 16-bit length
+	if got[3] != 0x02 {
+		t.Fatalf("layout changed: % x", got[:8])
+	}
+	n := int(got[4])<<8 | int(got[5])
+	title := string(got[6 : 6+n])
+	if n > MaxTextBytes || !utf8.ValidString(title) || !strings.HasSuffix(title, "…") {
+		t.Fatalf("title is %d bytes, valid=%v: %q", n, utf8.ValidString(title), title[len(title)-6:])
+	}
+	if !strings.HasPrefix(long, strings.TrimSuffix(title, "…")) {
+		t.Fatal("the kept part is not a prefix of the original")
+	}
+}
+
+func TestEncodeStateKeepsTextAtTheLimit(t *testing.T) {
+	exact := strings.Repeat("a", MaxTextBytes)
+	got := EncodeState(State{Title: exact})
+	if n := int(got[4])<<8 | int(got[5]); n != MaxTextBytes || string(got[6:6+n]) != exact {
+		t.Fatalf("text at the limit was changed (%d bytes)", n)
 	}
 }
