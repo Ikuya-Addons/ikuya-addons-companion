@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night" data-field="off">
+<head>
+<meta charset="utf-8">
+<title>WoWify</title>
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="win" id="win">
+  <div class="nf" aria-hidden="true"><i class="one"></i><i class="two"></i><div class="tex"></div></div>
+
+  <header class="now">
+    <h1 class="display" id="headline">WoWify</h1>
+    <p id="sub"></p>
+  </header>
+
+  <div class="page" id="page">
+    <nav id="nav" aria-label="Pages" hidden>
+      <button type="button" class="navbtn" data-page="settings">Settings</button>
+      <button type="button" class="navbtn" data-page="updates">Updates<sup id="upd-mark" hidden>1</sup></button>
+      <button type="button" class="navbtn" data-page="setup">Setup</button>
+    </nav>
+
+    <section id="p-setup" class="sect" data-page="setup" hidden>
+      <ol class="steps">
+        <li id="st1"><div>
+          <strong>World of Warcraft is found</strong>
+          <div class="field">
+            <label class="sr" for="setup-folder">World of Warcraft folder</label>
+            <input id="setup-folder" type="text" spellcheck="false" autocomplete="off">
+            <button class="text" id="setup-pick" type="button">Choose another folder</button>
+          </div>
+          <small id="st1-note" role="alert"></small>
+        </div></li>
+        <li id="st2"><div>
+          <strong>Install the addon</strong>
+          <small id="st2-note"></small>
+        </div></li>
+        <li id="st3"><div>
+          <strong>Link to the game</strong>
+          <small id="st3-note"></small>
+        </div></li>
+      </ol>
+      <details class="adv" id="adv">
+        <summary>Advanced</summary>
+        <div class="advbody">
+          <div class="advrow">
+            <span id="cap-label">Capture method</span>
+            <div class="choice" role="group" aria-labelledby="cap-label" id="cap-choice">
+              <button type="button" data-value="screen">Screen</button>
+              <button type="button" data-value="printwindow">PrintWindow</button>
+            </div>
+          </div>
+          <button class="text" id="open-log" type="button">Open log</button>
+        </div>
+      </details>
+      <div class="actions"><button class="btn go" id="install" type="button">Install addon</button></div>
+    </section>
+
+    <section id="p-settings" class="sect" data-page="settings" hidden>
+      <dl class="set">
+        <div>
+          <dt><label for="set-folder">World of Warcraft folder</label></dt>
+          <dd class="wide">
+            <div class="field">
+              <input id="set-folder" type="text" spellcheck="false" autocomplete="off">
+              <button class="text" id="set-pick" type="button">Choose another folder</button>
+            </div>
+            <small id="set-folder-note" role="alert"></small>
+          </dd>
+        </div>
+        <div>
+          <dt><label for="set-music">Music app</label></dt>
+          <dd>Which one to follow when several are playing</dd>
+          <div class="ctl">
+            <select id="set-music">
+              <option value="spotify">Spotify first</option>
+              <option value="any">Whatever is playing</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <dt><label for="set-autostart">Start with Windows</label></dt>
+          <dd>Waits quietly in the tray</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-autostart"></div>
+        </div>
+        <div>
+          <dt><label for="set-autoupdate">Update by itself</label></dt>
+          <dd>Only while the game is closed</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-autoupdate"></div>
+        </div>
+        <div>
+          <dt id="appearance-label">Appearance</dt>
+          <dd>&nbsp;</dd>
+          <div class="ctl">
+            <div class="choice" role="group" aria-labelledby="appearance-label" id="appearance-choice">
+              <button type="button" data-value="system">System</button>
+              <button type="button" data-value="night">Night</button>
+              <button type="button" data-value="day">Day</button>
+            </div>
+          </div>
+        </div>
+      </dl>
+      <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
+    </section>
+
+    <section id="p-updates" class="sect" data-page="updates" hidden>
+      <p class="ver display" id="upd-ver"></p>
+      <p id="upd-lead" class="lead"></p>
+      <ul class="notes" id="upd-notes" hidden></ul>
+      <p id="upd-confirm" class="confirm" hidden></p>
+      <div class="meter" id="upd-meter" role="progressbar" aria-label="Update progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+      <small id="upd-line" class="line"></small>
+      <div><button class="text" id="upd-release" type="button" hidden>Release page</button></div>
+      <div class="actions">
+        <button class="btn go" id="upd-go" type="button">Update now</button>
+        <button class="btn" id="upd-later" type="button">Later</button>
+        <button class="btn go" id="upd-check" type="button">Check now</button>
+      </div>
+    </section>
+
+    <section id="p-notices" class="sect" hidden>
+      <pre class="notices" id="notices-text" tabindex="0" aria-label="Third-party notices">Third-party notices
+
+The background of the WoWify window is adapted, as plain CSS, from the
+NoiseField component by BAGHERIFarzad (fb-components), used under the MIT
+licence.
+
+MIT License
+
+Copyright (c) BAGHERIFarzad
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+----
+
+The window is shown through go-webview2, used under the MIT licence.
+
+MIT License
+
+Copyright (c) 2020 John Chadwick
+Some portions Copyright (c) 2017 Serge Zaitsev
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The loader inside go-webview2 is used under the ISC licence.
+
+ISC License (ISC)
+
+Copyright (c) 2020 John Chadwick
+Copyright (c) 2022 Wails Project Developers
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
+OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+PERFORMANCE OF THIS SOFTWARE.</pre>
+      <div class="actions"><button class="btn" id="close-notices" type="button">Back</button></div>
+    </section>
+
+    <div id="toast" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</div>
+</body>
+</html>

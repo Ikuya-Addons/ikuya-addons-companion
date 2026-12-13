@@ -1,0 +1,435 @@
+(function () {
+  'use strict';
+
+  // The page keeps no state that matters. It renders the last snapshot it was
+  // given, asks for a fresh one once a second while it is visible and after
+  // every action, and sends named actions back. Everything is drawn with
+  // textContent and DOM methods; no snapshot text is ever parsed as markup.
+
+  var params = new URLSearchParams(location.search);
+  var bridge = window.chrome && window.chrome.webview ? window.chrome.webview : null;
+  var fixtureName = params.get('fixture') || (bridge ? '' : 'firstrun');
+  var forcedTheme = params.get('theme');
+  var forcedPage = params.get('page');
+  var root = document.documentElement;
+
+  function $(id) { return document.getElementById(id); }
+  function show(node, on) { node.hidden = !on; }
+  function setText(node, text) { if (node.textContent !== text) { node.textContent = text; } }
+
+  // ---- fixtures: canned snapshots shaped like the Go Snapshot, for checking the page in any browser ----
+
+  function baseSnapshot() {
+    return {
+      version: '0.1.0', page: 'settings', setupDone: true,
+      headline: 'Welcome To Rainbow', sub: 'Linked. Playing', flowing: true,
+      game: { folder: 'C:\\Games\\Battle.net\\World of Warcraft', found: true, error: '' },
+      addon: { state: 'ok', version: '0.1.0', hint: '' },
+      linked: true, linkHint: '',
+      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, appearance: 'night', capture: 'screen' },
+      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
+      toast: null
+    };
+  }
+  var notes = 'Seeking answers in under half a second\nOutlines stay sharp at every player size\nFinds the game on more installs';
+  var releaseUrl = 'https://github.com/example/wowify/releases/tag/v0.2.0';
+
+  function fixture(name) {
+    var s = baseSnapshot();
+    switch (name) {
+      case 'linked':
+        s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        s.toast = { text: 'WoWify 0.2.0 is ready to install', action: 'showPage:updates', label: 'See what changed' };
+        break;
+      case 'update':
+        s.page = 'updates';
+        s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        break;
+      case 'updating':
+        s.page = 'updates';
+        s.update.state = 'downloading'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        s.update.done = 2097152; s.update.total = 3355443;
+        break;
+      case 'failed':
+        s.page = 'updates';
+        s.update.state = 'failed'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        s.update.error = 'The download did not finish. Check the connection and try again.';
+        break;
+      case 'nowrite':
+        s.page = 'updates';
+        s.update.state = 'notWritable'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        break;
+      default: // firstrun
+        s.page = 'setup'; s.setupDone = false; s.linked = false; s.flowing = false;
+        s.headline = 'Set up WoWify';
+        s.sub = 'Three steps. The last one happens by itself when the game is open.';
+        s.addon = { state: 'missing', version: '', hint: '' };
+    }
+    return s;
+  }
+
+  // ---- transport ----
+
+  var nextId = 1;
+  var pending = {};
+  var pendingCount = 0;
+  var last = null;          // the last snapshot rendered
+  var localToast = null;    // an error from a failed action, shown when the snapshot has no toast
+  var fixtureState = null;
+  var notices = false;
+  var reportedTheme = '';
+
+  function send(action, arg) {
+    if (!bridge) { fixtureAction(action, arg); return; }
+    var id = nextId++;
+    pending[id] = Date.now();
+    pendingCount++;
+    var req = { id: id, action: action };
+    if (arg !== undefined) { req.arg = arg; }
+    bridge.postMessage(JSON.stringify(req));
+  }
+
+  function fixtureAction(action, arg) {
+    var s = fixtureState;
+    if (action === 'showPage' && typeof arg === 'string') { s.page = arg; }
+    if (action === 'dismissToast') { s.toast = null; }
+    if (action === 'setAppearance' && typeof arg === 'string') { s.settings.appearance = arg; }
+    if (action === 'setMusicApp') { s.settings.musicApp = arg; }
+    if (action === 'setCapture') { s.settings.capture = arg; }
+    if (action === 'setAutostart') { s.settings.autostart = !!arg; }
+    if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
+    render(s);
+  }
+
+  function onMessage(ev) {
+    var m;
+    try { m = typeof ev.data === 'string' ? JSON.parse(ev.data) : null; } catch (e) { return; }
+    // The host echoes every request back; only replies carry a boolean ok.
+    if (!m || typeof m !== 'object' || typeof m.ok !== 'boolean') { return; }
+    if (m.id && Object.prototype.hasOwnProperty.call(pending, m.id)) {
+      delete pending[m.id];
+      pendingCount--;
+      localToast = m.ok ? null : (m.error || 'Something went wrong.');
+    }
+    if (m.snapshot) { render(m.snapshot); }
+  }
+
+  // ---- rendering ----
+
+  function effectiveTheme(s) {
+    if (forcedTheme === 'night' || forcedTheme === 'day') { return forcedTheme; }
+    var a = s && s.settings ? s.settings.appearance : 'system';
+    if (a === 'night' || a === 'day') { return a; }
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'day' : 'night';
+  }
+
+  function applyTheme(s) {
+    var t = effectiveTheme(s);
+    if (root.getAttribute('data-theme') !== t) { root.setAttribute('data-theme', t); }
+  }
+
+  // The window matches its title bar to the theme; it is told once the page has drawn.
+  function reportTheme(s) {
+    var t = effectiveTheme(s);
+    if (bridge && t !== reportedTheme) { reportedTheme = t; send('theme', t); }
+  }
+
+  function render(s) {
+    last = s;
+    applyTheme(s);
+    root.setAttribute('data-field', s.flowing ? 'on' : 'off');
+    setText($('headline'), s.headline || 'WoWify');
+    setText($('sub'), s.sub || '');
+
+    var page = s.setupDone ? s.page : 'setup';
+    if (forcedPage && fixtureName) { page = forcedPage; }
+    var navs = document.querySelectorAll('.navbtn');
+    for (var i = 0; i < navs.length; i++) {
+      if (navs[i].getAttribute('data-page') === page) { navs[i].setAttribute('aria-current', 'page'); }
+      else { navs[i].removeAttribute('aria-current'); }
+    }
+    show($('upd-mark'), s.update.state === 'available');
+
+    var sections = document.querySelectorAll('.sect[data-page]');
+    for (var j = 0; j < sections.length; j++) {
+      show(sections[j], !notices && sections[j].getAttribute('data-page') === page);
+    }
+    show($('p-notices'), notices);
+    show($('nav'), !!s.setupDone && !notices);
+
+    renderSetup(s);
+    renderSettings(s);
+    renderUpdates(s);
+    renderToast(s);
+    reportTheme(s);
+  }
+
+  function setFolderValue(input, value) {
+    if (document.activeElement !== input && input.value !== value) { input.value = value; }
+  }
+
+  function renderSetup(s) {
+    var addonState = s.addon.state;
+    var done1 = !!s.game.found;
+    var done2 = done1 && (addonState === 'ok' || addonState === 'dev' || addonState === 'newer' || addonState === 'unknown');
+    var done3 = !!s.linked;
+    var states = [done1, done2, done3];
+    var current = -1;
+    for (var i = 0; i < 3; i++) {
+      var li = $('st' + (i + 1));
+      var cls = '';
+      if (states[i]) { cls = 'done'; }
+      else if (current < 0) { cls = 'next'; current = i; }
+      else { cls = 'later'; }
+      if (li.className !== cls) { li.className = cls; }
+    }
+
+    setFolderValue($('setup-folder'), s.game.folder || '');
+    setText($('st1-note'), s.game.error || (!done1 && !s.game.folder ? 'Not found yet. Choose the folder that holds the game.' : ''));
+
+    var note2 = s.addon.hint;
+    if (!note2) {
+      if (addonState === 'missing') { note2 = 'It is not in this folder yet. WoWify can put it there.'; }
+      else if (s.addon.version) { note2 = 'Installed, version ' + s.addon.version + '.'; }
+      else { note2 = 'Installed.'; }
+    }
+    setText($('st2-note'), note2);
+
+    var note3 = s.linkHint;
+    if (!note3) { note3 = done3 ? 'Linked.' : 'Open the game and log in. If it is already open, type /reload.'; }
+    setText($('st3-note'), note3);
+
+    var btn = $('install');
+    show(btn.parentNode, addonState !== 'ok' && addonState !== 'dev');
+    btn.disabled = !done1;
+
+    markChoice($('cap-choice'), s.settings.capture);
+  }
+
+  function renderSettings(s) {
+    setFolderValue($('set-folder'), s.game.folder || '');
+    setText($('set-folder-note'), s.game.error || '');
+    var music = $('set-music');
+    if (document.activeElement !== music && music.value !== s.settings.musicApp) { music.value = s.settings.musicApp; }
+    $('set-autostart').checked = !!s.settings.autostart;
+    $('set-autoupdate').checked = !!s.settings.autoUpdate;
+    markChoice($('appearance-choice'), s.settings.appearance);
+  }
+
+  function markChoice(group, value) {
+    var bs = group.querySelectorAll('button');
+    for (var i = 0; i < bs.length; i++) {
+      bs[i].setAttribute('aria-pressed', bs[i].getAttribute('data-value') === value ? 'true' : 'false');
+    }
+  }
+
+  function megabytes(n) { return (n / 1048576).toFixed(1); }
+
+  function renderUpdates(s) {
+    var u = s.update;
+    var state = u.state;
+    var hasVersion = !!u.version;
+    setText($('upd-ver'), u.version || s.version || '');
+
+    var lead = '';
+    var line = '';
+    switch (state) {
+      case 'unconfigured': lead = 'Updates are not set up in this build'; break;
+      case 'idle': lead = 'You have the latest version'; break;
+      case 'checking': lead = 'Checking for updates'; break;
+      case 'available': lead = 'You have ' + s.version + '. This updates the companion and the addon together.'; line = 'Afterwards, type /reload in game.'; break;
+      case 'downloading':
+        lead = 'You have ' + s.version + '. This updates the companion and the addon together.';
+        line = u.total > 0
+          ? 'Downloading, ' + megabytes(u.done) + ' of ' + megabytes(u.total) + ' MB. Afterwards, type /reload in game.'
+          : 'Downloading. Afterwards, type /reload in game.';
+        break;
+      case 'installing': lead = 'You have ' + s.version + '. This updates the companion and the addon together.'; line = 'Installing. WoWify restarts when this is done.'; break;
+      case 'failed': lead = hasVersion ? 'The update did not finish' : 'WoWify could not check for updates'; line = u.error || ''; break;
+      case 'notWritable':
+        lead = 'WoWify cannot change its own folder, so it cannot update itself.';
+        line = 'Download the new version from the release page.';
+        break;
+      default: lead = '';
+    }
+    setText($('upd-lead'), lead);
+    setText($('upd-line'), line);
+
+    // Notes are plain text, one line each; a leading list marker is dropped.
+    var list = $('upd-notes');
+    var showNotes = hasVersion && u.notes && (state === 'available' || state === 'downloading' || state === 'installing' || state === 'failed' || state === 'notWritable');
+    show(list, !!showNotes);
+    var key = showNotes ? u.notes : '';
+    if (list.getAttribute('data-notes') !== key) {
+      list.setAttribute('data-notes', key);
+      list.textContent = '';
+      var lines = key.split(/\r?\n/);
+      for (var i = 0; i < lines.length; i++) {
+        var t = lines[i].replace(/^\s*[-*]\s+/, '').trim();
+        if (!t) { continue; }
+        var li = document.createElement('li');
+        li.textContent = t;
+        list.appendChild(li);
+      }
+    }
+
+    var confirm = $('upd-confirm');
+    show(confirm, !!u.needsConfirm);
+    setText(confirm, u.needsConfirm
+      ? 'The game is linked. The player shows "not connected" for a few seconds, and you will need to type /reload afterwards. Press Update now again to go on.'
+      : '');
+
+    var meter = $('upd-meter');
+    var progress = state === 'downloading' || state === 'installing';
+    show(meter, progress);
+    if (progress) {
+      var p = state === 'installing' ? 1 : (u.total > 0 ? Math.max(0, Math.min(1, u.done / u.total)) : 0);
+      meter.style.setProperty('--p', String(p));
+      meter.setAttribute('aria-valuenow', String(Math.round(p * 100)));
+    }
+
+    show($('upd-release'), !!u.pageUrl && (state === 'available' || state === 'failed' || state === 'notWritable'));
+    show($('upd-go'), state === 'available' || state === 'failed');
+    setText($('upd-go'), state === 'failed' ? 'Try again' : 'Update now');
+    show($('upd-later'), state === 'available');
+    show($('upd-check'), state === 'idle');
+    $('upd-check').disabled = false;
+    var actions = $('upd-go').parentNode;
+    show(actions, state === 'available' || state === 'failed' || state === 'idle');
+  }
+
+  function renderToast(s) {
+    var host = $('toast');
+    var t = s.toast || (localToast ? { text: localToast, action: '', label: '' } : null);
+    var key = t ? JSON.stringify([t.text, t.action, t.label, !s.toast]) : '';
+    if (host.getAttribute('data-key') === key) { return; }
+    host.setAttribute('data-key', key);
+    host.textContent = '';
+    if (!t) { return; }
+    var bar = document.createElement('div');
+    bar.className = 'toast';
+    var span = document.createElement('span');
+    span.textContent = t.text;
+    bar.appendChild(span);
+    var acts = document.createElement('div');
+    acts.className = 'acts';
+    if (t.action && t.label) {
+      var go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'text';
+      go.textContent = t.label;
+      go.addEventListener('click', function () {
+        var i = t.action.indexOf(':');
+        if (i < 0) { send(t.action); } else { send(t.action.slice(0, i), t.action.slice(i + 1)); }
+      });
+      acts.appendChild(go);
+    }
+    var dismiss = document.createElement('button');
+    dismiss.type = 'button';
+    dismiss.className = 'text';
+    dismiss.textContent = '×';
+    dismiss.setAttribute('aria-label', 'Dismiss');
+    dismiss.title = 'Dismiss';
+    dismiss.addEventListener('click', function () {
+      localToast = null;
+      if (s.toast) { send('dismissToast'); } else { render(last); }
+    });
+    acts.appendChild(dismiss);
+    bar.appendChild(acts);
+    host.appendChild(bar);
+  }
+
+  // ---- wiring ----
+
+  function commitFolder(input) {
+    var v = input.value.trim();
+    if (v && last && v !== (last.game.folder || '')) { send('setFolder', v); }
+  }
+
+  function wireFolder(input, pick) {
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); commitFolder(input); }
+    });
+    input.addEventListener('blur', function () { commitFolder(input); });
+    pick.addEventListener('click', function () { send('pickFolder'); });
+  }
+
+  function wire() {
+    wireFolder($('setup-folder'), $('setup-pick'));
+    wireFolder($('set-folder'), $('set-pick'));
+
+    var navs = document.querySelectorAll('.navbtn');
+    for (var i = 0; i < navs.length; i++) {
+      navs[i].addEventListener('click', function (e) { send('showPage', e.currentTarget.getAttribute('data-page')); });
+    }
+    $('install').addEventListener('click', function () { send('installAddon'); });
+    $('open-log').addEventListener('click', function () { send('openLog'); });
+
+    $('cap-choice').addEventListener('click', function (e) {
+      var v = e.target.getAttribute && e.target.getAttribute('data-value');
+      if (v) { send('setCapture', v); }
+    });
+    $('appearance-choice').addEventListener('click', function (e) {
+      var v = e.target.getAttribute && e.target.getAttribute('data-value');
+      if (v) { send('setAppearance', v); }
+    });
+    $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
+    $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
+    $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
+
+    $('upd-go').addEventListener('click', function () {
+      var s = last;
+      if (s && s.update.needsConfirm) { send('confirmUpdate'); }
+      else if (s && s.update.state === 'failed' && !s.update.version) { send('checkUpdate'); }
+      else { send('startUpdate'); }
+    });
+    $('upd-check').addEventListener('click', function () { send('checkUpdate'); });
+    $('upd-later').addEventListener('click', function () { send('dismissToast'); send('showPage', 'settings'); });
+    $('upd-release').addEventListener('click', function () {
+      if (last && last.update.pageUrl) { send('openExternal', last.update.pageUrl); }
+    });
+
+    $('open-notices').addEventListener('click', function () { notices = true; render(last); $('close-notices').focus(); });
+    $('close-notices').addEventListener('click', closeNotices);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && notices) { closeNotices(); } });
+
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', function () { if (last) { applyTheme(last); reportTheme(last); } });
+  }
+
+  function closeNotices() {
+    notices = false;
+    render(last);
+    $('open-notices').focus();
+  }
+
+  // ---- start ----
+
+  var timer = 0;
+  function poll() {
+    // A request that never came back must not stop the polling for good.
+    var now = Date.now();
+    for (var id in pending) {
+      if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id] > 10000) { delete pending[id]; pendingCount--; }
+    }
+    if (pendingCount === 0) { send('snapshot'); }
+  }
+  function startPolling() { if (!timer && bridge) { timer = setInterval(poll, 1000); } }
+  function stopPolling() { if (timer) { clearInterval(timer); timer = 0; } }
+
+  function start() {
+    wire();
+    if (!bridge) {
+      fixtureState = fixture(fixtureName);
+      render(fixtureState);
+      return;
+    }
+    bridge.addEventListener('message', onMessage);
+    send('ready');
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') { poll(); startPolling(); } else { stopPolling(); }
+    });
+    if (document.visibilityState === 'visible') { startPolling(); }
+  }
+
+  start();
+}());
