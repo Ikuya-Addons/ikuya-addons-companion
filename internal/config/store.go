@@ -26,6 +26,7 @@ func (s *Store) Get() Config {
 // Update applies fn to a copy of the current configuration, normalises it,
 // saves it and returns the new value. If the save fails, the stored value is
 // unchanged and the error is returned together with the unchanged value.
+// fn runs with the store locked: it must not call Get or Update.
 func (s *Store) Update(fn func(*Config)) (Config, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

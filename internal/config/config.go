@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Config is the user-editable companion configuration. Unknown JSON keys are ignored.
+// Config is the user-editable companion configuration. Unknown JSON keys are ignored on Load and preserved on Save.
 type Config struct {
 	WowDir       string `json:"wowDir"`
 	PreferredApp string `json:"preferredApp"`

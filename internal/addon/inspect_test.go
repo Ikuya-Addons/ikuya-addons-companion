@@ -50,6 +50,17 @@ func TestInspectReadsVersion(t *testing.T) {
 	}
 }
 
+func TestTocVersionKeyIsMatchedLoosely(t *testing.T) {
+	for _, toc := range []string{"##Version: 1.2.3\n", "##  version:1.2.3\n", "## VERSION :  1.2.3  \n"} {
+		if got := tocVersion([]byte(toc)); got != "1.2.3" {
+			t.Errorf("%q: got %q", toc, got)
+		}
+	}
+	if got := tocVersion([]byte("## X-Version: 9.9.9\n## Notes: Version: 8\n")); got != "" {
+		t.Errorf("a different key matched: %q", got)
+	}
+}
+
 func TestInspectNoVersionLine(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "WoWify")
 	writeTOC(t, dir, []byte("## Interface: 16001\n## Title: WoWify\n"))

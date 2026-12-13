@@ -53,8 +53,14 @@ func Inspect(addonDir string) (st State) {
 func tocVersion(data []byte) string {
 	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	for _, line := range strings.Split(string(data), "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), versionKey); ok {
-			return strings.TrimSpace(v)
+		// Matched as the client does: any case, any spacing after the "##".
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "##")
+		if !ok {
+			continue
+		}
+		key, value, ok := strings.Cut(rest, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "Version") {
+			return strings.TrimSpace(value)
 		}
 	}
 	return ""
