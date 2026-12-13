@@ -1,0 +1,549 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/update"
+)
+
+// fake is the shared set of fake dependencies. Fields are set by a test before
+// it acts and read after app.wait(); calls is recorded under mu.
+type fake struct {
+	mu    sync.Mutex
+	calls []string
+
+	status      engine.Status
+	root        string
+	rootOK      bool
+	validateErr error
+	addonState  addon.State
+	installRes  addon.InstallResult
+	installErr  error
+	latest      update.Release
+	latestErr   error
+	fetchErr    error
+	fetchGate   chan struct{} // when set, Fetch waits for it to close
+	fetchProg   [][2]int64
+	writableErr error
+	swapErr     error
+	autostart   bool
+	autoSetErr  error
+	picked      string
+	pickedOK    bool
+	windowOpen  bool
+	now         time.Time
+
+	restarts int
+	quits    int
+	notifies []string
+	removed  []string
+	swapArgs []string
+	installs []string
+}
+
+func (f *fake) rec(s string) {
+	f.mu.Lock()
+	f.calls = append(f.calls, s)
+	f.mu.Unlock()
+}
+
+func (f *fake) count(s string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.calls {
+		if c == s {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *fake) order() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.calls, ",")
+}
+
+type fakeAutostart struct{ f *fake }
+
+func (a fakeAutostart) Enabled() (bool, error) { return a.f.autostart, nil }
+func (a fakeAutostart) Set(on bool) error {
+	a.f.rec("Autostart")
+	if a.f.autoSetErr != nil {
+		return a.f.autoSetErr
+	}
+	a.f.autostart = on
+	return nil
+}
+
+func newFake() *fake {
+	return &fake{
+		root:   `C:\Games\WoW`,
+		rootOK: true,
+		now:    time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC),
+		latest: update.Release{Version: "2.0.0", Notes: "notes", PageURL: "https://example.test/r"},
+	}
+}
+
+func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), cfg)
+	return Deps{
+		Store:   store,
+		Version: "1.0.0",
+		Status:  func() engine.Status { f.mu.Lock(); defer f.mu.Unlock(); return f.status },
+		Detect: func(config.Config) (string, bool) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.root, f.rootOK
+		},
+		Validate: func(string) error { return f.validateErr },
+		AddonDir: func(root string) (string, error) { return filepath.Join(root, "WoWify"), nil },
+		Inspect: func(string) addon.State {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.addonState
+		},
+		Install: func(zip, dir string) (addon.InstallResult, error) {
+			f.rec("Install")
+			f.mu.Lock()
+			f.installs = append(f.installs, zip+"|"+dir)
+			f.mu.Unlock()
+			return f.installRes, f.installErr
+		},
+		Latest: func(context.Context) (update.Release, error) {
+			f.rec("Latest")
+			return f.latest, f.latestErr
+		},
+		Fetch: func(_ context.Context, _ update.Release, dir string, p update.Progress) (string, string, error) {
+			f.rec("Fetch")
+			for _, pr := range f.fetchProg {
+				p(pr[0], pr[1])
+			}
+			if f.fetchGate != nil {
+				<-f.fetchGate
+			}
+			return filepath.Join(dir, "new.exe"), filepath.Join(dir, "a.zip"), f.fetchErr
+		},
+		Swap: func(exe string, args []string) error {
+			f.rec("Swap")
+			f.mu.Lock()
+			f.swapArgs = args
+			f.mu.Unlock()
+			return f.swapErr
+		},
+		Writable:   func() error { f.rec("Writable"); return f.writableErr },
+		Autostart:  fakeAutostart{f},
+		PickFolder: func(string) (string, bool) { return f.picked, f.pickedOK },
+		OpenLog:    func() error { f.rec("OpenLog"); return nil },
+		Restart:    func() { f.mu.Lock(); f.restarts++; f.mu.Unlock() },
+		Quit:       func() { f.rec("Quit"); f.mu.Lock(); f.quits++; f.mu.Unlock() },
+		Notify: func(title, text string) {
+			f.mu.Lock()
+			f.notifies = append(f.notifies, title+"|"+text)
+			f.mu.Unlock()
+		},
+		WindowOpen: func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.windowOpen },
+		Now:        func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now },
+		TempDir:    func() (string, error) { return `T:\tmp`, nil },
+		RemoveAll: func(d string) error {
+			f.mu.Lock()
+			f.removed = append(f.removed, d)
+			f.mu.Unlock()
+			return nil
+		},
+	}
+}
+
+func newApp(t *testing.T, f *fake, cfg config.Config) (*App, *config.Store) {
+	t.Helper()
+	d := f.deps(t, cfg)
+	return New(d), d.Store
+}
+
+func raw(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func TestSetFolderRejectsInvalidAndKeepsConfig(t *testing.T) {
+	f := newFake()
+	f.validateErr = errors.New("that is not a World of Warcraft folder")
+	a, store := newApp(t, f, config.Config{WowDir: `D:\Old`})
+	if err := a.Do("setFolder", raw(`E:\Nope`)); err != nil {
+		t.Fatal(err)
+	}
+	s := a.Snapshot()
+	if s.Game.Error != "That is not a World of Warcraft folder." {
+		t.Errorf("Game.Error = %q", s.Game.Error)
+	}
+	if got := store.Get().WowDir; got != `D:\Old` {
+		t.Errorf("config changed to %q", got)
+	}
+	if f.restarts != 0 {
+		t.Error("Restart called for an invalid folder")
+	}
+}
+
+func TestSetFolderValidSavesAndRestarts(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if err := a.Do("setFolder", raw(`E:\WoW`)); err != nil {
+		t.Fatal(err)
+	}
+	if store.Get().WowDir != `E:\WoW` || f.restarts != 1 {
+		t.Errorf("dir %q restarts %d", store.Get().WowDir, f.restarts)
+	}
+	if a.Snapshot().Game.Error != "" {
+		t.Error("error not cleared")
+	}
+}
+
+func TestGameFolderShowsDetectedSuggestion(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	s := a.Snapshot()
+	if s.Game.Folder != f.root || !s.Game.Found {
+		t.Errorf("game = %+v", s.Game)
+	}
+}
+
+func TestPickFolder(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if err := a.Do("pickFolder", nil); err != nil || store.Get().WowDir != "" {
+		t.Fatalf("cancelled pick changed state: %v %q", err, store.Get().WowDir)
+	}
+	f.picked, f.pickedOK = `F:\WoW`, true
+	if err := a.Do("pickFolder", nil); err != nil || store.Get().WowDir != `F:\WoW` || f.restarts != 1 {
+		t.Fatalf("pick: %v %q %d", err, store.Get().WowDir, f.restarts)
+	}
+}
+
+func TestSetupDoneOnFirstLink(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if s := a.Snapshot(); s.SetupDone || s.Page != "setup" {
+		t.Fatalf("before link: %+v", s)
+	}
+	f.status = engine.Status{Phase: engine.Linked}
+	a.Tick()
+	a.wait()
+	if !store.Get().SetupDone {
+		t.Error("SetupDone not saved")
+	}
+	f.status = engine.Status{Phase: engine.Asleep}
+	s := a.Snapshot()
+	if !s.SetupDone || s.Page != "settings" {
+		t.Errorf("after link: setupDone %v page %q", s.SetupDone, s.Page)
+	}
+}
+
+func TestHeadlineByPhase(t *testing.T) {
+	tests := []struct {
+		name       string
+		st         engine.Status
+		setupDone  bool
+		head, sub  string
+		linked, fl bool
+	}{
+		{"linked title", engine.Status{Phase: engine.Linked, Title: "Song"}, true, "Song", "Linked. Playing", true, true},
+		{"linked none", engine.Status{Phase: engine.Linked}, true, "Nothing playing", "Linked", true, false},
+		{"listening", engine.Status{Phase: engine.Listening}, true, "Waiting for the addon", "Type /reload in game if this persists", false, false},
+		{"no addon", engine.Status{Phase: engine.NoAddon}, true, "Set up WoWify", "The addon is not installed yet", false, false},
+		{"asleep", engine.Status{Phase: engine.Asleep}, true, "Waiting for World of Warcraft", "Start the game", false, false},
+		{"before setup", engine.Status{Phase: engine.Listening}, false, "Set up WoWify", "Three steps. The last one happens by itself when the game is open.", false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.status = tc.st
+			a, _ := newApp(t, f, config.Config{SetupDone: tc.setupDone})
+			s := a.Snapshot()
+			if s.Headline != tc.head || s.Sub != tc.sub || s.Linked != tc.linked || s.Flowing != tc.fl {
+				t.Errorf("got %q / %q linked %v flowing %v", s.Headline, s.Sub, s.Linked, s.Flowing)
+			}
+		})
+	}
+}
+
+func TestNoAddonShowsFolderError(t *testing.T) {
+	f := newFake()
+	f.status = engine.Status{Phase: engine.NoAddon}
+	f.validateErr = errors.New("not an install")
+	a, _ := newApp(t, f, config.Config{SetupDone: true})
+	_ = a.Do("setFolder", raw("x"))
+	if s := a.Snapshot(); s.Sub != "Not an install." {
+		t.Errorf("sub = %q", s.Sub)
+	}
+}
+
+func TestAddonStates(t *testing.T) {
+	tests := []struct {
+		name  string
+		st    addon.State
+		ver   string
+		state string
+		hint  string
+	}{
+		{"missing", addon.State{}, "1.0.0", "missing", ""},
+		{"dev", addon.State{Installed: true, Dev: true, Version: "1.0.0"}, "1.0.0", "dev", "Development install. WoWify will not change it"},
+		{"ok", addon.State{Installed: true, Version: "1.0.0"}, "1.0.0", "ok", ""},
+		{"older", addon.State{Installed: true, Version: "0.9.0"}, "1.0.0", "older", "The addon is older than this app. Install to update it"},
+		{"newer", addon.State{Installed: true, Version: "1.1.0"}, "1.0.0", "newer", "The addon is newer than this app. Update WoWify"},
+		{"unparsable", addon.State{Installed: true, Version: "x"}, "1.0.0", "unknown", ""},
+		{"dev app", addon.State{Installed: true, Version: "0.1.0"}, "1.0.0-dev", "unknown", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.addonState = tc.st
+			d := f.deps(t, config.Config{})
+			d.Version = tc.ver
+			s := New(d).Snapshot()
+			if s.Addon.State != tc.state || s.Addon.Hint != tc.hint {
+				t.Errorf("addon = %+v", s.Addon)
+			}
+		})
+	}
+}
+
+func TestAddonMissingWithoutFolder(t *testing.T) {
+	f := newFake()
+	f.rootOK = false
+	a, _ := newApp(t, f, config.Config{})
+	s := a.Snapshot()
+	if s.Addon.State != "missing" || s.Addon.Hint != "Choose the game folder first" || s.Game.Found {
+		t.Errorf("snapshot = %+v %+v", s.Addon, s.Game)
+	}
+	if err := a.Do("installAddon", nil); err == nil {
+		t.Error("installAddon without a folder succeeded")
+	}
+}
+
+func TestInstallAddonRefusesDev(t *testing.T) {
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Dev: true, Version: "1.0.0"}
+	a, _ := newApp(t, f, config.Config{})
+	if err := a.Do("installAddon", nil); err == nil {
+		t.Fatal("expected a refusal")
+	}
+	a.wait()
+	if f.count("Install") != 0 || f.count("Fetch") != 0 {
+		t.Error("dev install was touched")
+	}
+}
+
+func TestInstallAddonHintByNewFiles(t *testing.T) {
+	for _, tc := range []struct {
+		newFiles bool
+		hint     string
+	}{{false, "Type /reload in game"}, {true, "Restart the game to load the new files"}} {
+		f := newFake()
+		f.installRes = addon.InstallResult{Version: "2.0.0", NewFiles: tc.newFiles}
+		a, _ := newApp(t, f, config.Config{})
+		if err := a.Do("installAddon", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		s := a.Snapshot()
+		if s.Addon.Hint != tc.hint || s.Toast == nil || s.Toast.Text != tc.hint || s.Toast.Action != "" {
+			t.Errorf("newFiles %v: hint %q toast %+v", tc.newFiles, s.Addon.Hint, s.Toast)
+		}
+		if f.order() != "Latest,Fetch,Install" {
+			t.Errorf("order = %s", f.order())
+		}
+		if len(f.removed) != 1 || f.installs[0] != `T:\tmp\a.zip|`+filepath.Join(f.root, "WoWify") {
+			t.Errorf("removed %v installs %v", f.removed, f.installs)
+		}
+	}
+}
+
+func TestInstallAddonUsesCachedRelease(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	a.Tick()
+	a.wait()
+	if err := a.Do("installAddon", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if f.count("Latest") != 1 {
+		t.Errorf("Latest called %d times", f.count("Latest"))
+	}
+}
+
+func TestInstallAddonFailureToast(t *testing.T) {
+	f := newFake()
+	f.installErr = errors.New("disk is full")
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("installAddon", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Toast == nil || s.Toast.Text != "Disk is full." {
+		t.Errorf("toast = %+v", s.Toast)
+	}
+	if len(f.removed) != 1 {
+		t.Error("temp dir not removed after a failure")
+	}
+}
+
+func TestUnconfiguredUpdates(t *testing.T) {
+	f := newFake()
+	f.latestErr = update.ErrNotConfigured
+	a, _ := newApp(t, f, config.Config{})
+	a.Tick()
+	a.wait()
+	if s := a.Snapshot(); s.Update.State != "unconfigured" || s.Update.Error != "" {
+		t.Errorf("update = %+v", s.Update)
+	}
+	if err := a.Do("installAddon", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if s := a.Snapshot(); s.Addon.Hint != "Updates are not set up in this build" || f.count("Fetch") != 0 {
+		t.Errorf("hint %q fetches %d", s.Addon.Hint, f.count("Fetch"))
+	}
+}
+
+func TestNoReleaseIsIdleWithoutError(t *testing.T) {
+	f := newFake()
+	f.latestErr = update.ErrNoRelease
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Update.State != "idle" || s.Update.Error != "" || s.Toast != nil {
+		t.Errorf("update = %+v toast %+v", s.Update, s.Toast)
+	}
+}
+
+func TestSettingsActions(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	for _, c := range []struct {
+		act string
+		arg any
+	}{{"setMusicApp", "any"}, {"setCapture", "printwindow"}, {"setAppearance", "night"}, {"setAutoUpdate", true}, {"setAutostart", true}} {
+		if err := a.Do(c.act, raw(c.arg)); err != nil {
+			t.Fatalf("%s: %v", c.act, err)
+		}
+	}
+	s := a.Snapshot()
+	if s.Settings.MusicApp != "any" || s.Settings.Capture != "printwindow" || s.Settings.Appearance != "night" || !s.Settings.AutoUpdate || !s.Settings.Autostart {
+		t.Errorf("settings = %+v", s.Settings)
+	}
+	if f.restarts != 2 {
+		t.Errorf("restarts = %d, want 2 (music app and capture only)", f.restarts)
+	}
+	if err := a.Do("setMusicApp", raw("spotify")); err != nil || store.Get().PreferredApp != "" {
+		t.Errorf("spotify: %v %q", err, store.Get().PreferredApp)
+	}
+	for _, bad := range []struct {
+		act string
+		arg any
+	}{{"setMusicApp", "tidal"}, {"setCapture", "gdi"}, {"setAppearance", "blue"}, {"showPage", "nowhere"}, {"setAutostart", "yes"}} {
+		if err := a.Do(bad.act, raw(bad.arg)); err == nil {
+			t.Errorf("%s %v accepted", bad.act, bad.arg)
+		}
+	}
+	if store.Get().CaptureMethod != "printwindow" || store.Get().Appearance != "night" {
+		t.Error("a rejected value changed the config")
+	}
+}
+
+func TestAutostartFailureShowsRealState(t *testing.T) {
+	f := newFake()
+	f.autoSetErr = errors.New("registry is locked")
+	a, _ := newApp(t, f, config.Config{})
+	if err := a.Do("setAutostart", raw(true)); err == nil {
+		t.Fatal("error not returned")
+	}
+	if a.Snapshot().Settings.Autostart {
+		t.Error("snapshot shows a state that was not applied")
+	}
+}
+
+func TestPageSelection(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{SetupDone: true})
+	if a.Snapshot().Page != "settings" {
+		t.Error("default page")
+	}
+	_ = a.Do("showPage", raw("updates"))
+	if a.Snapshot().Page != "updates" {
+		t.Error("updates page")
+	}
+	_ = a.Do("showPage", raw("setup"))
+	if a.Snapshot().Page != "setup" {
+		t.Error("setup page always allowed")
+	}
+}
+
+func TestUnknownAction(t *testing.T) {
+	a, _ := newApp(t, newFake(), config.Config{})
+	if err := a.Do("explode", nil); err == nil {
+		t.Fatal("unknown action accepted")
+	}
+}
+
+func TestOpenLog(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	if err := a.Do("openLog", nil); err != nil || f.count("OpenLog") != 1 {
+		t.Fatal("openLog not forwarded")
+	}
+}
+
+func TestSnapshotIsValidJSON(t *testing.T) {
+	f := newFake()
+	f.status = engine.Status{Phase: engine.Linked, Title: "Sång \"quoted\""}
+	a, _ := newApp(t, f, config.Config{})
+	b, err := json.Marshal(a.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"version", "page", "setupDone", "headline", "sub", "flowing", "game", "addon", "linked", "linkHint", "settings", "update", "toast"} {
+		if _, ok := m[k]; !ok {
+			t.Errorf("missing key %q", k)
+		}
+	}
+	if m["toast"] != nil {
+		t.Error("toast should be null")
+	}
+}
+
+func TestErrText(t *testing.T) {
+	for in, want := range map[string]string{"boom": "Boom.", "Already.": "Already.", "what?": "What?", "élan": "Élan."} {
+		if got := errText(errors.New(in)); got != want {
+			t.Errorf("errText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSnapshotNeverCallsSlowDeps(t *testing.T) {
+	f := newFake()
+	d := f.deps(t, config.Config{})
+	a := New(d)
+	var n int
+	d2 := d
+	d2.Detect = func(config.Config) (string, bool) { n++; return "", false }
+	d2.Inspect = func(string) addon.State { n++; return addon.State{} }
+	a.d = d2
+	a.Snapshot()
+	if n != 0 {
+		t.Errorf("Snapshot called a slow dependency %d times", n)
+	}
+}

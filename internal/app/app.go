@@ -1,0 +1,522 @@
+// Package app is the logic between the settings window and the rest of the
+// companion. It produces one JSON-ready Snapshot and accepts named actions.
+// It has no UI and makes no OS calls of its own: every dependency is injected
+// through Deps, and nothing here imports a Win32, tray, capture or UI package.
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/update"
+)
+
+// Autostart reads and changes the start-with-Windows setting.
+type Autostart interface {
+	Enabled() (bool, error)
+	Set(on bool) error
+}
+
+// Deps are the App's collaborators; tests fake all of them. Log, Notify,
+// WindowOpen, Now, Status, Restart, Quit, OpenLog and RemoveAll may be nil.
+type Deps struct {
+	Store   *config.Store
+	Version string
+	Status  func() engine.Status
+	// Detect returns the game folder to use for a configuration.
+	Detect     func(config.Config) (root string, ok bool)
+	Validate   func(root string) error
+	AddonDir   func(root string) (string, error)
+	Inspect    func(addonDir string) addon.State
+	Install    func(zipPath, addonDir string) (addon.InstallResult, error)
+	Latest     func(ctx context.Context) (update.Release, error)
+	Fetch      func(ctx context.Context, r update.Release, dir string, p update.Progress) (exe, zip string, err error)
+	Swap       func(newExe string, args []string) error
+	Writable   func() error
+	Autostart  Autostart
+	PickFolder func(start string) (string, bool)
+	OpenLog    func() error
+	Restart    func() // the engine picks up folder, music app and capture method
+	Quit       func() // after a successful swap
+	Notify     func(title, text string)
+	WindowOpen func() bool
+	Now        func() time.Time
+	TempDir    func() (string, error)
+	// RemoveAll deletes a directory made by TempDir. Nil leaves it alone.
+	RemoveAll func(dir string) error
+	Log       func(string, ...any)
+}
+
+// Toast is the one short message the window may show at a time. Action, when
+// set, is a named action the page runs when the label is clicked.
+type Toast struct {
+	Text   string `json:"text"`
+	Action string `json:"action"`
+	Label  string `json:"label"`
+}
+
+// Snapshot is everything the page renders.
+type Snapshot struct {
+	Version   string `json:"version"`
+	Page      string `json:"page"` // "setup" until SetupDone, then the last page asked for
+	SetupDone bool   `json:"setupDone"`
+	Headline  string `json:"headline"`
+	Sub       string `json:"sub"`
+	Flowing   bool   `json:"flowing"` // linked with a title: the background drifts
+	Game      struct {
+		Folder string `json:"folder"`
+		Found  bool   `json:"found"`
+		Error  string `json:"error"`
+	} `json:"game"`
+	Addon struct {
+		State   string `json:"state"` // missing|ok|older|newer|dev|unknown
+		Version string `json:"version"`
+		Hint    string `json:"hint"`
+	} `json:"addon"`
+	Linked   bool   `json:"linked"`
+	LinkHint string `json:"linkHint"`
+	Settings struct {
+		MusicApp   string `json:"musicApp"`
+		Autostart  bool   `json:"autostart"`
+		AutoUpdate bool   `json:"autoUpdate"`
+		Appearance string `json:"appearance"`
+		Capture    string `json:"capture"`
+	} `json:"settings"`
+	Update struct {
+		// State is unconfigured|idle|checking|available|downloading|installing|failed|notWritable.
+		State        string `json:"state"`
+		Version      string `json:"version"`
+		Notes        string `json:"notes"`
+		Done         int64  `json:"done"`
+		Total        int64  `json:"total"`
+		Error        string `json:"error"`
+		PageURL      string `json:"pageUrl"`
+		NeedsConfirm bool   `json:"needsConfirm"`
+	} `json:"update"`
+	Toast *Toast `json:"toast"`
+}
+
+const (
+	notesLimit      = 4000
+	refreshEvery    = 5 * time.Second
+	workDeadline    = 10 * time.Minute
+	hintChooseGame  = "Choose the game folder first"
+	hintDev         = "Development install. WoWify will not change it"
+	hintOlder       = "The addon is older than this app. Install to update it"
+	hintNewer       = "The addon is newer than this app. Update WoWify"
+	hintReload      = "Type /reload in game"
+	hintRestart     = "Restart the game to load the new files"
+	hintNoUpdates   = "Updates are not set up in this build"
+	subSetup        = "Three steps. The last one happens by itself when the game is open."
+	errAlreadyBusy  = "already working"
+	musicSpotify    = "spotify"
+	musicAny        = "any"
+	captureScreen   = "screen"
+	capturePrintWin = "printwindow"
+)
+
+// App holds the window's state. One mutex guards all of it; the mutex is never
+// held while a dependency that does I/O runs.
+type App struct {
+	d  Deps
+	wg sync.WaitGroup // every goroutine the App starts; see wait
+
+	refreshMu sync.Mutex // serialises refresh so the newest read wins
+
+	mu sync.Mutex
+	// Cache of slow reads, filled by refresh.
+	root        string
+	rootOK      bool
+	addonDir    string
+	ast         addon.State
+	autostart   bool
+	refreshedAt time.Time
+	refreshing  bool
+	savingSetup bool
+
+	page         string
+	folderErr    string
+	installHint  string
+	toast        *Toast
+	toastVersion string // release version the current toast announces, if any
+	dismissed    string // release version whose toast the user closed
+	notified     string // release version a notification was sent for
+
+	busy      bool
+	upd       updateState
+	nextCheck time.Time
+}
+
+type updateState struct {
+	state        string
+	rel          *update.Release
+	done, total  int64
+	err          string
+	needsConfirm bool
+}
+
+// New returns an App and reads the slow state once.
+func New(d Deps) *App {
+	if d.Log == nil {
+		d.Log = func(string, ...any) {}
+	}
+	if d.Notify == nil {
+		d.Notify = func(string, string) {}
+	}
+	if d.WindowOpen == nil {
+		d.WindowOpen = func() bool { return false }
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	if d.Status == nil {
+		d.Status = func() engine.Status { return engine.Status{} }
+	}
+	if d.Restart == nil {
+		d.Restart = func() {}
+	}
+	if d.Quit == nil {
+		d.Quit = func() {}
+	}
+	if d.OpenLog == nil {
+		d.OpenLog = func() error { return errors.New("the log cannot be opened") }
+	}
+	if d.RemoveAll == nil {
+		d.RemoveAll = func(string) error { return nil }
+	}
+	a := &App{d: d}
+	a.upd.state = "idle"
+	a.refresh()
+	return a
+}
+
+// wait blocks until every goroutine the App started has finished. For tests.
+func (a *App) wait() { a.wg.Wait() }
+
+// refresh re-reads the game folder, the addon folder and the autostart value.
+// It does I/O, so it never runs under mu.
+func (a *App) refresh() {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	cfg := a.d.Store.Get()
+	root, ok := a.d.Detect(cfg)
+	var dir string
+	var st addon.State
+	if ok {
+		if d, err := a.d.AddonDir(root); err == nil {
+			dir = d
+			st = a.d.Inspect(d)
+		}
+	}
+	var on bool
+	var onErr error
+	if a.d.Autostart != nil {
+		on, onErr = a.d.Autostart.Enabled()
+	}
+	now := a.d.Now()
+	a.mu.Lock()
+	a.root, a.rootOK, a.addonDir, a.ast = root, ok, dir, st
+	if onErr == nil {
+		a.autostart = on
+	}
+	a.refreshedAt = now
+	a.mu.Unlock()
+}
+
+// Snapshot returns the current state. It reads cached values only (plus
+// Status, Store.Get and WindowOpen, which are cheap), so it never waits on I/O.
+func (a *App) Snapshot() Snapshot {
+	st := a.d.Status()
+	cfg := a.d.Store.Get()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var s Snapshot
+	linked := st.Phase == engine.Linked
+	s.Version = a.d.Version
+	s.SetupDone = cfg.SetupDone || linked
+	s.Linked = linked
+	s.Flowing = linked && st.Title != ""
+	s.Page = a.pageLocked(s.SetupDone)
+	s.Headline, s.Sub = headline(st, s.SetupDone, a.folderErr)
+
+	switch {
+	case cfg.WowDir != "":
+		s.Game.Folder = cfg.WowDir
+		s.Game.Found = a.rootOK && a.root == cfg.WowDir
+	default:
+		s.Game.Folder = a.root
+		s.Game.Found = a.rootOK
+	}
+	s.Game.Error = a.folderErr
+
+	s.Addon.State, s.Addon.Version, s.Addon.Hint = a.addonViewLocked()
+	if a.installHint != "" {
+		s.Addon.Hint = a.installHint
+	}
+	if st.ReloadNeeded {
+		s.LinkHint = hintReload
+	}
+
+	s.Settings.MusicApp = musicSpotify
+	if strings.EqualFold(strings.TrimSpace(cfg.PreferredApp), musicAny) {
+		s.Settings.MusicApp = musicAny
+	}
+	s.Settings.Autostart = a.autostart
+	s.Settings.AutoUpdate = cfg.AutoUpdate
+	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
+	s.Settings.Capture = captureScreen
+	if cfg.CaptureMethod == capturePrintWin {
+		s.Settings.Capture = capturePrintWin
+	}
+
+	u := &s.Update
+	u.State = a.upd.state
+	u.Done, u.Total = a.upd.done, a.upd.total
+	u.Error = a.upd.err
+	if r := a.upd.rel; r != nil && u.State != "unconfigured" && u.State != "idle" && u.State != "checking" {
+		u.Version = r.Version
+		u.Notes = truncate(r.Notes, notesLimit)
+		u.PageURL = r.PageURL
+	}
+	u.NeedsConfirm = a.upd.needsConfirm && a.upd.state == "available"
+
+	if a.toast != nil {
+		t := *a.toast
+		s.Toast = &t
+	}
+	return s
+}
+
+func (a *App) pageLocked(setupDone bool) string {
+	if !setupDone && a.page != "setup" {
+		return "setup"
+	}
+	if a.page == "" {
+		return "settings"
+	}
+	return a.page
+}
+
+func headline(st engine.Status, setupDone bool, folderErr string) (head, sub string) {
+	switch {
+	case st.Phase == engine.Linked && st.Title != "":
+		return st.Title, "Linked. Playing"
+	case st.Phase == engine.Linked:
+		return "Nothing playing", "Linked"
+	case !setupDone:
+		return "Set up WoWify", subSetup
+	}
+	switch st.Phase {
+	case engine.Listening:
+		return "Waiting for the addon", "Type /reload in game if this persists"
+	case engine.NoAddon:
+		if folderErr != "" {
+			return "Set up WoWify", folderErr
+		}
+		return "Set up WoWify", "The addon is not installed yet"
+	default:
+		return "Waiting for World of Warcraft", "Start the game"
+	}
+}
+
+func (a *App) addonViewLocked() (state, version, hint string) {
+	if a.addonDir == "" {
+		return "missing", "", hintChooseGame
+	}
+	if !a.ast.Installed {
+		return "missing", "", ""
+	}
+	version = a.ast.Version
+	if a.ast.Dev {
+		return "dev", version, hintDev
+	}
+	switch addon.MatchVersions(a.d.Version, version) {
+	case addon.MatchSame:
+		return "ok", version, ""
+	case addon.AddonOlder:
+		return "older", version, hintOlder
+	case addon.AddonNewer:
+		return "newer", version, hintNewer
+	default:
+		return "unknown", version, ""
+	}
+}
+
+// Do runs a named action. Long work starts on a goroutine and Do returns at
+// once; a second long request while one runs is refused.
+func (a *App) Do(action string, arg json.RawMessage) error {
+	switch action {
+	case "setFolder":
+		var p string
+		if err := json.Unmarshal(arg, &p); err != nil {
+			return fmt.Errorf("setFolder needs a folder path")
+		}
+		return a.setFolder(p)
+	case "pickFolder":
+		return a.pickFolder()
+	case "installAddon":
+		return a.installAddon()
+	case "setMusicApp":
+		var v string
+		if err := json.Unmarshal(arg, &v); err != nil {
+			return errors.New("setMusicApp needs a value")
+		}
+		switch v {
+		case musicSpotify:
+			return a.saveAndRestart(func(c *config.Config) { c.PreferredApp = "" })
+		case musicAny:
+			return a.saveAndRestart(func(c *config.Config) { c.PreferredApp = musicAny })
+		}
+		return fmt.Errorf("unknown music app %q", v)
+	case "setCapture":
+		var v string
+		if err := json.Unmarshal(arg, &v); err != nil {
+			return errors.New("setCapture needs a value")
+		}
+		if v != captureScreen && v != capturePrintWin {
+			return fmt.Errorf("unknown capture method %q", v)
+		}
+		return a.saveAndRestart(func(c *config.Config) { c.CaptureMethod = v })
+	case "setAppearance":
+		var v string
+		if err := json.Unmarshal(arg, &v); err != nil {
+			return errors.New("setAppearance needs a value")
+		}
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v != "system" && v != "night" && v != "day" {
+			return fmt.Errorf("unknown appearance %q", v)
+		}
+		_, err := a.d.Store.Update(func(c *config.Config) { c.Appearance = config.NormalAppearance(v) })
+		return err
+	case "setAutostart":
+		var on bool
+		if err := json.Unmarshal(arg, &on); err != nil {
+			return errors.New("setAutostart needs true or false")
+		}
+		return a.setAutostart(on)
+	case "setAutoUpdate":
+		var on bool
+		if err := json.Unmarshal(arg, &on); err != nil {
+			return errors.New("setAutoUpdate needs true or false")
+		}
+		_, err := a.d.Store.Update(func(c *config.Config) { c.AutoUpdate = on })
+		return err
+	case "checkUpdate":
+		return a.startCheck(true)
+	case "startUpdate":
+		return a.startUpdate(false)
+	case "confirmUpdate":
+		return a.startUpdate(true)
+	case "dismissToast":
+		a.mu.Lock()
+		if a.toast != nil && a.toastVersion != "" {
+			a.dismissed = a.toastVersion
+		}
+		a.toast, a.toastVersion = nil, ""
+		a.mu.Unlock()
+		return nil
+	case "showPage":
+		var p string
+		if err := json.Unmarshal(arg, &p); err != nil {
+			return errors.New("showPage needs a page name")
+		}
+		if p != "settings" && p != "updates" && p != "setup" {
+			return fmt.Errorf("unknown page %q", p)
+		}
+		a.mu.Lock()
+		a.page = p
+		a.mu.Unlock()
+		return nil
+	case "openLog":
+		return a.d.OpenLog()
+	}
+	return fmt.Errorf("unknown action %q", action)
+}
+
+func (a *App) saveAndRestart(fn func(*config.Config)) error {
+	if _, err := a.d.Store.Update(fn); err != nil {
+		return err
+	}
+	a.d.Restart()
+	return nil
+}
+
+func (a *App) setFolder(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("no folder given")
+	}
+	if err := a.d.Validate(path); err != nil {
+		a.mu.Lock()
+		a.folderErr = errText(err)
+		a.mu.Unlock()
+		return nil
+	}
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.WowDir = path }); err != nil {
+		a.mu.Lock()
+		a.folderErr = errText(err)
+		a.mu.Unlock()
+		return err
+	}
+	a.mu.Lock()
+	a.folderErr = ""
+	a.installHint = ""
+	a.mu.Unlock()
+	a.d.Restart()
+	a.refresh()
+	return nil
+}
+
+func (a *App) pickFolder() error {
+	start := a.d.Store.Get().WowDir
+	if start == "" {
+		a.mu.Lock()
+		start = a.root
+		a.mu.Unlock()
+	}
+	p, ok := a.d.PickFolder(start)
+	if !ok {
+		return nil
+	}
+	return a.setFolder(p)
+}
+
+func (a *App) setAutostart(on bool) error {
+	if a.d.Autostart == nil {
+		return errors.New("start with Windows is not available")
+	}
+	err := a.d.Autostart.Set(on)
+	a.refresh()
+	return err
+}
+
+// errText is an error's text with a capital first letter and a final period.
+func errText(err error) string {
+	s := strings.TrimSpace(err.Error())
+	if s == "" {
+		return "Something went wrong."
+	}
+	r, n := utf8.DecodeRuneInString(s)
+	s = string(unicode.ToUpper(r)) + s[n:]
+	if last := s[len(s)-1]; last != '.' && last != '!' && last != '?' {
+		s += "."
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}

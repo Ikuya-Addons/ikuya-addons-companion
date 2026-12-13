@@ -1,0 +1,355 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/update"
+)
+
+const (
+	checkEvery = 24 * time.Hour
+	retryAfter = time.Hour
+)
+
+// begin runs fn on a goroutine as the one long job. pre runs under the lock
+// once the job is known to be allowed; an error from it refuses the job.
+func (a *App) begin(pre func() error, fn func(ctx context.Context)) error {
+	a.mu.Lock()
+	if a.busy {
+		a.mu.Unlock()
+		return errors.New(errAlreadyBusy)
+	}
+	if pre != nil {
+		if err := pre(); err != nil {
+			a.mu.Unlock()
+			return err
+		}
+	}
+	a.busy = true
+	a.wg.Add(1)
+	a.mu.Unlock()
+	go func() {
+		defer a.wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), workDeadline)
+		defer cancel()
+		defer func() {
+			if r := recover(); r != nil {
+				a.d.Log("background work stopped: %v", r)
+			}
+			a.mu.Lock()
+			a.busy = false
+			a.mu.Unlock()
+		}()
+		fn(ctx)
+	}()
+	return nil
+}
+
+// spawn runs fn on a tracked goroutine that is not a long job.
+func (a *App) spawn(fn func()) {
+	a.wg.Add(1)
+	go func() {
+		defer a.wg.Done()
+		fn()
+	}()
+}
+
+// Tick is cheap and never blocks: it only starts goroutines. The caller runs
+// it about once a second.
+func (a *App) Tick() {
+	st := a.d.Status()
+	cfg := a.d.Store.Get()
+	now := a.d.Now()
+	linked := st.Phase == engine.Linked
+
+	a.mu.Lock()
+	doRefresh := !a.refreshing && now.Sub(a.refreshedAt) >= refreshEvery
+	if doRefresh {
+		a.refreshing = true
+	}
+	doSetup := linked && !cfg.SetupDone && !a.savingSetup
+	if doSetup {
+		a.savingSetup = true
+	}
+	if linked {
+		a.installHint = ""
+	}
+	doCheck := !a.busy && !now.Before(a.nextCheck)
+	doAuto := cfg.AutoUpdate && !a.busy && a.upd.state == "available" && st.Phase == engine.Asleep
+	a.mu.Unlock()
+
+	if doRefresh {
+		a.spawn(func() {
+			defer func() {
+				a.mu.Lock()
+				a.refreshing = false
+				a.mu.Unlock()
+			}()
+			a.refresh()
+		})
+	}
+	if doSetup {
+		a.spawn(func() {
+			// Fails quietly: the next tick tries again.
+			_, _ = a.d.Store.Update(func(c *config.Config) { c.SetupDone = true })
+			a.mu.Lock()
+			a.savingSetup = false
+			a.mu.Unlock()
+		})
+	}
+	switch {
+	case doAuto:
+		_ = a.beginUpdate()
+	case doCheck:
+		_ = a.startCheck(false)
+	}
+}
+
+func (a *App) startCheck(manual bool) error {
+	return a.begin(func() error {
+		a.upd.state = "checking"
+		a.upd.err = ""
+		return nil
+	}, func(ctx context.Context) { a.runCheck(ctx, manual) })
+}
+
+func (a *App) runCheck(ctx context.Context, manual bool) {
+	rel, err := a.d.Latest(ctx)
+	now := a.d.Now()
+	open := a.d.WindowOpen()
+
+	var notifyVersion string
+	a.mu.Lock()
+	a.nextCheck = now.Add(checkEvery)
+	switch {
+	case errors.Is(err, update.ErrNotConfigured):
+		a.upd.state, a.upd.rel, a.upd.err = "unconfigured", nil, ""
+	case errors.Is(err, update.ErrNoRelease):
+		a.upd.state, a.upd.rel, a.upd.err = "idle", nil, ""
+	case err != nil:
+		a.nextCheck = now.Add(retryAfter)
+		a.upd.state = "idle"
+		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
+			a.upd.state = "available"
+		}
+		a.upd.err = errText(err)
+		if manual {
+			a.setToastLocked(Toast{Text: a.upd.err}, "", true)
+		}
+	default:
+		a.upd.rel = &rel
+		a.upd.needsConfirm = false
+		if !rel.Newer(a.d.Version) {
+			a.upd.state = "idle"
+			break
+		}
+		a.upd.state = "available"
+		switch {
+		case open:
+			if rel.Version != a.dismissed {
+				a.setToastLocked(Toast{
+					Text:   fmt.Sprintf("WoWify %s is ready to install", rel.Version),
+					Action: "showPage:updates",
+					Label:  "See what changed",
+				}, rel.Version, false)
+			}
+		case a.notified != rel.Version:
+			a.notified = rel.Version
+			notifyVersion = rel.Version
+		}
+	}
+	a.mu.Unlock()
+	if notifyVersion != "" {
+		a.d.Notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.")
+	}
+}
+
+// setToastLocked shows t. Without force an existing toast stays.
+func (a *App) setToastLocked(t Toast, version string, force bool) {
+	if a.toast != nil && !force {
+		return
+	}
+	a.toast = &t
+	a.toastVersion = version
+}
+
+func (a *App) startUpdate(confirmed bool) error {
+	st := a.d.Status()
+	a.mu.Lock()
+	if a.upd.state != "available" {
+		a.mu.Unlock()
+		return errors.New("there is no update to install")
+	}
+	if !confirmed && st.Phase == engine.Linked {
+		a.upd.needsConfirm = true
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+	return a.beginUpdate()
+}
+
+func (a *App) beginUpdate() error {
+	return a.begin(func() error {
+		if a.upd.state != "available" || a.upd.rel == nil {
+			return errors.New("there is no update to install")
+		}
+		a.upd.state = "downloading"
+		a.upd.done, a.upd.total, a.upd.err = 0, 0, ""
+		a.upd.needsConfirm = false
+		return nil
+	}, a.runUpdate)
+}
+
+func (a *App) failUpdate(state string, err error, cleanup func()) {
+	cleanup()
+	text := errText(err)
+	a.mu.Lock()
+	a.upd.state, a.upd.err = state, text
+	a.setToastLocked(Toast{Text: text}, "", true)
+	a.mu.Unlock()
+	a.d.Log("update failed: %v", err)
+}
+
+func (a *App) runUpdate(ctx context.Context) {
+	a.mu.Lock()
+	rel := *a.upd.rel
+	skipAddon := a.ast.Dev || a.addonDir == ""
+	addonDir := a.addonDir
+	a.mu.Unlock()
+	a.d.Log("update to %s started", rel.Version)
+
+	cleanup := func() {}
+	if err := a.d.Writable(); err != nil {
+		state := "failed"
+		if errors.Is(err, update.ErrNotWritable) {
+			state = "notWritable"
+		}
+		a.failUpdate(state, err, cleanup)
+		return
+	}
+	dir, err := a.d.TempDir()
+	if err != nil {
+		a.failUpdate("failed", err, cleanup)
+		return
+	}
+	cleanup = func() { _ = a.d.RemoveAll(dir) }
+
+	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
+	if err != nil {
+		a.failUpdate("failed", err, cleanup)
+		return
+	}
+	a.mu.Lock()
+	a.upd.state = "installing"
+	a.mu.Unlock()
+	if !skipAddon {
+		if _, err := a.d.Install(zip, addonDir); err != nil && !errors.Is(err, addon.ErrDevInstall) {
+			a.failUpdate("failed", err, cleanup)
+			return
+		}
+	}
+	if err := a.d.Swap(exe, []string{"-updated"}); err != nil {
+		a.failUpdate("failed", err, cleanup)
+		return
+	}
+	a.d.Log("update to %s installed", rel.Version)
+	a.d.Quit()
+}
+
+// progress records download progress; done never exceeds a known total.
+func (a *App) progress(done, total int64) {
+	if total > 0 && done > total {
+		done = total
+	}
+	a.mu.Lock()
+	a.upd.done, a.upd.total = done, total
+	a.mu.Unlock()
+}
+
+func (a *App) installAddon() error {
+	a.mu.Lock()
+	dir, dev := a.addonDir, a.ast.Dev
+	a.mu.Unlock()
+	if dir == "" {
+		return errors.New(hintChooseGame)
+	}
+	if dev {
+		return errors.New(hintDev)
+	}
+	return a.begin(func() error {
+		a.installHint = ""
+		return nil
+	}, a.runInstallAddon)
+}
+
+func (a *App) runInstallAddon(ctx context.Context) {
+	fail := func(err error) {
+		a.mu.Lock()
+		a.setToastLocked(Toast{Text: errText(err)}, "", true)
+		a.mu.Unlock()
+		a.d.Log("addon install failed: %v", err)
+	}
+
+	a.mu.Lock()
+	var rel update.Release
+	have := a.upd.rel != nil
+	if have {
+		rel = *a.upd.rel
+	}
+	dir := a.addonDir
+	a.mu.Unlock()
+
+	if !have {
+		var err error
+		rel, err = a.d.Latest(ctx)
+		if errors.Is(err, update.ErrNotConfigured) {
+			a.mu.Lock()
+			a.upd.state = "unconfigured"
+			a.installHint = hintNoUpdates
+			a.setToastLocked(Toast{Text: hintNoUpdates}, "", true)
+			a.mu.Unlock()
+			return
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		a.mu.Lock()
+		a.upd.rel = &rel
+		a.mu.Unlock()
+	}
+
+	tmp, err := a.d.TempDir()
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer func() { _ = a.d.RemoveAll(tmp) }()
+	_, zip, err := a.d.Fetch(ctx, rel, tmp, func(int64, int64) {})
+	if err != nil {
+		fail(err)
+		return
+	}
+	res, err := a.d.Install(zip, dir)
+	if err != nil {
+		fail(err)
+		return
+	}
+	a.d.Log("addon %s installed", res.Version)
+	a.refresh()
+	hint := hintReload
+	if res.NewFiles {
+		hint = hintRestart
+	}
+	a.mu.Lock()
+	a.installHint = hint
+	a.setToastLocked(Toast{Text: hint}, "", true)
+	a.mu.Unlock()
+}
