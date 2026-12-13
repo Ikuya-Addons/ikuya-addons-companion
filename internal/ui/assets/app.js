@@ -432,7 +432,10 @@
     // A request that never came back must not stop the polling for good.
     var now = Date.now();
     for (var id in pending) {
-      if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id].t > 10000) { delete pending[id]; pendingCount--; }
+      if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id].t > 10000) {
+        if (pending[id].a === 'setFolder') { lastFolderSent = ''; }
+        delete pending[id]; pendingCount--;
+      }
     }
     if (pendingCount === 0) { send('snapshot'); }
   }

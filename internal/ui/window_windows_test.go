@@ -54,3 +54,17 @@ func TestWorkerSurvivesPanics(t *testing.T) {
 	close(w.quit)
 	<-done
 }
+
+// A full queue answers with the request's own id, so the page can match it.
+func TestBusyReplyCarriesID(t *testing.T) {
+	w := &window{jobs: make(chan job), out: make(chan []byte, 2), quit: make(chan struct{})}
+	w.model = &fakeModel{}
+	w.submit([]byte(`{"id":42,"action":"snapshot"}`))
+	w.submit([]byte(`{"action":"snapshot"}`))
+	if got := string(<-w.out); !strings.Contains(got, `"id":42`) || !strings.Contains(got, "busy") {
+		t.Errorf("busy reply = %s", got)
+	}
+	if got := string(<-w.out); !strings.Contains(got, `"id":0`) {
+		t.Errorf("busy reply without id = %s", got)
+	}
+}
