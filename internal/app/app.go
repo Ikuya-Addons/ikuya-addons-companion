@@ -314,6 +314,9 @@ func (a *App) pageLocked(setupDone bool) string {
 func headline(st engine.Status, setupDone bool, folderErr string) (head, sub string) {
 	switch {
 	case st.Phase == engine.Linked && st.Title != "":
+		if st.Artist != "" {
+			return st.Artist + " - " + st.Title, "Linked. Playing"
+		}
 		return st.Title, "Linked. Playing"
 	case st.Phase == engine.Linked:
 		return "Nothing playing", "Linked"

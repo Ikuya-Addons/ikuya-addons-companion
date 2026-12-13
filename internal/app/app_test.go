@@ -275,6 +275,7 @@ func TestHeadlineByPhase(t *testing.T) {
 		linked, fl bool
 	}{
 		{"linked title", engine.Status{Phase: engine.Linked, Title: "Song"}, true, "Song", "Linked. Playing", true, true},
+		{"linked artist and title", engine.Status{Phase: engine.Linked, Title: "Song", Artist: "Band"}, true, "Band - Song", "Linked. Playing", true, true},
 		{"linked none", engine.Status{Phase: engine.Linked}, true, "Nothing playing", "Linked", true, false},
 		{"listening", engine.Status{Phase: engine.Listening}, true, "Waiting for the addon", "Type /reload in game if this persists", false, false},
 		{"no addon", engine.Status{Phase: engine.NoAddon}, true, "Set up WoWify", "The addon is not installed yet", false, false},

@@ -280,7 +280,7 @@ func TestEngineHelloThenRequestAnswered(t *testing.T) {
 	}
 	r.see(win1, helloPx(nonceA, 0))
 	st := r.e.Status()
-	if st.Phase != Linked || st.Title != "Song" {
+	if st.Phase != Linked || st.Title != "Song" || st.Artist != "Band" {
 		t.Fatalf("status %+v", st)
 	}
 	if r.e.Interval() != CaptureInterval {

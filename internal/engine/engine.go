@@ -70,6 +70,8 @@ type Status struct {
 	Phase Phase
 	// Title is the current track title ("" when none).
 	Title string
+	// Artist is the current track's artist ("" when none or unknown).
+	Artist string
 	// ReloadNeeded is set when link files were just created: the game cannot
 	// see them until the user types /reload. Cleared by the next hello.
 	ReloadNeeded bool
@@ -186,12 +188,13 @@ func (e *Engine) Interval() time.Duration {
 }
 
 func (e *Engine) publish(p Phase, fast, minimized bool) {
-	title := ""
+	title, artist := "", ""
 	if e.player != nil && p >= Listening {
-		title = e.player.State(e.d.Now()).Title
+		ps := e.player.State(e.d.Now())
+		title, artist = ps.Title, ps.Artist
 	}
 	e.mu.Lock()
-	e.st = Status{Phase: p, Title: title, ReloadNeeded: e.reload}
+	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: e.reload}
 	e.fast, e.min = fast, minimized
 	e.mu.Unlock()
 }

@@ -36,7 +36,7 @@
   function baseSnapshot() {
     return {
       version: '0.1.0', page: 'settings', setupDone: true,
-      headline: 'Welcome To Rainbow', sub: 'Linked. Playing', flowing: true,
+      headline: 'Hole - Welcome To Rainbow', sub: 'Linked. Playing', flowing: true,
       game: { folder: 'C:\\Program Files (x86)\\World of Warcraft', found: true, error: '' },
       addon: { state: 'ok', version: '0.1.0', hint: '' },
       linked: true, linkHint: '',
