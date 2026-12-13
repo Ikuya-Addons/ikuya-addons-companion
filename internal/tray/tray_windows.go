@@ -37,7 +37,19 @@ const (
 	wmNull     = 0x0000
 	wmLButtonU = 0x0202
 	wmRButtonU = 0x0205
+	wmContextM = 0x007B
 	wmCallback = 0x0400 + 1 // WM_USER+1
+	wmNotify   = 0x8000 + 1 // WM_APP+1: a queued balloon is waiting
+
+	ninBalloonUserClick = 0x0400 + 5 // NIN_BALLOONUSERCLICK
+
+	nifInfo  = 0x10
+	niifInfo = 0x1
+
+	// Limits of szInfoTitle and szInfo, less the terminating NUL.
+	balloonTitleMax = 63
+	balloonTextMax  = 255
+	maxPending      = 8
 
 	nimAdd    = 0
 	nimModify = 1
@@ -161,6 +173,35 @@ type tray struct {
 	lastTip    string
 	added      bool
 	taskbarMsg uint32
+	onActivate func()
+	pending    []balloon // guarded by mu
+}
+
+type balloon struct{ title, text string }
+
+// Options are the optional behaviours of RunWith.
+type Options struct {
+	// OnActivate runs (on its own goroutine) for a left click on the icon and
+	// for a click on a notification. When nil, a left click shows the menu.
+	OnActivate func()
+}
+
+// Notify shows a balloon from the tray icon. It is safe from any goroutine and
+// does nothing before Run has created its window or after Run has returned.
+// A click on the balloon calls OnActivate.
+func Notify(title, text string) {
+	mu.Lock()
+	t, h := cur, curHwnd
+	if t == nil || h == 0 {
+		mu.Unlock()
+		return
+	}
+	if len(t.pending) >= maxPending {
+		t.pending = t.pending[1:]
+	}
+	t.pending = append(t.pending, balloon{title, text})
+	mu.Unlock()
+	procPostMessageW.Call(h, wmNotify, 0, 0)
 }
 
 // Quit asks the running Run to return. It is safe from any goroutine, and
@@ -181,10 +222,15 @@ func Quit() {
 // the icon and returns nil. It blocks, running the message loop on its own
 // OS thread.
 func Run(icon []byte, status func() string, items []Item) error {
+	return RunWith(icon, status, items, Options{})
+}
+
+// RunWith is Run with options.
+func RunWith(icon []byte, status func() string, items []Item, o Options) error {
 	done := make(chan error, 1)
 	go func() {
 		runtime.LockOSThread()
-		done <- run(icon, status, items)
+		done <- run(icon, status, items, o)
 	}()
 	return <-done
 }
@@ -212,8 +258,8 @@ func loadIcon(ico []byte) (h uintptr, own bool) {
 	return r, false
 }
 
-func run(icon []byte, status func() string, items []Item) error {
-	t := &tray{status: status, items: items}
+func run(icon []byte, status func() string, items []Item, o Options) error {
+	t := &tray{status: status, items: items, onActivate: o.OnActivate}
 	wndProcOnce.Do(func() { wndProcPtr = syscall.NewCallback(wndProc) })
 
 	hinst, _, _ := procGetModuleHandleW.Call(0)
@@ -296,6 +342,38 @@ func (t *tray) notify(op uintptr) bool {
 	return r != 0
 }
 
+// showBalloons shows every queued balloon. It runs on the icon's own thread.
+func (t *tray) showBalloons() {
+	mu.Lock()
+	list := t.pending
+	t.pending = nil
+	mu.Unlock()
+	if !t.added {
+		return
+	}
+	for _, b := range list {
+		nid := notifyIconData{Hwnd: t.hwnd, ID: 1, Flags: nifInfo, InfoFlags: niifInfo}
+		nid.Size = uint32(unsafe.Sizeof(nid))
+		copy(nid.InfoTitle[:len(nid.InfoTitle)-1], utf16.Encode([]rune(truncateUTF16(b.title, balloonTitleMax))))
+		copy(nid.Info[:len(nid.Info)-1], utf16.Encode([]rune(truncateUTF16(b.text, balloonTextMax))))
+		procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	}
+}
+
+// activate calls OnActivate on a new goroutine so a slow handler cannot stall
+// the message loop.
+func (t *tray) activate() {
+	f := t.onActivate
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logf("tray: activate handler panic: %v", r)
+			}
+		}()
+		f()
+	}()
+}
+
 func (t *tray) currentStatus() string {
 	defer func() { _ = recover() }()
 	if t.status == nil {
@@ -354,9 +432,22 @@ func wndProc(hwnd, m, wparam, lparam uintptr) uintptr {
 		switch uint32(m) {
 		case wmCallback:
 			switch uint32(lparam & 0xFFFF) {
-			case wmRButtonU, wmLButtonU:
+			case wmLButtonU:
+				if t.onActivate != nil {
+					t.activate()
+				} else {
+					t.showMenu()
+				}
+			case wmRButtonU, wmContextM:
 				t.showMenu()
+			case ninBalloonUserClick:
+				if t.onActivate != nil {
+					t.activate()
+				}
 			}
+			return 0
+		case wmNotify:
+			t.showBalloons()
 			return 0
 		case wmTimer:
 			if wparam == timerID {

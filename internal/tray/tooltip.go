@@ -76,3 +76,23 @@ func PickICOEntry(ico []byte, want int) ([]byte, error) {
 	}
 	return ico[off : off+size], nil
 }
+
+// truncateUTF16 shortens s so its UTF-16 encoding is at most max units. A
+// surrogate pair that would be split is dropped whole. max <= 0 gives "".
+func truncateUTF16(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	used := 0
+	for i, r := range s {
+		w := 1
+		if r >= 0x10000 {
+			w = 2
+		}
+		if used+w > max {
+			return s[:i]
+		}
+		used += w
+	}
+	return s
+}

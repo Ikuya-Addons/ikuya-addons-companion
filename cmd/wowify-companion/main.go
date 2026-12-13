@@ -35,9 +35,13 @@ func run() int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "wowify-companion: single-instance guard: %v\n", err)
 	} else if !held {
+		signalRunningInstance() // the running one opens its window
 		return 0
 	} else {
 		defer releaseInstance(mutex)
+		// Later launches signal here; the handler is filled in with the window.
+		stop := watchOpenRequests(func() {})
+		defer stop()
 	}
 
 	// 2. strip coordinates must be physical pixels

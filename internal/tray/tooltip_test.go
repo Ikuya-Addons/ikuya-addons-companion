@@ -42,3 +42,32 @@ func TestTruncateTooltip(t *testing.T) {
 		t.Fatal(n)
 	}
 }
+
+func TestTruncateUTF16(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"ascii cut", "abcdef", 3, "abc"},
+		{"exact fit", "abc", 3, "abc"},
+		{"shorter", "ab", 5, "ab"},
+		{"empty", "", 5, ""},
+		{"zero max", "abc", 0, ""},
+		{"negative max", "abc", -1, ""},
+		{"pair fits", "a😀", 3, "a😀"},
+		{"pair split dropped", "a😀", 2, "a"},
+		{"pair first", "😀a", 1, ""},
+		{"bmp multibyte", "ééé", 2, "éé"},
+	}
+	for _, c := range cases {
+		got := truncateUTF16(c.in, c.max)
+		if got != c.want {
+			t.Errorf("%s: truncateUTF16(%q, %d) = %q, want %q", c.name, c.in, c.max, got, c.want)
+		}
+		if c.max > 0 && len(utf16.Encode([]rune(got))) > c.max {
+			t.Errorf("%s: result longer than max", c.name)
+		}
+	}
+}
