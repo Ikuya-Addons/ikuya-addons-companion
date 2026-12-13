@@ -15,9 +15,10 @@ type Player interface {
 	// It is the zero State{} when there is no session. It never blocks on the
 	// OS media session.
 	State(now time.Time) protocol.State
-	// Cover returns the current track's cover as an image file (JPEG or PNG),
-	// nil when there is none, and a number that grows each time the picture
-	// changes. The slice must not be modified. It never blocks.
+	// Cover returns the current track's cover, nil when there is none, and a
+	// number that grows each time the picture changes. The bytes are what the
+	// player was set up to make of the app's picture (see smtc.New). The slice
+	// must not be modified. It never blocks.
 	Cover() (image []byte, generation uint64)
 	// Changes ticks after any change. Ticks are coalesced and the sender never
 	// blocks.

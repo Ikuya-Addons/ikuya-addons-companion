@@ -83,13 +83,17 @@ func sessionDead(playbackErr, timelineErr error) bool {
 // further event the two could be told apart by.
 var coverRechecks = []time.Duration{time.Second, 3 * time.Second}
 
-// coverRereadGap is the least time between two cover reads that events ask
-// for.
-const coverRereadGap = time.Second
+// coverEventWindow is how long after a track change a media event makes the
+// cover be read again, and coverRereadGap the least time between two such
+// reads.
+const (
+	coverEventWindow = 10 * time.Second
+	coverRereadGap   = time.Second
+)
 
 // coverTimeout bounds each wait of a cover read. Commands queue behind a read,
-// so all of them together stay below the time a command is given.
-const coverTimeout = 500 * time.Millisecond
+// so all of them together stay well below the time a command is given.
+const coverTimeout = 300 * time.Millisecond
 
 // maxCoverBytes bounds the picture a media app may hand over.
 const maxCoverBytes = 4 << 20

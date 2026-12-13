@@ -22,6 +22,25 @@ const Size = 128
 // broken header cannot make Decode allocate without limit.
 const maxSourceSide = 2048
 
+// Prepare turns a cover as a media app publishes it (a JPEG or PNG) into the
+// bytes of a cover file: the centre square, Size x Size, as a TGA. It returns
+// nil for a picture it cannot read. Decoding a large picture takes tens of
+// milliseconds, so this is meant to run where the picture is read, not where
+// the game is being watched.
+func Prepare(raw []byte) []byte {
+	if len(raw) == 0 {
+		return nil
+	}
+	m, err := Decode(raw)
+	if err != nil {
+		return nil
+	}
+	return EncodeTGA(Square(m))
+}
+
+// FileBytes is the length of what Prepare returns.
+const FileBytes = 18 + Size*Size*4
+
 // Decode reads a JPEG or PNG.
 func Decode(data []byte) (image.Image, error) {
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))

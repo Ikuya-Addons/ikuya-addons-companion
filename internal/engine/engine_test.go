@@ -676,17 +676,18 @@ func TestEngineHelloThrottled(t *testing.T) {
 	if !bytes.Equal(before, tokenFile()) {
 		t.Fatal("sentinel changed")
 	}
-	if r.e.helloCalls != 1 {
-		t.Fatalf("OnHello called %d times in 2.5 s", r.e.helloCalls)
+	hellos := func() int { return r.logged("engine: hello nonce=") }
+	if hellos() != 1 {
+		t.Fatalf("OnHello called %d times in 2.5 s", hellos())
 	}
 	r.advance(5 * time.Second)
 	r.see(win1, helloPx(nonceA, 0x1234))
-	if r.e.helloCalls != 2 {
-		t.Fatalf("OnHello calls = %d after 5 s more", r.e.helloCalls)
+	if hellos() != 2 {
+		t.Fatalf("OnHello calls = %d after 5 s more", hellos())
 	}
 	r.see(win1, helloPx(nonceA, 0x9999)) // a different token is a new pair
-	if r.e.helloCalls != 3 {
-		t.Fatalf("OnHello calls = %d for a new token", r.e.helloCalls)
+	if hellos() != 3 {
+		t.Fatalf("OnHello calls = %d for a new token", hellos())
 	}
 }
 
@@ -1472,5 +1473,24 @@ func TestEngineTokenIsNoProofForCoverFilesMadeLater(t *testing.T) {
 	r.see(win1, helloPx(nonceA, 0x5151))
 	if len(r.covers.sawPool) == 0 || r.covers.sawPool[0] {
 		t.Fatalf("sawPool %v", r.covers.sawPool)
+	}
+}
+
+func TestEngineCloseReleasesThePlayer(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.e.Close()
+	r.e.Close() // twice is harmless
+	if r.player.closed != 1 {
+		t.Fatalf("player closed %d times", r.player.closed)
+	}
+}
+
+func TestPhaseStringOutOfRange(t *testing.T) {
+	if got := Phase(99).String(); got != "Phase(99)" {
+		t.Fatalf("got %q", got)
+	}
+	if Linked.String() != "Linked" {
+		t.Fatal("Linked")
 	}
 }

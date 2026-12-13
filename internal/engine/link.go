@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/link"
@@ -65,7 +66,7 @@ func (e *Engine) poll(w wow.Window, now time.Time) {
 	}
 	m, err := link.DecodeStripMessage(px)
 	if err != nil {
-		if err != link.ErrIdle {
+		if !errors.Is(err, link.ErrIdle) {
 			e.logLimited(now, "dec:"+err.Error(), "engine: strip: %v", err)
 		}
 		return
@@ -132,7 +133,9 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 		return
 	}
 	e.helloSeen, e.helloNonce, e.helloToken, e.helloAt = true, nonce, token, now
-	e.helloCalls++
+	if e.d.Trace != nil {
+		e.d.Trace("engine: hello nonce=%s token=%08x", link.NonceString(nonce), token)
+	}
 	if err := e.w.OnHello(token); err != nil {
 		e.d.Log("engine: session token: %v", err)
 	}

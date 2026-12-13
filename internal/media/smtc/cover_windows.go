@@ -134,7 +134,7 @@ func readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProp
 	}
 	defer stream.release()
 
-	var data []byte
+	data := make([]byte, 0, 256<<10) // covers are mostly smaller: one allocation
 	chunk := make([]byte, 64<<10)
 	deadline := time.Now().Add(coverTimeout)
 	for {

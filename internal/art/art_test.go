@@ -28,8 +28,29 @@ func pngBytes(t *testing.T, m image.Image) []byte {
 	return b.Bytes()
 }
 
+// cover is a prepared cover of one colour, different for every r.
 func cover(t *testing.T, r byte) []byte {
-	return pngBytes(t, solid(40, 40, color.RGBA{r, 20, 30, 255}))
+	t.Helper()
+	c := Prepare(pngBytes(t, solid(40, 40, color.RGBA{r, 20, 30, 255})))
+	if len(c) != FileBytes {
+		t.Fatalf("Prepare returned %d bytes", len(c))
+	}
+	return c
+}
+
+func TestPrepare(t *testing.T) {
+	got := Prepare(pngBytes(t, solid(300, 200, color.RGBA{1, 2, 3, 255})))
+	if len(got) != FileBytes || got[12] != Size || got[14] != Size {
+		t.Fatalf("%d bytes, header % x", len(got), got[:18])
+	}
+	if got[18] != 3 || got[19] != 2 || got[20] != 1 || got[21] != 255 {
+		t.Fatalf("first pixel % d", got[18:22])
+	}
+	for name, raw := range map[string][]byte{"nothing": nil, "junk": []byte("not a picture")} {
+		if Prepare(raw) != nil {
+			t.Fatalf("%s was prepared", name)
+		}
+	}
 }
 
 func TestEncodeTGA(t *testing.T) {
@@ -313,14 +334,14 @@ func TestPoolRunsOut(t *testing.T) {
 	s, _ := visible(t, 5)
 	for i := 1; i <= PoolSize; i++ {
 		m := solid(4, 4, color.RGBA{byte(i), byte(i >> 8), 77, 255})
-		if got := s.Slot(pngBytes(t, m), uint64(i)); got != byte(i) {
+		if got := s.Slot(Prepare(pngBytes(t, m)), uint64(i)); got != byte(i) {
 			t.Fatalf("cover %d got slot %d", i, got)
 		}
 	}
 	if got := s.Slot(cover(t, 200), 999); got != 0 {
 		t.Fatalf("cover 256 got slot %d", got)
 	}
-	if got := s.Slot(pngBytes(t, solid(4, 4, color.RGBA{3, 0, 77, 255})), 1000); got != 3 {
+	if got := s.Slot(Prepare(pngBytes(t, solid(4, 4, color.RGBA{3, 0, 77, 255}))), 1000); got != 3 {
 		t.Fatalf("a known cover got slot %d", got)
 	}
 }

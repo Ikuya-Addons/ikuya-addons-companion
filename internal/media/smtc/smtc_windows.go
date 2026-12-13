@@ -3,6 +3,7 @@
 package smtc
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"runtime"
@@ -42,6 +43,7 @@ type request struct {
 
 type player struct {
 	preferred string
+	prepare   func([]byte) []byte // nil: covers are handed on as the app published them
 
 	mu       sync.Mutex
 	snap     snapshot
@@ -60,10 +62,13 @@ type player struct {
 }
 
 // New starts the media-session worker. preferred is a case-insensitive part
-// of the app id to show (empty means Spotify); see media.Select.
-func New(preferred string) (mediapkg.Player, error) {
+// of the app id to show (empty means Spotify); see media.Select. prepareCover,
+// when not nil, is applied to each new cover on the worker before Cover hands
+// it out; it returns nil for a picture it cannot use.
+func New(preferred string, prepareCover func([]byte) []byte) (mediapkg.Player, error) {
 	p := &player{
 		preferred: preferred,
+		prepare:   prepareCover,
 		changes:   make(chan struct{}, 1),
 		refresh:   make(chan struct{}, 1),
 		reqs:      make(chan request),
@@ -202,8 +207,9 @@ func (p *player) run(ready chan<- error) {
 		case <-p.refresh:
 			changed := p.sessionsChanged.Swap(false)
 			// An app may announce a late picture with an event that looks like
-			// any other, so events re-read the cover too, at a bounded rate.
-			if time.Since(w.coverReadAt) >= coverRereadGap {
+			// any other. So for a while after a track change events re-read
+			// the cover too, at a bounded rate.
+			if now := time.Now(); now.Sub(w.trackAt) < coverEventWindow && now.Sub(w.coverReadAt) >= coverRereadGap {
 				w.rereadCover = true
 			}
 			// Retrying subscriptions only on a sessions change or the safety
@@ -242,6 +248,10 @@ type worker struct {
 	cover       coverState
 	rereadCover bool        // read the cover on the next reload even for the same track
 	coverReadAt time.Time   // when the cover was last read
+	trackAt     time.Time   // when the track last changed
+	coverHeld   bool        // coverRaw and coverOut are from a read
+	coverRaw    []byte      // the picture last read, as the app published it
+	coverOut    []byte      // what prepare made of coverRaw
 	recheck     *time.Timer // fires when the cover is due another read
 	recheckStep int         // index into coverRechecks of the armed read
 
@@ -532,12 +542,28 @@ func (w *worker) updateCover(snap snapshot) {
 	}
 	w.rereadCover = false
 	w.coverReadAt = time.Now()
-	var data []byte
-	err := safely(func() (err error) {
-		data, err = fetchCover(w.cur)
-		return err
+	if newTrack {
+		w.trackAt = w.coverReadAt
+	}
+	err := safely(func() error {
+		raw, err := fetchCover(w.cur)
+		if err != nil {
+			return err
+		}
+		// The picture is only worked on when it is not the one already held.
+		if !w.coverHeld || !bytes.Equal(raw, w.coverRaw) {
+			w.coverHeld, w.coverRaw, w.coverOut = true, raw, raw
+			if w.p.prepare != nil && raw != nil {
+				w.coverOut = w.p.prepare(raw)
+			}
+		}
+		return nil
 	})
-	w.cover.apply(key, data, err == nil)
+	if err != nil {
+		w.cover.apply(key, nil, false)
+	} else {
+		w.cover.apply(key, w.coverOut, true)
+	}
 	if newTrack && w.recheck != nil {
 		w.recheckStep = 0
 		w.recheck.Reset(coverRechecks[0])

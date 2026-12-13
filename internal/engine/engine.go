@@ -7,6 +7,7 @@
 package engine
 
 import (
+	"fmt"
 	"path/filepath"
 	"sync"
 	"time"
@@ -65,7 +66,11 @@ const (
 )
 
 func (p Phase) String() string {
-	return [...]string{"Asleep", "NoAddon", "Listening", "Linked", "Stopped"}[p]
+	names := [...]string{"Asleep", "NoAddon", "Listening", "Linked", "Stopped"}
+	if p < 0 || int(p) >= len(names) {
+		return fmt.Sprintf("Phase(%d)", int(p))
+	}
+	return names[p]
 }
 
 // Status is what the tray shows.
@@ -86,6 +91,7 @@ type Covers interface {
 	EnsurePool() (created int, err error)
 	OnHello(nonce uint32, sawPool bool)
 	NeedsReload() bool
+	// Slot takes the cover as the player hands it out: see art.Prepare.
 	Slot(cover []byte, gen uint64) byte
 	Err() error
 }
@@ -159,7 +165,6 @@ type Engine struct {
 	helloNonce uint32
 	helloToken uint32
 	helloAt    time.Time
-	helloCalls int // OnHello calls made; kept for tests: OnHello with an unknown token has no visible effect
 
 	// requests: slot numbers only grow within a nonce, so one number is the
 	// whole "already answered" memory. Anything <= highest is ignored.
@@ -186,6 +191,12 @@ func New(d Deps) *Engine {
 		d.Log = func(string, ...any) {}
 	}
 	return &Engine{d: d, logAt: map[string]time.Time{}}
+}
+
+// Close releases the media player. Call it once no Tick is running or will
+// run; the engine must not be used afterwards.
+func (e *Engine) Close() {
+	e.closePlayer()
 }
 
 // Status returns the current status. It is safe to call from any goroutine.

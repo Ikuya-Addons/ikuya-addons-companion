@@ -17,6 +17,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/app"
 	"github.com/wowify/wowify/companion/internal/applog"
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/autostart"
 	"github.com/wowify/wowify/companion/internal/capture"
 	"github.com/wowify/wowify/companion/internal/config"
@@ -305,22 +306,12 @@ func buildEngine(store *config.Store, trace func(string, ...any), logf func(stri
 			return nil, nil, fmt.Errorf("capture unavailable: %w", err)
 		}
 	}
-	var (
-		pm   sync.Mutex
-		last media.Player // the newest player; the engine closes it itself when the game goes
-	)
 	eng := engine.New(engine.Deps{
 		Trace:   trace,
 		Windows: wow.Windows,
 		Capture: capt,
 		Player: func() (media.Player, error) {
-			p, err := smtc.New(store.Get().PreferredApp)
-			if err == nil {
-				pm.Lock()
-				last = p
-				pm.Unlock()
-			}
-			return p, err
+			return smtc.New(store.Get().PreferredApp, art.Prepare)
 		},
 		LinkDir: func() (string, error) {
 			return wow.ResolveAddonDir(store.Get(), wow.RegistryInstall, wow.UninstallInstall)
@@ -329,13 +320,7 @@ func buildEngine(store *config.Store, trace func(string, ...any), logf func(stri
 		Log: logf,
 	})
 	release := func() {
-		pm.Lock()
-		p := last
-		last = nil
-		pm.Unlock()
-		if p != nil {
-			_ = p.Close() // safe when the engine already closed it
-		}
+		eng.Close()
 		if c, ok := capt.(interface{ Close() error }); ok {
 			_ = c.Close()
 		}

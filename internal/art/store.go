@@ -202,12 +202,12 @@ func (s *Store) Err() error {
 	return err
 }
 
-// Slot returns the file number that holds cover, a JPEG or PNG, writing it
-// first if this load has not shown that picture yet. gen names the cover: the
-// work is done once per value, and a repeat returns the same answer. The
-// result is 0, no cover, when there is none, when it cannot be decoded or
-// written, when the pool is used up, or when the running game cannot see the
-// pool.
+// Slot returns the file number that holds cover, the bytes Prepare made,
+// writing them first if this load has not shown that picture yet. gen names
+// the cover: the work is done once per value, and a repeat returns the same
+// answer. The result is 0, no cover, when there is none, when it is not a
+// prepared cover, when it cannot be written, when the pool is used up, or when
+// the running game cannot see the pool.
 func (s *Store) Slot(cover []byte, gen uint64) byte {
 	if !s.live || s.mode != poolSeen {
 		return 0
@@ -232,15 +232,10 @@ func (s *Store) Slot(cover []byte, gen uint64) byte {
 // place returns the file for cover. failed is set when a file could not be
 // written, which is worth another try later; the other reasons for 0 are not.
 func (s *Store) place(cover []byte) (file byte, failed bool) {
-	if len(cover) == 0 {
+	if len(cover) != FileBytes {
 		return 0, false
 	}
-	m, err := Decode(cover)
-	if err != nil {
-		return 0, false
-	}
-	sq := Square(m)
-	key := sha256.Sum256(sq.Pix)
+	key := sha256.Sum256(cover)
 	if slot, ok := s.known[key]; ok {
 		return slot, false
 	}
@@ -251,7 +246,7 @@ func (s *Store) place(cover []byte) (file byte, failed bool) {
 	slot := cur.next
 	// The file first, then the index, then the answer: a slot is never named
 	// before its picture is complete, and never forgotten once it was named.
-	if err := os.WriteFile(s.path(slot), EncodeTGA(sq), 0o644); err != nil {
+	if err := os.WriteFile(s.path(slot), cover, 0o644); err != nil {
 		s.err = err
 		return 0, true
 	}
