@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Config is the user-editable companion configuration. Unknown JSON keys are ignored.
@@ -18,7 +19,31 @@ type Config struct {
 	// CaptureMethod selects the strip capture method ("screen" or
 	// "printwindow"); empty means the default. Validated by capture.New.
 	CaptureMethod string `json:"captureMethod"`
+	// AutoUpdate lets the companion check for and install its own updates.
+	AutoUpdate bool `json:"autoUpdate"`
+	// Appearance is "system", "night" or "day"; empty means "system".
+	// See NormalAppearance.
+	Appearance string `json:"appearance"`
+	// SetupDone records that the first-run setup has been completed.
+	SetupDone bool `json:"setupDone"`
 }
+
+// NormalAppearance maps s to one of "system", "night" or "day". Matching is
+// case-insensitive and ignores surrounding space; anything else, including
+// empty, becomes "system".
+func NormalAppearance(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "night":
+		return "night"
+	case "day":
+		return "day"
+	default:
+		return "system"
+	}
+}
+
+// renameFile is os.Rename; tests replace it to make the final step of Save fail.
+var renameFile = os.Rename
 
 // DefaultPath returns %APPDATA%\WoWify\config.json, or "" when no per-user
 // config directory is available. Callers treat "" as "no config file".
@@ -52,5 +77,72 @@ func Load(path string) (Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
+	c.Appearance = NormalAppearance(c.Appearance)
 	return c, nil
+}
+
+// Exists reports whether path names an existing file.
+func Exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// Save writes c to path atomically. The file is first written to a temporary
+// file in the same directory, then renamed over path, so a failure leaves the
+// previous file intact. The directory is created if needed. Keys in an existing
+// file that are not Config fields are kept.
+func Save(path string, c Config) error {
+	if path == "" {
+		return errors.New("config: no path to save to")
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+
+	merged := map[string]json.RawMessage{}
+	if old, err := os.ReadFile(path); err == nil {
+		old = bytes.TrimPrefix(old, []byte{0xEF, 0xBB, 0xBF})
+		// An unreadable or non-object file is replaced rather than blocking the save.
+		_ = json.Unmarshal(old, &merged)
+		if merged == nil {
+			merged = map[string]json.RawMessage{}
+		}
+	}
+	fields, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	var known map[string]json.RawMessage
+	if err := json.Unmarshal(fields, &known); err != nil {
+		return err
+	}
+	for k, v := range known {
+		merged[k] = v
+	}
+	out, err := json.MarshalIndent(merged, "", "  ")
+	if err != nil {
+		return err
+	}
+	out = append(out, '\n')
+
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op once the rename has succeeded
+
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return renameFile(tmpName, path)
 }
