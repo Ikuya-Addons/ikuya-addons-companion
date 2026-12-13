@@ -74,13 +74,16 @@ type fakeCovers struct {
 	created   int
 	err       error
 	hellos    []uint32
+	sawPool   []bool
 	slotCalls int
 	lastCover []byte
 	lastGen   uint64
 }
 
 func (c *fakeCovers) EnsurePool() (int, error) { return c.created, c.poolErr }
-func (c *fakeCovers) OnHello(nonce uint32)     { c.hellos = append(c.hellos, nonce) }
+func (c *fakeCovers) OnHello(nonce uint32, sawPool bool) {
+	c.hellos, c.sawPool = append(c.hellos, nonce), append(c.sawPool, sawPool)
+}
 func (c *fakeCovers) NeedsReload() bool        { return c.reload }
 func (c *fakeCovers) Err() error               { err := c.err; c.err = nil; return err }
 func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
@@ -1440,5 +1443,25 @@ func TestEngineDefaultCoverStoreIsTheArtFolderBesideTheLink(t *testing.T) {
 	}
 	if !r.e.Status().ReloadNeeded || r.logged("cover files") != 1 {
 		t.Fatalf("status %+v logs %q", r.e.Status(), r.logs)
+	}
+}
+
+// The companion ran first and made every file; the game then loaded with them
+// in place and says so by reporting the session token. No reload is needed.
+func TestEngineNewFilesSeenByALaterGameLoadNeedNoReload(t *testing.T) {
+	r := newRigEmpty(t)
+	r.see(win1, helloPx(nonceA, 0x5151))
+	if r.e.Status().Phase != Linked || r.e.Status().ReloadNeeded {
+		t.Fatalf("status %+v", r.e.Status())
+	}
+}
+
+// With link files from an earlier run, the session token says nothing about
+// cover files made now: the store is left to work it out from the nonces.
+func TestEngineTokenIsNoProofForCoverFilesMadeLater(t *testing.T) {
+	r := newRig(t)
+	r.see(win1, helloPx(nonceA, 0x5151))
+	if len(r.covers.sawPool) == 0 || r.covers.sawPool[0] {
+		t.Fatalf("sawPool %v", r.covers.sawPool)
 	}
 }

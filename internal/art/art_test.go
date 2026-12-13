@@ -129,6 +129,9 @@ func TestDecode(t *testing.T) {
 	// buffer is allocated.
 	huge := pngBytes(t, solid(1, 1, color.RGBA{}))
 	copy(huge[16:24], []byte{0, 0, 0x40, 0, 0, 0, 0x40, 0}) // 16384 x 16384
+	if _, err := Decode(pngBytes(t, solid(maxSourceSide+1, 1, color.RGBA{}))); err == nil {
+		t.Fatal("an image wider than the limit decoded")
+	}
 	if _, err := Decode(huge); err == nil {
 		t.Fatal("oversized image decoded")
 	}
@@ -149,8 +152,8 @@ func store(t *testing.T) (*Store, string) {
 func visible(t *testing.T, nonce uint32) (*Store, string) {
 	t.Helper()
 	s, dir := store(t)
-	s.OnHello(nonce - 1) // the load that was running when the pool was made
-	s.OnHello(nonce)
+	s.OnHello(nonce-1, false) // the load that was running when the pool was made
+	s.OnHello(nonce, false)
 	if s.NeedsReload() {
 		t.Fatal("still needs a reload after a second nonce")
 	}
@@ -205,15 +208,15 @@ func TestNewPoolNeedsADifferentNonce(t *testing.T) {
 	if !s.NeedsReload() {
 		t.Fatal("a new pool with no hello yet does not need a reload")
 	}
-	s.OnHello(7)
+	s.OnHello(7, false)
 	if !s.NeedsReload() || s.Slot(cover(t, 1), 1) != 0 {
 		t.Fatal("the load that was running when the pool was made got a slot")
 	}
-	s.OnHello(7)
+	s.OnHello(7, false)
 	if !s.NeedsReload() {
 		t.Fatal("the same nonce again cleared the reload")
 	}
-	s.OnHello(8)
+	s.OnHello(8, false)
 	if s.NeedsReload() {
 		t.Fatal("a new nonce still needs a reload")
 	}
@@ -231,14 +234,14 @@ func TestNeedsReloadSurvivesARestart(t *testing.T) {
 	if !s2.NeedsReload() {
 		t.Fatal("restart forgot the new pool")
 	}
-	s2.OnHello(7)
+	s2.OnHello(7, false)
 	s3 := Open(dir) // restarted again, same game load
 	s3.EnsurePool()
-	s3.OnHello(7)
+	s3.OnHello(7, false)
 	if !s3.NeedsReload() || s3.Slot(cover(t, 1), 1) != 0 {
 		t.Fatal("restart forgot which load cannot see the pool")
 	}
-	s3.OnHello(9)
+	s3.OnHello(9, false)
 	if s3.NeedsReload() || s3.Slot(cover(t, 1), 1) != 1 {
 		t.Fatal("a reload did not enable art")
 	}
@@ -286,7 +289,7 @@ func TestNewNonceStartsAgainSameNonceContinues(t *testing.T) {
 	s, dir := visible(t, 5)
 	s.Slot(cover(t, 1), 1)
 	s.Slot(cover(t, 2), 2)
-	s.OnHello(5) // relink, same load
+	s.OnHello(5, false) // relink, same load
 	if got := s.Slot(cover(t, 3), 3); got != 3 {
 		t.Fatalf("after a relink %d", got)
 	}
@@ -295,12 +298,12 @@ func TestNewNonceStartsAgainSameNonceContinues(t *testing.T) {
 	if _, err := r.EnsurePool(); err != nil {
 		t.Fatal(err)
 	}
-	r.OnHello(5)
+	r.OnHello(5, false)
 	if got := r.Slot(cover(t, 1), 1); got != 4 {
 		t.Fatalf("after a restart a cached slot was reused: %d", got)
 	}
 
-	r.OnHello(6) // /reload
+	r.OnHello(6, false) // /reload
 	if got := r.Slot(cover(t, 9), 2); got != 1 {
 		t.Fatalf("after a reload %d", got)
 	}
@@ -340,12 +343,12 @@ func TestCorruptIndexIsTreatedAsANewPool(t *testing.T) {
 	}
 	r := Open(dir)
 	r.EnsurePool()
-	r.OnHello(5)
+	r.OnHello(5, false)
 	// What the game has cached is unknown, so this load gets no art.
 	if !r.NeedsReload() || r.Slot(cover(t, 2), 1) != 0 {
 		t.Fatal("art enabled on an unreadable index")
 	}
-	r.OnHello(6)
+	r.OnHello(6, false)
 	if r.NeedsReload() || r.Slot(cover(t, 2), 1) != 1 {
 		t.Fatal("a reload did not recover")
 	}
@@ -366,10 +369,75 @@ func TestWriteFailureGivesNoSlotAndIsRetried(t *testing.T) {
 	if s.Err() == nil {
 		t.Fatal("no error reported")
 	}
+	if s.Err() != nil {
+		t.Fatal("the error was reported twice")
+	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Slot(cover(t, 1), 2); got == 0 {
-		t.Fatal("not retried on the next cover")
+	// The same cover is tried again after a while, not on every call.
+	for i := 1; i < retryAfter; i++ {
+		if got := s.Slot(cover(t, 1), 1); got != 0 {
+			t.Fatalf("retried on call %d", i)
+		}
+	}
+	if got := s.Slot(cover(t, 1), 1); got != 1 {
+		t.Fatalf("not retried: slot %d", got)
+	}
+	if got := s.Slot(cover(t, 1), 1); got != 1 {
+		t.Fatalf("not kept: slot %d", got)
+	}
+}
+
+func TestTwoGameClientsNeverShareAFileTheyHaveShown(t *testing.T) {
+	s, dir := visible(t, 5)
+	s.Slot(cover(t, 1), 1) // client A is shown file 1
+	s.OnHello(9, false)    // the link moves to client B
+	if got := s.Slot(cover(t, 2), 2); got != 1 {
+		t.Fatalf("client B: slot %d", got)
+	}
+	s.OnHello(5, false) // and back to A, which still has its old file 1 cached
+	if got := s.Slot(cover(t, 3), 3); got != 2 {
+		t.Fatalf("client A was given a file it has already shown: slot %d", got)
+	}
+	// Even the picture A was first shown gets a new file: file 1 now holds B's.
+	if got := s.Slot(cover(t, 1), 4); got != 3 {
+		t.Fatalf("client A: slot %d", got)
+	}
+	r := Open(dir) // both counts survive a restart
+	r.EnsurePool()
+	r.OnHello(9, false)
+	if got := r.Slot(cover(t, 4), 1); got != 2 {
+		t.Fatalf("client B after a restart: slot %d", got)
+	}
+	r.OnHello(5, false)
+	if got := r.Slot(cover(t, 5), 2); got != 4 {
+		t.Fatalf("client A after a restart: slot %d", got)
+	}
+}
+
+func TestOnlyTheNewestLoadsAreRemembered(t *testing.T) {
+	s, dir := visible(t, 5)
+	for n := uint32(100); n < 100+maxLoads+4; n++ {
+		s.OnHello(n, false)
+		s.Slot(cover(t, 1), uint64(n))
+	}
+	data, err := os.ReadFile(filepath.Join(dir, indexName))
+	if err != nil || bytes.Count(data, []byte("\n")) != 1+maxLoads {
+		t.Fatalf("index has %d lines, %v", bytes.Count(data, []byte("\n")), err)
+	}
+	if r := Open(dir); r.NeedsReload() {
+		t.Fatal("the index did not read back")
+	}
+}
+
+func TestALoadKnownToHaveSeenThePoolNeedsNoReload(t *testing.T) {
+	s, dir := store(t)
+	s.OnHello(7, true)
+	if s.NeedsReload() || s.Slot(cover(t, 1), 1) != 1 {
+		t.Fatal("art off for a load that saw the pool")
+	}
+	if Open(dir).NeedsReload() {
+		t.Fatal("not remembered")
 	}
 }

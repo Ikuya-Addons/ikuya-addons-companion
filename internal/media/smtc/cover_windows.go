@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"syscall"
+	"time"
 	"unsafe"
 
 	ole "github.com/go-ole/go-ole"
@@ -83,9 +84,28 @@ func (s *comIStream) read(buf []byte) (int, error) {
 	return int(n), nil
 }
 
-// readCover returns the bytes of the session's thumbnail, an image file as the
-// app published it. It returns nil with no error when the app publishes none.
-// It runs on the worker goroutine and waits at most twice asyncTimeout.
+// fetchCover returns the bytes of the session's thumbnail, an image file as
+// the app published it. It returns nil with no error when the app publishes
+// none. It runs on the worker goroutine; its three waits are each bounded by
+// coverTimeout, as far as a single stream read can be.
+func fetchCover(s *winSession) ([]byte, error) {
+	op, err := s.TryGetMediaPropertiesAsync()
+	if err != nil {
+		return nil, err
+	}
+	defer op.Release()
+	ptr, err := awaitAsync(op, coverTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if ptr == nil {
+		return nil, nil
+	}
+	props := (*control.GlobalSystemMediaTransportControlsSessionMediaProperties)(ptr)
+	defer props.Release()
+	return readCover(props)
+}
+
 func readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProperties) ([]byte, error) {
 	ref, err := props.GetThumbnail()
 	if err != nil {
@@ -100,7 +120,7 @@ func readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProp
 		return nil, err
 	}
 	defer op.Release()
-	ptr, err := awaitAsync(op, asyncTimeout)
+	ptr, err := awaitAsync(op, coverTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +136,11 @@ func readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProp
 
 	var data []byte
 	chunk := make([]byte, 64<<10)
+	deadline := time.Now().Add(coverTimeout)
 	for {
+		if time.Now().After(deadline) {
+			return nil, errors.New("smtc: reading the cover took too long")
+		}
 		n, err := stream.read(chunk)
 		data = append(data, chunk[:n]...)
 		if err != nil {

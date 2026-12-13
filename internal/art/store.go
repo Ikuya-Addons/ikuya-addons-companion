@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // PoolSize is the number of cover files. The state message names one in a
@@ -32,9 +33,9 @@ const (
 
 // Store hands out pool files. A file is written at most once per game load:
 // the load is named by the nonce of the addon's hello, which is new after
-// every UI reload and game start. The nonce and the next unused file are kept
-// on disk, so a restart of this program does not reuse a file the running game
-// has already shown and cached.
+// every UI reload and game start. The nonces and their next unused files are
+// kept on disk, so a restart of this program does not reuse a file a running
+// game has already shown and cached.
 //
 // A Store is not safe for concurrent use.
 type Store struct {
@@ -43,46 +44,74 @@ type Store struct {
 	mode  int
 	blind uint32
 
-	haveNonce bool
-	nonce     uint32
-	next      int // next unused file, 1..PoolSize+1
+	// loads are the game loads that were given files, the linked one first.
+	// Each keeps its own count: two game clients share the folder, and a file
+	// one of them has shown must not be rewritten for it when the link comes
+	// back from the other.
+	loads []load
 
-	live  bool // a hello arrived since Open: nonce is the running load
+	live  bool // a hello arrived since Open: loads[0] is the running load
 	known map[[sha256.Size]byte]byte
 
 	haveGen bool
 	gen     uint64
 	cur     byte
+	wait    int // calls still to skip before a failed write is tried again
 
 	err error
 }
+
+// load is one game load and the next file it has not been shown.
+type load struct {
+	nonce uint32
+	next  int // 1..PoolSize+1
+}
+
+// maxLoads bounds the remembered loads. Every UI reload leaves one behind, so
+// the oldest are dropped.
+const maxLoads = 16
+
+// retryAfter is how many Slot calls a cover whose file could not be written
+// waits before the write is tried again.
+const retryAfter = 40
+
+const indexVersion = 2
 
 // Open returns the store for dir, the art folder inside the addon's folder.
 // Nothing is written until EnsurePool. A missing or unreadable index is read
 // as a new pool, which keeps covers off until the game reloads.
 func Open(dir string) *Store {
-	s := &Store{dir: dir, mode: poolNew, next: 1, known: map[[sha256.Size]byte]byte{}}
+	s := &Store{dir: dir, mode: poolNew, known: map[[sha256.Size]byte]byte{}}
 	data, err := os.ReadFile(filepath.Join(dir, indexName))
 	if err != nil {
 		return s
 	}
-	var version, mode, have, next int
-	var blind, nonce uint32
-	n, err := fmt.Sscanf(string(data), "wowify-art %d %d %x %d %x %d", &version, &mode, &blind, &have, &nonce, &next)
-	if err != nil || n != 6 || version != 1 || mode < poolNew || mode > poolSeen || next < 1 || next > PoolSize+1 {
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	var version, mode int
+	var blind uint32
+	if n, err := fmt.Sscanf(lines[0], "wowify-art %d %d %x", &version, &mode, &blind); err != nil || n != 3 ||
+		version != indexVersion || mode < poolNew || mode > poolSeen || len(lines)-1 > maxLoads {
 		return s
 	}
-	s.mode, s.blind, s.haveNonce, s.nonce, s.next = mode, blind, have == 1, nonce, next
+	var loads []load
+	for _, line := range lines[1:] {
+		var l load
+		if n, err := fmt.Sscanf(line, "%x %d", &l.nonce, &l.next); err != nil || n != 2 || l.next < 1 || l.next > PoolSize+1 {
+			return s
+		}
+		loads = append(loads, l)
+	}
+	s.mode, s.blind, s.loads = mode, blind, loads
 	return s
 }
 
 func (s *Store) save() error {
-	have := 0
-	if s.haveNonce {
-		have = 1
+	var b strings.Builder
+	fmt.Fprintf(&b, "wowify-art %d %d %08x\n", indexVersion, s.mode, s.blind)
+	for _, l := range s.loads {
+		fmt.Fprintf(&b, "%08x %d\n", l.nonce, l.next)
 	}
-	line := fmt.Sprintf("wowify-art 1 %d %08x %d %08x %d\n", s.mode, s.blind, have, s.nonce, s.next)
-	return os.WriteFile(filepath.Join(s.dir, indexName), []byte(line), 0o644)
+	return os.WriteFile(filepath.Join(s.dir, indexName), []byte(b.String()), 0o644)
 }
 
 func (s *Store) path(slot int) string {
@@ -118,18 +147,38 @@ func (s *Store) EnsurePool() (created int, err error) {
 	return created, s.save()
 }
 
-// OnHello tells the store which game load is running.
-func (s *Store) OnHello(nonce uint32) {
+// OnHello tells the store which game load is linked. sawPool says the caller
+// knows this load began after the pool existed; without that the store works
+// it out from the nonces: the load that was running when the pool was made
+// cannot see it, the next different one can.
+func (s *Store) OnHello(nonce uint32, sawPool bool) {
 	changed := !s.live
 	s.live = true
 	switch {
+	case sawPool:
+		if s.mode != poolSeen {
+			s.mode, changed = poolSeen, true
+		}
 	case s.mode == poolNew:
 		s.mode, s.blind, changed = poolBlind, nonce, true
 	case s.mode == poolBlind && nonce != s.blind:
 		s.mode, changed = poolSeen, true
 	}
-	if !s.haveNonce || nonce != s.nonce {
-		s.haveNonce, s.nonce, s.next = true, nonce, 1
+	if len(s.loads) == 0 || s.loads[0].nonce != nonce {
+		// A load seen before goes on from its own count. Which picture is in
+		// which of its files is not kept, so the pictures are forgotten.
+		l := load{nonce: nonce, next: 1}
+		for i, old := range s.loads {
+			if old.nonce == nonce {
+				l = old
+				s.loads = append(s.loads[:i], s.loads[i+1:]...)
+				break
+			}
+		}
+		s.loads = append([]load{l}, s.loads...)
+		if len(s.loads) > maxLoads {
+			s.loads = s.loads[:maxLoads]
+		}
 		clear(s.known)
 		changed = true
 	}
@@ -164,42 +213,55 @@ func (s *Store) Slot(cover []byte, gen uint64) byte {
 		return 0
 	}
 	if s.haveGen && gen == s.gen {
-		return s.cur
+		if s.wait == 0 {
+			return s.cur
+		}
+		if s.wait--; s.wait > 0 {
+			return 0
+		}
 	}
-	s.haveGen, s.gen = true, gen
-	s.cur = s.place(cover)
+	s.haveGen, s.gen, s.wait = true, gen, 0
+	var failed bool
+	s.cur, failed = s.place(cover)
+	if failed {
+		s.wait = retryAfter
+	}
 	return s.cur
 }
 
-func (s *Store) place(cover []byte) byte {
+// place returns the file for cover. failed is set when a file could not be
+// written, which is worth another try later; the other reasons for 0 are not.
+func (s *Store) place(cover []byte) (file byte, failed bool) {
 	if len(cover) == 0 {
-		return 0
+		return 0, false
 	}
 	m, err := Decode(cover)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	sq := Square(m)
 	key := sha256.Sum256(sq.Pix)
 	if slot, ok := s.known[key]; ok {
-		return slot
+		return slot, false
 	}
-	if s.next > PoolSize {
-		return 0
+	cur := &s.loads[0]
+	if cur.next > PoolSize {
+		return 0, false
 	}
-	slot := s.next
+	slot := cur.next
 	// The file first, then the index, then the answer: a slot is never named
 	// before its picture is complete, and never forgotten once it was named.
 	if err := os.WriteFile(s.path(slot), EncodeTGA(sq), 0o644); err != nil {
 		s.err = err
-		return 0
+		return 0, true
 	}
-	s.next = slot + 1
+	cur.next = slot + 1
 	if err := s.save(); err != nil {
-		// The file may be half replaced, so the slot is spent either way.
+		// Not named, because the index does not record it; and spent, so a
+		// later picture cannot land in a file this one may already be in.
 		s.err = err
-		return 0
+		return 0, true
 	}
 	s.known[key] = byte(slot)
-	return byte(slot)
+	return byte(slot), false
 }

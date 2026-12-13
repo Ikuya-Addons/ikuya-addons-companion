@@ -84,7 +84,7 @@ type Status struct {
 // Covers is the cover store the engine uses; art.Store implements it.
 type Covers interface {
 	EnsurePool() (created int, err error)
-	OnHello(nonce uint32)
+	OnHello(nonce uint32, sawPool bool)
 	NeedsReload() bool
 	Slot(cover []byte, gen uint64) byte
 	Err() error
@@ -136,6 +136,10 @@ type Engine struct {
 	setupRetry time.Time
 	reload     bool
 	covers     Covers // nil when the cover files could not be made: no covers, the link still runs
+	// coversWithLink: the cover files were made before the session file, in
+	// this run. A hello that carries the session token then comes from a game
+	// load that began after both existed.
+	coversWithLink bool
 
 	// player
 	player      media.Player
@@ -320,7 +324,7 @@ func (e *Engine) prepare(now time.Time) bool {
 		}
 		e.dirOK = true
 		if dir != e.dir {
-			e.dir, e.w, e.covers = "", nil, nil
+			e.dir, e.w, e.covers, e.coversWithLink = "", nil, nil, false
 			e.unlink()
 			e.haveNonce = false
 			e.setup(now, dir)
@@ -334,8 +338,8 @@ func (e *Engine) prepare(now time.Time) bool {
 	return e.w != nil
 }
 
-// setup runs EnsurePool, Clean and StartSession once for dir, and makes the
-// cover files beside it.
+// setup makes the cover files beside dir, then runs EnsurePool, Clean and
+// StartSession once for dir.
 func (e *Engine) setup(now time.Time, dir string) {
 	if now.Before(e.setupRetry) {
 		return
@@ -346,6 +350,11 @@ func (e *Engine) setup(now time.Time, dir string) {
 	} else {
 		w = link.NewWriter(dir, 0)
 	}
+	// The cover files come first: a game load that can read the session file
+	// made below has then seen them too.
+	newLink := !w.HasSession()
+	e.setupCovers(dir)
+	e.coversWithLink = newLink && e.covers != nil
 	created, err := w.EnsurePool()
 	if err != nil {
 		e.setupRetry = now.Add(retryEvery)
@@ -365,7 +374,6 @@ func (e *Engine) setup(now time.Time, dir string) {
 		return
 	}
 	e.dir, e.w = dir, w
-	e.setupCovers(dir)
 }
 
 // setupCovers makes the cover store for the link directory dir. A failure

@@ -20,7 +20,7 @@ const Size = 128
 
 // maxSourceSide bounds the picture a media app may hand over, so a hostile or
 // broken header cannot make Decode allocate without limit.
-const maxSourceSide = 4096
+const maxSourceSide = 2048
 
 // Decode reads a JPEG or PNG.
 func Decode(data []byte) (image.Image, error) {

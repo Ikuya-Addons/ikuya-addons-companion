@@ -201,6 +201,11 @@ func (p *player) run(ready chan<- error) {
 			return
 		case <-p.refresh:
 			changed := p.sessionsChanged.Swap(false)
+			// An app may announce a late picture with an event that looks like
+			// any other, so events re-read the cover too, at a bounded rate.
+			if time.Since(w.coverReadAt) >= coverRereadGap {
+				w.rereadCover = true
+			}
 			// Retrying subscriptions only on a sessions change or the safety
 			// reload keeps session-level events cheap.
 			w.step(func() error { return w.reload(changed, changed) })
@@ -210,9 +215,12 @@ func (p *player) run(ready chan<- error) {
 			w.step(func() error { return w.reload(changed, true) })
 		case <-w.recheck.C:
 			w.rereadCover = true
+			step := w.recheckStep + 1
+			w.recheckStep = step
 			w.step(func() error { return w.reload(false, false) })
-			if w.recheckStep++; w.recheckStep < len(coverRechecks) {
-				w.recheck.Reset(coverRechecks[w.recheckStep])
+			// A reload that met a new track has armed the timer afresh.
+			if w.recheckStep == step && step < len(coverRechecks) {
+				w.recheck.Reset(coverRechecks[step])
 			}
 		case req := <-p.reqs:
 			req.reply <- w.execute(req)
@@ -233,6 +241,7 @@ type worker struct {
 
 	cover       coverState
 	rereadCover bool        // read the cover on the next reload even for the same track
+	coverReadAt time.Time   // when the cover was last read
 	recheck     *time.Timer // fires when the cover is due another read
 	recheckStep int         // index into coverRechecks of the armed read
 
@@ -387,7 +396,10 @@ func (w *worker) reload(sessionsChanged, retrySubs bool) error {
 			return rerr
 		}
 	}
+	// The track first, then its cover: reading the picture takes a moment and
+	// the title must not wait for it.
 	w.publish(snap)
+	w.updateCover(snap)
 	return nil
 }
 
@@ -442,7 +454,6 @@ func (w *worker) read(s *winSession, appID string) (snapshot, error) {
 			snap.title, _ = props.GetTitle()
 			snap.artist, _ = props.GetArtist()
 			snap.album, _ = props.GetAlbumTitle()
-			w.readCover(props, trackKey(snap))
 			props.Release()
 		}
 		op.Release()
@@ -507,17 +518,23 @@ func (w *worker) read(s *winSession, appID string) (snapshot, error) {
 	return snap, nil
 }
 
-// readCover reads the track's cover when the track changed since the last
-// read, or when a re-read is due. A new track arms the re-reads.
-func (w *worker) readCover(props *control.GlobalSystemMediaTransportControlsSessionMediaProperties, key string) {
+// updateCover reads the cover of the track in snap, already published, when
+// the track changed since the last read or a re-read is due, and publishes
+// again if the picture changed. A new track arms the re-reads.
+func (w *worker) updateCover(snap snapshot) {
+	if !snap.present || w.cur == nil {
+		return
+	}
+	key := trackKey(snap)
 	newTrack := key != w.cover.key
 	if !newTrack && !w.rereadCover {
 		return
 	}
 	w.rereadCover = false
+	w.coverReadAt = time.Now()
 	var data []byte
 	err := safely(func() (err error) {
-		data, err = readCover(props)
+		data, err = fetchCover(w.cur)
 		return err
 	})
 	w.cover.apply(key, data, err == nil)
@@ -525,6 +542,7 @@ func (w *worker) readCover(props *control.GlobalSystemMediaTransportControlsSess
 		w.recheckStep = 0
 		w.recheck.Reset(coverRechecks[0])
 	}
+	w.publish(snap)
 }
 
 func (w *worker) publish(s snapshot) {

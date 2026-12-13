@@ -155,6 +155,13 @@ func (w *Writer) checkSlots(first uint32, n int) error {
 	return nil
 }
 
+// HasSession reports whether the sentinel file exists. Before EnsurePool that
+// tells a link directory that was set up earlier from a new one.
+func (w *Writer) HasSession() bool {
+	_, err := os.Lstat(filepath.Join(w.dir, SessionFileName))
+	return err == nil
+}
+
 // EnsurePool creates every missing slot file and the sentinel as an empty file.
 // Existing files are never modified. created counts the files made: if it is
 // non-zero the game must /reload (or restart) before those slots exist for it.

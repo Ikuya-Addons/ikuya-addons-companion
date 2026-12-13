@@ -110,7 +110,7 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 	}
 	e.lastFrame = now
 	if e.covers != nil {
-		e.covers.OnHello(nonce)
+		e.covers.OnHello(nonce, e.coversWithLink && token != 0)
 	}
 	if token != 0 {
 		// A load that started before the link files existed cannot read the
