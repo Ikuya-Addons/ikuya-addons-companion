@@ -1,7 +1,6 @@
 package protocol
 
-// Slot channel constants and body layout; see
-// docs/superpowers/specs/2026-12-12-wowify-slot-channel-design.md. Mirrored by
+// Slot channel constants and body layout. Mirrored by
 // golden.json "slots" and addon/WoWify/Link/Protocol.lua.
 const (
 	// PoolSize is the number of slot files, s00001.ttf .. s16384.ttf.

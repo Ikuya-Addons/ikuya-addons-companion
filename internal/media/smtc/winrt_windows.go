@@ -107,7 +107,7 @@ func awaitBool(op *foundation.IAsyncOperation, err error, timeout time.Duration)
 // referenceInt32 unboxes an IReference<T> for a T of at most 4 bytes (a bool or
 // an enum) and releases ref. IReference.GetValue is typed unsafe.Pointer; the
 // native call writes only T's bytes into the zeroed slot.
-// UNVERIFIED against the ABI spec; the spike's -caps run read shuffle and
+// UNVERIFIED against the ABI spec; a -caps probe run read shuffle and
 // repeat back correctly this way.
 func referenceInt32(ref *foundation.IReference) (int32, error) {
 	defer ref.Release()

@@ -1,7 +1,6 @@
 // Package link writes the addon's inbound channel: a pool of pre-existing
 // "slot" files that the companion replaces with real TrueType fonts whose glyph
-// advance widths are the message bytes (see addon/WoWify/Link/Reader.lua and
-// docs/superpowers/specs/2026-12-12-wowify-slot-channel-design.md).
+// advance widths are the message bytes (see addon/WoWify/Link/Reader.lua).
 //
 // The game only learns the set of paths when the UI loads, so every slot must
 // exist (empty) before then (EnsurePool). Every write is a temp file renamed

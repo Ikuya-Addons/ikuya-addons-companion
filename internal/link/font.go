@@ -8,8 +8,8 @@ import (
 
 // A minimal TrueType writer, stdlib only. A slot's data rides in the font's
 // horizontal metrics: data glyph i sits at code point FontDataBase+i and its
-// advance width IS the byte. Nothing is ever drawn. Ported from the in-game
-// proven spike/fonthost writer (technique after the OpenType spec); the table
+// advance width IS the byte. Nothing is ever drawn. Proven in the live
+// client (technique after the OpenType spec); the table
 // layout is deliberately unchanged because the client accepted exactly these
 // bytes.
 

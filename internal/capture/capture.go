@@ -20,7 +20,7 @@ const (
 	StripHeight = CellSize
 )
 
-// A 2x2 cell has no centre pixel. The proven spike (spike/stripcap) reads the
+// A 2x2 cell has no centre pixel. The sample is the
 // pixel at offset CellSize/2 in both axes, i.e. the bottom-right one.
 const (
 	sampleX = CellSize / 2
