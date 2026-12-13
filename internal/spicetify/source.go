@@ -1,0 +1,340 @@
+package spicetify
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// ackTimeout is how long Do waits for the extension's answer. A variable so
+// tests can shorten it.
+var ackTimeout = 2 * time.Second
+
+var (
+	errNotConnected = errors.New("spicetify: extension not connected")
+	errDisconnected = errors.New("spicetify: extension disconnected")
+	errClosed       = errors.New("spicetify: server closed")
+)
+
+type ackResult struct{ err error }
+
+// session is one authenticated extension connection.
+type session struct {
+	conn                       *Conn
+	extVersion, spotifyVersion string
+
+	mu      sync.Mutex
+	pending map[uint64]chan ackResult
+	dead    bool
+}
+
+func newSession(conn *Conn, h hello) *session {
+	return &session{
+		conn:           conn,
+		extVersion:     h.extVersion,
+		spotifyVersion: h.spotifyVersion,
+		pending:        map[uint64]chan ackResult{},
+	}
+}
+
+func (s *session) register(id uint64) (chan ackResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dead {
+		return nil, errDisconnected
+	}
+	ch := make(chan ackResult, 1)
+	s.pending[id] = ch
+	return ch, nil
+}
+
+func (s *session) forget(id uint64) {
+	s.mu.Lock()
+	delete(s.pending, id)
+	s.mu.Unlock()
+}
+
+// resolve completes the command id, if it is still waiting.
+func (s *session) resolve(id uint64, ok bool, reason string) {
+	s.mu.Lock()
+	ch := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	if ok {
+		ch <- ackResult{}
+		return
+	}
+	if reason == "" {
+		reason = "refused"
+	}
+	ch <- ackResult{fmt.Errorf("spicetify: extension refused the command: %s", reason)}
+}
+
+// failAll fails every waiting command; none can be added afterwards.
+func (s *session) failAll(err error) {
+	s.mu.Lock()
+	s.dead = true
+	pending := s.pending
+	s.pending = map[uint64]chan ackResult{}
+	s.mu.Unlock()
+	for _, ch := range pending {
+		ch <- ackResult{err}
+	}
+}
+
+// Source is the player fed by the extension. It has no connection of its own:
+// the Server attaches and detaches sessions.
+type Source struct {
+	now     func() time.Time
+	spawn   func(func()) bool // runs f on a goroutine the server waits for
+	changes chan struct{}
+	nextID  atomic.Uint64
+
+	mu       sync.Mutex
+	sess     *session
+	hasState bool
+	st       stateData
+	posAt    time.Time // when st.positionMs was reported
+	hasQueue bool      // a queue message arrived on this connection
+	queue    []protocol.QueueTrack
+	qrev     uint8 // kept across connections so a revision never repeats a different list
+}
+
+func newSource(now func() time.Time, spawn func(func()) bool) *Source {
+	return &Source{now: now, spawn: spawn, changes: make(chan struct{}, 1)}
+}
+
+func (s *Source) tick() {
+	select {
+	case s.changes <- struct{}{}:
+	default:
+	}
+}
+
+// attach makes sess the current connection (nil for none) and returns the one
+// it replaced.
+func (s *Source) attach(sess *session) *session {
+	s.mu.Lock()
+	old := s.sess
+	s.sess = sess
+	s.hasState = false
+	s.hasQueue = false
+	s.mu.Unlock()
+	s.tick()
+	return old
+}
+
+// detach drops sess if it is still the current one.
+func (s *Source) detach(sess *session) {
+	s.mu.Lock()
+	if s.sess != sess {
+		s.mu.Unlock()
+		return
+	}
+	s.sess = nil
+	s.hasState = false
+	s.hasQueue = false
+	s.mu.Unlock()
+	s.tick()
+}
+
+func (s *Source) current() *session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sess
+}
+
+// applyState stores d when sess is still the current connection.
+func (s *Source) applyState(sess *session, d stateData) {
+	s.mu.Lock()
+	if s.sess != sess {
+		s.mu.Unlock()
+		return
+	}
+	s.st = d
+	s.posAt = s.now()
+	s.hasState = true
+	s.mu.Unlock()
+	s.tick()
+}
+
+// applyQueue stores tracks when sess is still the current connection and bumps
+// the revision when the list differs from the last one (or none was seen).
+func (s *Source) applyQueue(sess *session, tracks []protocol.QueueTrack) {
+	s.mu.Lock()
+	if s.sess != sess {
+		s.mu.Unlock()
+		return
+	}
+	if s.qrev == 0 || !slices.Equal(s.queue, tracks) {
+		s.qrev = s.qrev%255 + 1
+	}
+	s.queue = tracks
+	s.hasQueue = true
+	s.mu.Unlock()
+	s.tick()
+}
+
+// Connected reports whether an authenticated extension is attached.
+func (s *Source) Connected() bool { return s.current() != nil }
+
+// AppID names the app this source stands for.
+func (s *Source) AppID() string { return "Spotify" }
+
+// Cover is always empty: covers stay on the Windows media session.
+func (s *Source) Cover() ([]byte, uint64) { return nil, 0 }
+
+// Changes ticks after any accepted message and on connect and disconnect.
+func (s *Source) Changes() <-chan struct{} { return s.changes }
+
+// Close is a no-op: the server owns the connection.
+func (s *Source) Close() error { return nil }
+
+// queueActive reports whether a queue is currently on offer. Callers hold mu.
+func (s *Source) queueActive() bool {
+	return s.sess != nil && s.hasQueue && s.hasState && s.st.canQueue
+}
+
+// Queue returns the upcoming tracks and their revision, nil and 0 when the
+// extension has none to offer.
+func (s *Source) Queue() ([]protocol.QueueTrack, uint8) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.queueActive() {
+		return nil, 0
+	}
+	return slices.Clone(s.queue), s.qrev
+}
+
+// State returns the last reported state with the position carried forward to
+// now while playing; the zero State when no extension is connected.
+func (s *Source) State(now time.Time) protocol.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil || !s.hasState {
+		return protocol.State{}
+	}
+	d := s.st
+	pos := d.positionMs
+	if d.playing && now.After(s.posAt) {
+		pos += now.Sub(s.posAt).Milliseconds()
+	}
+	if d.durationMs > 0 && pos > d.durationMs {
+		pos = d.durationMs
+	}
+	pos = min(max(pos, 0), maxMs)
+	st := protocol.State{
+		Playing:    d.playing,
+		Title:      d.title,
+		Artist:     d.artist,
+		Album:      d.album,
+		DurationMs: uint32(d.durationMs),
+		PositionMs: uint32(pos),
+		Shuffle:    d.shuffle,
+		Repeat:     d.repeat,
+		Liked:      d.liked,
+		CanSeek:    d.canSeek,
+		CanNext:    true,
+		CanPrev:    true,
+		CanLike:    d.canLike,
+		Source:     "Spotify",
+		CanShuffle: d.canShuffle,
+		CanRepeat:  d.canRepeat,
+	}
+	if s.queueActive() {
+		st.QueueRev = s.qrev
+	}
+	return st
+}
+
+// commandWire maps a protocol command to the extension's name and argument.
+func commandWire(c protocol.Command) (name string, arg any, err error) {
+	switch c.ID {
+	case protocol.CmdPlay:
+		return "play", nil, nil
+	case protocol.CmdPause:
+		return "pause", nil, nil
+	case protocol.CmdNext:
+		return "next", nil, nil
+	case protocol.CmdPrev:
+		return "prev", nil, nil
+	case protocol.CmdSeek:
+		return "seek", int64(c.Arg), nil
+	case protocol.CmdShuffle:
+		if c.Arg > 1 {
+			return "", nil, fmt.Errorf("spicetify: shuffle argument %d out of range", c.Arg)
+		}
+		return "shuffle", c.Arg == 1, nil
+	case protocol.CmdRepeat:
+		if c.Arg > 2 {
+			return "", nil, fmt.Errorf("spicetify: repeat argument %d out of range", c.Arg)
+		}
+		return "repeat", int64(c.Arg), nil
+	case protocol.CmdLike:
+		if c.Arg > 1 {
+			return "", nil, fmt.Errorf("spicetify: like argument %d out of range", c.Arg)
+		}
+		return "like", c.Arg == 1, nil
+	}
+	return "", nil, fmt.Errorf("spicetify: unknown command 0x%02x", c.ID)
+}
+
+// Do sends c to the extension and waits for its ack, at most ackTimeout end
+// to end. A write that would block longer than that closes the connection.
+func (s *Source) Do(c protocol.Command) error {
+	name, arg, err := commandWire(c)
+	if err != nil {
+		return err
+	}
+	sess := s.current()
+	if sess == nil {
+		return errNotConnected
+	}
+	id := s.nextID.Add(1)
+	ch, err := sess.register(id)
+	if err != nil {
+		return err
+	}
+	defer sess.forget(id)
+	msg, err := json.Marshal(cmdMsg{Type: "cmd", ID: id, Name: name, Arg: arg})
+	if err != nil {
+		return err
+	}
+	// The write has its own, longer deadline in the transport; running it
+	// aside keeps this call within ackTimeout whatever the peer does.
+	wrote := make(chan error, 1)
+	if !s.spawn(func() { wrote <- sess.conn.WriteText(string(msg)) }) {
+		return errClosed
+	}
+	timer := time.NewTimer(ackTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case err := <-wrote:
+			if err != nil {
+				return fmt.Errorf("spicetify: send: %w", err)
+			}
+			wrote = nil
+		case r := <-ch:
+			return r.err
+		case <-timer.C:
+			if wrote != nil {
+				_ = sess.conn.Close() // the peer has stopped reading
+				return errors.New("spicetify: command not sent in time")
+			}
+			return errors.New("spicetify: no answer from the extension in time")
+		}
+	}
+}
+
+var _ media.Player = (*Source)(nil)

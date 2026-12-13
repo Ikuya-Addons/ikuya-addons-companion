@@ -1,0 +1,256 @@
+package spicetify
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// protoVersion is the wire protocol number carried in hello and welcome.
+const protoVersion = 1
+
+const (
+	// maxMs bounds every duration and position: nothing real is longer than a
+	// day, and a bound keeps the extrapolation arithmetic far from overflow.
+	maxMs = int64(24 * 60 * 60 * 1000)
+	// maxQueueTracks is how many upcoming tracks are kept; the game shows
+	// fewer (protocol.MaxQueueTracks).
+	maxQueueTracks = 20
+	// maxVersionBytes bounds the version strings shown in the window.
+	maxVersionBytes = 64
+	maxReasonBytes  = 120
+)
+
+var errBadMessage = errors.New("spicetify: malformed message")
+
+// Messages the companion sends.
+type welcomeMsg struct {
+	Type  string `json:"type"`
+	Proto int    `json:"proto"`
+	Token string `json:"token,omitempty"`
+}
+
+type errorMsg struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
+type cmdMsg struct {
+	Type string `json:"type"`
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+	Arg  any    `json:"arg,omitempty"`
+}
+
+// Messages the extension sends. Numbers are decoded as float64 and checked by
+// hand: JSON has no NaN, but an exponent can still overflow, and a "number"
+// the extension computed may be anything.
+type helloMsg struct {
+	Proto          *float64 `json:"proto"`
+	Code           string   `json:"code"`
+	Token          string   `json:"token"`
+	ExtVersion     string   `json:"extVersion"`
+	SpotifyVersion string   `json:"spotifyVersion"`
+}
+
+type stateMsg struct {
+	Playing    bool     `json:"playing"`
+	Title      string   `json:"title"`
+	Artist     string   `json:"artist"`
+	Album      string   `json:"album"`
+	DurationMs *float64 `json:"durationMs"`
+	PositionMs *float64 `json:"positionMs"`
+	Shuffle    bool     `json:"shuffle"`
+	Repeat     *float64 `json:"repeat"`
+	Liked      bool     `json:"liked"`
+	Can        struct {
+		Seek    bool `json:"seek"`
+		Like    bool `json:"like"`
+		Shuffle bool `json:"shuffle"`
+		Repeat  bool `json:"repeat"`
+		Queue   bool `json:"queue"`
+	} `json:"can"`
+}
+
+type queueMsg struct {
+	Tracks []struct {
+		Title      string   `json:"title"`
+		Artist     string   `json:"artist"`
+		DurationMs *float64 `json:"durationMs"`
+	} `json:"tracks"`
+}
+
+type ackMsg struct {
+	ID    *float64 `json:"id"`
+	OK    bool     `json:"ok"`
+	Error string   `json:"error"`
+}
+
+// hello is a validated hello message.
+type hello struct {
+	proto          int // 0 when missing or not a whole number
+	code, token    string
+	extVersion     string
+	spotifyVersion string
+}
+
+// stateData is a validated state message.
+type stateData struct {
+	playing                      bool
+	title, artist, album         string
+	durationMs, positionMs       int64
+	shuffle                      bool
+	repeat                       byte
+	liked                        bool
+	canSeek, canLike, canShuffle bool
+	canRepeat, canQueue          bool
+}
+
+// messageType returns the "type" of a JSON object message.
+func messageType(text string) (string, error) {
+	var k struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal([]byte(text), &k); err != nil {
+		return "", errBadMessage
+	}
+	return k.Type, nil
+}
+
+func parseHello(text string) (hello, error) {
+	var m helloMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		return hello{}, errBadMessage
+	}
+	h := hello{
+		code:           clipText(cleanText(m.Code), 32),
+		token:          clipText(cleanText(m.Token), 128),
+		extVersion:     clipText(cleanText(m.ExtVersion), maxVersionBytes),
+		spotifyVersion: clipText(cleanText(m.SpotifyVersion), maxVersionBytes),
+	}
+	if m.Proto != nil && isWhole(*m.Proto) {
+		h.proto = int(*m.Proto)
+	}
+	return h, nil
+}
+
+func parseState(text string) (stateData, error) {
+	var m stateMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		return stateData{}, errBadMessage
+	}
+	d := stateData{
+		playing:    m.Playing,
+		title:      clipText(cleanText(m.Title), protocol.MaxTextBytes),
+		artist:     clipText(cleanText(m.Artist), protocol.MaxTextBytes),
+		album:      clipText(cleanText(m.Album), protocol.MaxTextBytes),
+		shuffle:    m.Shuffle,
+		liked:      m.Liked,
+		canSeek:    m.Can.Seek,
+		canLike:    m.Can.Like,
+		canShuffle: m.Can.Shuffle,
+		canRepeat:  m.Can.Repeat,
+		canQueue:   m.Can.Queue,
+	}
+	var ok bool
+	if d.durationMs, ok = optMs(m.DurationMs); !ok {
+		return stateData{}, errBadMessage
+	}
+	if d.positionMs, ok = optMs(m.PositionMs); !ok {
+		return stateData{}, errBadMessage
+	}
+	if m.Repeat != nil {
+		switch *m.Repeat {
+		case 1:
+			d.repeat = 1
+		case 2:
+			d.repeat = 2
+		}
+	}
+	return d, nil
+}
+
+func parseQueue(text string) ([]protocol.QueueTrack, error) {
+	var m queueMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil {
+		return nil, errBadMessage
+	}
+	var out []protocol.QueueTrack
+	for _, t := range m.Tracks[:min(len(m.Tracks), maxQueueTracks)] {
+		ms, ok := optMs(t.DurationMs)
+		if !ok {
+			return nil, errBadMessage
+		}
+		out = append(out, protocol.QueueTrack{
+			Title:      clipText(cleanText(t.Title), protocol.MaxTextBytes),
+			Artist:     clipText(cleanText(t.Artist), protocol.MaxTextBytes),
+			DurationMs: uint32(ms),
+		})
+	}
+	return out, nil
+}
+
+// parseAck returns the command id, whether it succeeded and why not.
+func parseAck(text string) (id uint64, ok bool, reason string, err error) {
+	var m ackMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil || m.ID == nil || !isWhole(*m.ID) || *m.ID < 0 {
+		return 0, false, "", errBadMessage
+	}
+	return uint64(*m.ID), m.OK, clipText(cleanText(m.Error), maxReasonBytes), nil
+}
+
+func isWhole(f float64) bool {
+	return !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && math.Abs(f) < 1<<31
+}
+
+// optMs turns an optional millisecond count into 0..maxMs. A missing value is
+// 0; a number that is not finite makes the whole message unusable.
+func optMs(f *float64) (int64, bool) {
+	if f == nil {
+		return 0, true
+	}
+	if math.IsNaN(*f) || math.IsInf(*f, 0) {
+		return 0, false
+	}
+	switch {
+	case *f <= 0:
+		return 0, true
+	case *f >= float64(maxMs):
+		return maxMs, true
+	}
+	return int64(*f), true
+}
+
+// cleanText drops control characters (below 0x20 and 0x7F): text from the
+// extension ends up on screen in game and in a log.
+func cleanText(s string) string {
+	if !strings.ContainsFunc(s, isControl) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// clipText cuts s to at most limit bytes on a UTF-8 boundary, ending in an
+// ellipsis when it was cut, like the protocol's own clip.
+func clipText(s string, limit int) string {
+	const ellipsis = "…"
+	if len(s) <= limit {
+		return s
+	}
+	n := limit - len(ellipsis)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + ellipsis
+}
