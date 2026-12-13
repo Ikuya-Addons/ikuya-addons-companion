@@ -28,12 +28,15 @@ const (
 	linkdataName  = "linkdata"
 	maxEntries    = 5000
 	stagingMarker = ".wowify-staging"
+	// doneSentinel is written into the old-files folder once every new entry is
+	// in place: from then on its contents are a complete previous version that
+	// must not be restored.
+	doneSentinel = ".wowify-done"
 )
 
 // maxTotalBytes caps the decompressed size of an archive. A variable so tests
 // can lower it.
 var maxTotalBytes uint64 = 64 << 20
-
 
 // InstallResult describes a finished install.
 type InstallResult struct {
@@ -47,6 +50,10 @@ type InstallResult struct {
 
 // moveEntry renames one entry. It is a variable so tests can inject failures.
 var moveEntry = os.Rename
+
+// removeEntry deletes one entry inside a staging folder. It is a variable so
+// tests can inject failures.
+var removeEntry = os.RemoveAll
 
 type archiveFile struct {
 	zf  *zip.File
@@ -91,7 +98,7 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	}
 
 	if err := unpack(newDir, files, dirs); err != nil {
-		_ = os.RemoveAll(newDir)
+		_ = removeStaging(newDir)
 		return InstallResult{}, err
 	}
 
@@ -102,9 +109,9 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 
 	keepOld := false
 	defer func() {
-		_ = os.RemoveAll(newDir)
+		_ = removeStaging(newDir)
 		if !keepOld {
-			_ = os.RemoveAll(oldDir)
+			_ = removeStaging(oldDir)
 		}
 	}()
 
@@ -119,8 +126,10 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	return InstallResult{Version: Inspect(addonDir).Version, NewFiles: newFiles}, nil
 }
 
-// isOurs reports whether dir exists and carries the staging marker. A path that
-// exists without the marker is not ours and yields ErrStagingInTheWay.
+// isOurs reports whether dir exists and is a staging folder this program made:
+// it carries the marker, or it is completely empty (a crash between creating
+// the folder and writing the marker). Any other path that exists yields
+// ErrStagingInTheWay.
 func isOurs(dir string) (present bool, err error) {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -129,15 +138,68 @@ func isOurs(dir string) (present bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if mi, merr := os.Lstat(filepath.Join(dir, stagingMarker)); !fi.IsDir() || merr != nil || !mi.Mode().IsRegular() {
-		return false, fmt.Errorf("%w: %s", ErrStagingInTheWay, dir)
+	if fi.IsDir() {
+		if mi, merr := os.Lstat(filepath.Join(dir, stagingMarker)); merr == nil && mi.Mode().IsRegular() {
+			return true, nil
+		}
+		if ents, rerr := os.ReadDir(dir); rerr == nil && len(ents) == 0 {
+			return true, nil
+		}
 	}
-	return true, nil
+	return false, fmt.Errorf("%w: %s", ErrStagingInTheWay, dir)
+}
+
+// refuseLinkdata returns an error wrapping ErrStagingInTheWay when dir holds an
+// entry named linkdata, which belongs to the link channel and is never handled.
+func refuseLinkdata(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", dir, err)
+	}
+	for _, e := range ents {
+		if strings.EqualFold(e.Name(), linkdataName) {
+			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, linkdataName)
+		}
+	}
+	return nil
+}
+
+// removeStaging deletes a staging folder in an order that survives being
+// interrupted: everything except the bookkeeping files, then the sentinel, then
+// the marker, then the folder. The marker therefore outlives every entry, so a
+// half-removed folder is still recognised as ours. It returns the first error.
+func removeStaging(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		n := e.Name()
+		if n == stagingMarker || n == doneSentinel {
+			continue
+		}
+		if strings.EqualFold(n, linkdataName) {
+			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, linkdataName)
+		}
+		if err := removeEntry(filepath.Join(dir, n)); err != nil {
+			return err
+		}
+	}
+	for _, n := range []string{doneSentinel, stagingMarker} {
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Remove(dir)
 }
 
 // clearLeftovers removes staging folders that an earlier run made. Nothing is
-// changed unless both are ours. Files an earlier failed update left in oldDir
-// are put back into addonDir first.
+// changed unless both are ours and neither holds a linkdata entry. Files an
+// earlier interrupted update left in oldDir are put back into addonDir first;
+// an oldDir marked as finished is a complete previous version and is just removed.
 func clearLeftovers(addonDir, newDir, oldDir string) error {
 	newOurs, err := isOurs(newDir)
 	if err != nil {
@@ -147,22 +209,34 @@ func clearLeftovers(addonDir, newDir, oldDir string) error {
 	if err != nil {
 		return err
 	}
-	if oldOurs {
+	for dir, ours := range map[string]bool{newDir: newOurs, oldDir: oldOurs} {
+		if ours {
+			if err := refuseLinkdata(dir); err != nil {
+				return err
+			}
+		}
+	}
+	if oldOurs && !pathExists(filepath.Join(oldDir, doneSentinel)) {
 		if err := restoreLeftover(addonDir, oldDir); err != nil {
 			return err
 		}
 	}
 	if newOurs {
-		if err := os.RemoveAll(newDir); err != nil {
+		if err := removeStaging(newDir); err != nil {
 			return fmt.Errorf("clearing %s: %w", newDir, err)
 		}
 	}
 	if oldOurs {
-		if err := os.RemoveAll(oldDir); err != nil {
+		if err := removeStaging(oldDir); err != nil {
 			return fmt.Errorf("clearing %s: %w", oldDir, err)
 		}
 	}
 	return nil
+}
+
+func pathExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 // restoreLeftover moves what an interrupted update left in oldDir back into
@@ -197,8 +271,11 @@ func restoreLeftover(addonDir, oldDir string) error {
 }
 
 // markStaging makes dir recognisable as a staging folder this program created.
-func markStaging(dir string) error {
-	f, err := os.OpenFile(filepath.Join(dir, stagingMarker), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+func markStaging(dir string) error { return writeEmpty(dir, stagingMarker) }
+
+// writeEmpty creates an empty file called name in dir; it must not exist yet.
+func writeEmpty(dir, name string) error {
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
@@ -231,7 +308,7 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 		if f.Mode()&fs.ModeSymlink != 0 {
 			return nil, nil, fmt.Errorf("%w: link entry %q", ErrBadArchive, name)
 		}
-		if len(parts) == 2 && strings.EqualFold(parts[1], stagingMarker) {
+		if len(parts) == 2 && (strings.EqualFold(parts[1], stagingMarker) || strings.EqualFold(parts[1], doneSentinel)) {
 			return nil, nil, fmt.Errorf("%w: bad entry name %q", ErrBadArchive, name)
 		}
 		if len(parts) == 1 {
@@ -361,7 +438,7 @@ func hasNewFiles(addonDir string, files []archiveFile) bool {
 }
 
 // topLevel lists the names directly inside dir, excluding linkdata and, when
-// skipMarker is set, the staging marker.
+// skipMarker is set, the staging marker and the finished sentinel.
 func topLevel(dir string, skipMarker bool) ([]string, error) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -369,7 +446,7 @@ func topLevel(dir string, skipMarker bool) ([]string, error) {
 	}
 	var names []string
 	for _, e := range ents {
-		if strings.EqualFold(e.Name(), linkdataName) || (skipMarker && e.Name() == stagingMarker) {
+		if strings.EqualFold(e.Name(), linkdataName) || (skipMarker && (e.Name() == stagingMarker || e.Name() == doneSentinel)) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -393,7 +470,7 @@ func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
 		return false, err
 	}
 	if err := markStaging(oldDir); err != nil {
-		_ = os.RemoveAll(oldDir)
+		_ = removeStaging(oldDir)
 		return false, err
 	}
 	var movedOld, movedNew []string
@@ -426,6 +503,12 @@ func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {
 			return rollback(err)
 		}
 		movedNew = append(movedNew, n)
+	}
+	// Everything is in place: what is in oldDir is now a complete previous
+	// version. Say so before it is removed, so an interrupted removal cannot
+	// be mistaken for an interrupted swap.
+	if err := writeEmpty(oldDir, doneSentinel); err != nil {
+		return rollback(err)
 	}
 	return false, nil
 }
