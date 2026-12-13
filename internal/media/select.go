@@ -2,9 +2,13 @@ package media
 
 import "strings"
 
+// AnyApp is the preferred value that means "no preferred app".
+const AnyApp = "any"
+
 // Select picks which session to show and returns its index, or -1 when there
 // are no sessions. Order: the first session whose AppID contains preferred
-// (case-insensitive; empty means "spotify"); else the first that is playing;
+// (case-insensitive; empty means "spotify"; AnyApp skips this step); else the
+// first that is playing;
 // else the one with the latest non-zero LastPlayed (ties go to the lowest
 // index); else index 0, because a lone paused session is still the thing to
 // show.
@@ -12,13 +16,15 @@ func Select(sessions []SessionInfo, preferred string) int {
 	if len(sessions) == 0 {
 		return -1
 	}
-	if preferred == "" {
-		preferred = "spotify"
+	want := strings.ToLower(strings.TrimSpace(preferred))
+	if want == "" {
+		want = "spotify"
 	}
-	want := strings.ToLower(preferred)
-	for i, s := range sessions {
-		if strings.Contains(strings.ToLower(s.AppID), want) {
-			return i
+	if want != AnyApp {
+		for i, s := range sessions {
+			if strings.Contains(strings.ToLower(s.AppID), want) {
+				return i
+			}
 		}
 	}
 	for i, s := range sessions {

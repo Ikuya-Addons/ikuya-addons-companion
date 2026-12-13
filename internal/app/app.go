@@ -18,6 +18,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/update"
 )
 
@@ -120,7 +121,6 @@ const (
 	subSetup        = "Three steps. The last one happens by itself when the game is open."
 	errAlreadyBusy  = "already working"
 	musicSpotify    = "spotify"
-	musicAny        = "any"
 	captureScreen   = "screen"
 	capturePrintWin = "printwindow"
 )
@@ -269,8 +269,8 @@ func (a *App) Snapshot() Snapshot {
 	}
 
 	s.Settings.MusicApp = musicSpotify
-	if strings.EqualFold(strings.TrimSpace(cfg.PreferredApp), musicAny) {
-		s.Settings.MusicApp = musicAny
+	if strings.EqualFold(strings.TrimSpace(cfg.PreferredApp), media.AnyApp) {
+		s.Settings.MusicApp = media.AnyApp
 	}
 	s.Settings.Autostart = a.autostart
 	s.Settings.AutoUpdate = cfg.AutoUpdate
@@ -288,6 +288,9 @@ func (a *App) Snapshot() Snapshot {
 		u.Version = r.Version
 		u.Notes = truncate(r.Notes, notesLimit)
 		u.PageURL = r.PageURL
+	}
+	if !linked {
+		a.upd.needsConfirm = false
 	}
 	u.NeedsConfirm = a.upd.needsConfirm && a.upd.state == "available"
 
@@ -375,8 +378,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		switch v {
 		case musicSpotify:
 			return a.saveAndRestart(func(c *config.Config) { c.PreferredApp = "" })
-		case musicAny:
-			return a.saveAndRestart(func(c *config.Config) { c.PreferredApp = musicAny })
+		case media.AnyApp:
+			return a.saveAndRestart(func(c *config.Config) { c.PreferredApp = media.AnyApp })
 		}
 		return fmt.Errorf("unknown music app %q", v)
 	case "setCapture":
@@ -436,6 +439,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		}
 		a.mu.Lock()
 		a.page = p
+		a.upd.needsConfirm = false
 		a.mu.Unlock()
 		return nil
 	case "openLog":

@@ -13,6 +13,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/update"
 )
 
@@ -31,6 +32,7 @@ type fake struct {
 	installErr  error
 	latest      update.Release
 	latestErr   error
+	latestGate  chan struct{} // when set, Latest waits for it to close
 	fetchErr    error
 	fetchGate   chan struct{} // when set, Fetch waits for it to close
 	fetchProg   [][2]int64
@@ -123,6 +125,9 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		},
 		Latest: func(context.Context) (update.Release, error) {
 			f.rec("Latest")
+			if f.latestGate != nil {
+				<-f.latestGate
+			}
 			return f.latest, f.latestErr
 		},
 		Fetch: func(_ context.Context, _ update.Release, dir string, p update.Progress) (string, string, error) {
@@ -545,5 +550,71 @@ func TestSnapshotNeverCallsSlowDeps(t *testing.T) {
 	a.Snapshot()
 	if n != 0 {
 		t.Errorf("Snapshot called a slow dependency %d times", n)
+	}
+}
+
+func TestMusicAppReportsStoredValue(t *testing.T) {
+	for stored, want := range map[string]string{
+		"":             "spotify",
+		"spotify":      "spotify",
+		"Spotify.exe":  "spotify",
+		"any":          "any",
+		" ANY ":        "any",
+		"Company.Play": "spotify", // contains "any" but is not the any mode
+		// A hand-edited app name still selects that app in the media layer,
+		// but the page only offers two choices and shows the first for it.
+		"tidal": "spotify",
+	} {
+		a, _ := newApp(t, newFake(), config.Config{PreferredApp: stored})
+		if got := a.Snapshot().Settings.MusicApp; got != want {
+			t.Errorf("stored %q: reports %q, want %q", stored, got, want)
+		}
+	}
+}
+
+func TestSetMusicAppStoresEmptyForSpotify(t *testing.T) {
+	a, store := newApp(t, newFake(), config.Config{PreferredApp: "any"})
+	if err := a.Do("setMusicApp", raw("spotify")); err != nil || store.Get().PreferredApp != "" {
+		t.Fatalf("%v %q", err, store.Get().PreferredApp)
+	}
+	if err := a.Do("setMusicApp", raw("any")); err != nil || store.Get().PreferredApp != media.AnyApp {
+		t.Fatalf("%v %q", err, store.Get().PreferredApp)
+	}
+}
+
+func TestShowPageClearsNeedsConfirm(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{SetupDone: true})
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	_ = a.Do("startUpdate", nil)
+	if !a.Snapshot().Update.NeedsConfirm {
+		t.Fatal("setup: no confirmation asked")
+	}
+	_ = a.Do("showPage", raw("settings"))
+	if a.Snapshot().Update.NeedsConfirm {
+		t.Error("confirmation survived a page change")
+	}
+}
+
+func TestNeedsConfirmClearsWhenNoLongerLinked(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{SetupDone: true})
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	_ = a.Do("startUpdate", nil)
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Asleep}
+	f.mu.Unlock()
+	if a.Snapshot().Update.NeedsConfirm {
+		t.Error("confirmation shown after the link ended")
+	}
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	if a.Snapshot().Update.NeedsConfirm {
+		t.Error("confirmation came back with the link")
 	}
 }

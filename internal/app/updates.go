@@ -105,7 +105,7 @@ func (a *App) Tick() {
 	}
 	switch {
 	case doAuto:
-		_ = a.beginUpdate()
+		_ = a.beginUpdate(false)
 	case doCheck:
 		_ = a.startCheck(false)
 	}
@@ -113,7 +113,10 @@ func (a *App) Tick() {
 
 func (a *App) startCheck(manual bool) error {
 	return a.begin(func() error {
-		a.upd.state = "checking"
+		// A known newer release stays visible while the check runs.
+		if a.upd.rel == nil || !a.upd.rel.Newer(a.d.Version) {
+			a.upd.state = "checking"
+		}
 		a.upd.err = ""
 		return nil
 	}, func(ctx context.Context) { a.runCheck(ctx, manual) })
@@ -157,7 +160,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 					Text:   fmt.Sprintf("WoWify %s is ready to install", rel.Version),
 					Action: "showPage:updates",
 					Label:  "See what changed",
-				}, rel.Version, false)
+				}, rel.Version, a.toast != nil && a.toast.Action == "") // a toast without an action is only a passing message
 			}
 		case a.notified != rel.Version:
 			a.notified = rel.Version
@@ -182,7 +185,7 @@ func (a *App) setToastLocked(t Toast, version string, force bool) {
 func (a *App) startUpdate(confirmed bool) error {
 	st := a.d.Status()
 	a.mu.Lock()
-	if a.upd.state != "available" {
+	if !a.canUpdateLocked(true) {
 		a.mu.Unlock()
 		return errors.New("there is no update to install")
 	}
@@ -192,12 +195,27 @@ func (a *App) startUpdate(confirmed bool) error {
 		return nil
 	}
 	a.mu.Unlock()
-	return a.beginUpdate()
+	return a.beginUpdate(true)
 }
 
-func (a *App) beginUpdate() error {
+// canUpdateLocked reports whether a release is cached and in a state to
+// install. After a failure only a user's request may try again (retry).
+func (a *App) canUpdateLocked(retry bool) bool {
+	if a.upd.rel == nil {
+		return false
+	}
+	switch a.upd.state {
+	case "available":
+		return true
+	case "failed", "notWritable":
+		return retry
+	}
+	return false
+}
+
+func (a *App) beginUpdate(retry bool) error {
 	return a.begin(func() error {
-		if a.upd.state != "available" || a.upd.rel == nil {
+		if !a.canUpdateLocked(retry) {
 			return errors.New("there is no update to install")
 		}
 		a.upd.state = "downloading"
@@ -207,9 +225,9 @@ func (a *App) beginUpdate() error {
 	}, a.runUpdate)
 }
 
-func (a *App) failUpdate(state string, err error, cleanup func()) {
+func (a *App) failUpdate(state string, err error, suffix string, cleanup func()) {
 	cleanup()
-	text := errText(err)
+	text := errText(err) + suffix
 	a.mu.Lock()
 	a.upd.state, a.upd.err = state, text
 	a.setToastLocked(Toast{Text: text}, "", true)
@@ -231,32 +249,40 @@ func (a *App) runUpdate(ctx context.Context) {
 		if errors.Is(err, update.ErrNotWritable) {
 			state = "notWritable"
 		}
-		a.failUpdate(state, err, cleanup)
+		a.failUpdate(state, err, "", cleanup)
 		return
 	}
 	dir, err := a.d.TempDir()
 	if err != nil {
-		a.failUpdate("failed", err, cleanup)
+		a.failUpdate("failed", err, "", cleanup)
 		return
 	}
 	cleanup = func() { _ = a.d.RemoveAll(dir) }
 
 	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
 	if err != nil {
-		a.failUpdate("failed", err, cleanup)
+		a.failUpdate("failed", err, "", cleanup)
 		return
 	}
 	a.mu.Lock()
 	a.upd.state = "installing"
 	a.mu.Unlock()
+	installed := false
 	if !skipAddon {
-		if _, err := a.d.Install(zip, addonDir); err != nil && !errors.Is(err, addon.ErrDevInstall) {
-			a.failUpdate("failed", err, cleanup)
+		_, err := a.d.Install(zip, addonDir)
+		if err != nil && !errors.Is(err, addon.ErrDevInstall) {
+			a.failUpdate("failed", err, "", cleanup)
 			return
 		}
+		installed = err == nil
 	}
 	if err := a.d.Swap(exe, []string{"-updated"}); err != nil {
-		a.failUpdate("failed", err, cleanup)
+		suffix := ""
+		if installed {
+			a.refresh()
+			suffix = " The addon was already updated."
+		}
+		a.failUpdate("failed", err, suffix, cleanup)
 		return
 	}
 	a.d.Log("update to %s installed", rel.Version)

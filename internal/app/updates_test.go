@@ -367,3 +367,133 @@ func TestTickRefreshesCacheEvery5s(t *testing.T) {
 		t.Error("not refreshed after 5 s")
 	}
 }
+
+func TestUpdateCanBeRetriedAfterFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set   func(*fake)
+		clear func(*fake)
+		state string
+	}{
+		"failed":      {func(f *fake) { f.swapErr = errors.New("busy") }, func(f *fake) { f.swapErr = nil }, "failed"},
+		"notWritable": {func(f *fake) { f.writableErr = update.ErrNotWritable }, func(f *fake) { f.writableErr = nil }, "notWritable"},
+	} {
+		for _, action := range []string{"startUpdate", "confirmUpdate"} {
+			t.Run(name+"/"+action, func(t *testing.T) {
+				f := newFake()
+				tc.set(f)
+				a := availableApp(t, f, config.Config{})
+				_ = a.Do("startUpdate", nil)
+				a.wait()
+				if s := a.Snapshot(); s.Update.State != tc.state {
+					t.Fatalf("setup: state %q", s.Update.State)
+				}
+				tc.clear(f)
+				if err := a.Do(action, nil); err != nil {
+					t.Fatalf("retry refused: %v", err)
+				}
+				a.wait()
+				if f.quits != 1 {
+					t.Errorf("retry did not finish: %s", f.order())
+				}
+			})
+		}
+	}
+}
+
+func TestFailedAutoUpdateIsNotRetriedByTick(t *testing.T) {
+	f := newFake()
+	f.status = engine.Status{Phase: engine.Asleep}
+	f.fetchErr = errors.New("offline")
+	a, _ := newApp(t, f, config.Config{AutoUpdate: true})
+	a.Tick() // checks
+	a.wait()
+	a.Tick() // tries once
+	a.wait()
+	if f.count("Fetch") != 1 || a.Snapshot().Update.State != "failed" {
+		t.Fatalf("setup: %s state %q", f.order(), a.Snapshot().Update.State)
+	}
+	for range 5 {
+		a.Tick()
+		a.wait()
+	}
+	if f.count("Fetch") != 1 || f.count("Latest") != 1 {
+		t.Errorf("retried by itself: %s", f.order())
+	}
+}
+
+func TestCheckKeepsKnownReleaseAvailable(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{})
+	f.latestGate = make(chan struct{})
+	if err := a.Do("checkUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	s := a.Snapshot()
+	if s.Update.State != "available" || s.Update.Version != "2.0.0" {
+		t.Errorf("while checking: %+v", s.Update)
+	}
+	close(f.latestGate)
+	a.wait()
+	if a.Snapshot().Update.State != "available" {
+		t.Error("lost after the check")
+	}
+
+	// With nothing known yet the page may show the check.
+	g := newFake()
+	g.latestGate = make(chan struct{})
+	b, _ := newApp(t, g, config.Config{})
+	_ = b.Do("checkUpdate", nil)
+	if st := b.Snapshot().Update.State; st != "checking" {
+		t.Errorf("first check shows %q", st)
+	}
+	close(g.latestGate)
+	b.wait()
+}
+
+func TestAddonUpdatedThenSwapFailed(t *testing.T) {
+	f := newFake()
+	f.swapErr = errors.New("cannot start new version")
+	a := availableApp(t, f, config.Config{})
+	if a.Snapshot().Addon.State != "missing" {
+		t.Fatal("setup: addon not missing")
+	}
+	f.mu.Lock()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.mu.Unlock()
+	_ = a.Do("startUpdate", nil)
+	a.wait()
+	s := a.Snapshot()
+	if s.Update.State != "failed" || !strings.HasSuffix(s.Update.Error, ". The addon was already updated.") {
+		t.Errorf("update = %+v", s.Update)
+	}
+	if s.Addon.State != "ok" {
+		t.Errorf("addon cache not refreshed: %q", s.Addon.State)
+	}
+
+	// A failed install says nothing about the addon.
+	g := newFake()
+	g.installErr = errors.New("file is locked")
+	b := availableApp(t, g, config.Config{})
+	_ = b.Do("startUpdate", nil)
+	b.wait()
+	if e := b.Snapshot().Update.Error; strings.Contains(e, "already updated") {
+		t.Errorf("error = %q", e)
+	}
+}
+
+func TestUpdateToastReplacesToastWithoutAction(t *testing.T) {
+	f := newFake()
+	f.windowOpen = true
+	f.installErr = errors.New("disk is full")
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("installAddon", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Toast == nil || s.Toast.Action != "" {
+		t.Fatalf("setup: toast %+v", s.Toast)
+	}
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Toast == nil || s.Toast.Action != "showPage:updates" {
+		t.Errorf("toast = %+v", s.Toast)
+	}
+}
