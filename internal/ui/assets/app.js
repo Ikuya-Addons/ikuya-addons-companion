@@ -17,6 +17,20 @@
   function show(node, on) { node.hidden = !on; }
   function setText(node, text) { if (node.textContent !== text) { node.textContent = text; } }
 
+  // Restarts a CSS animation class on a node.
+  function replay(node, cls) {
+    node.classList.remove(cls);
+    void node.offsetWidth;
+    node.classList.add(cls);
+  }
+  // Sets text and, when it replaces earlier text, lets the new text ease in.
+  function swapText(node, text) {
+    if (node.textContent === text) { return; }
+    var had = node.textContent !== '';
+    node.textContent = text;
+    if (had && ready) { replay(node, 'swap'); }
+  }
+
   // ---- fixtures: canned snapshots shaped like the Go Snapshot, for checking the page in any browser ----
 
   function baseSnapshot() {
@@ -80,6 +94,9 @@
   var fixtureState = null;
   var notices = false;
   var reportedTheme = '';
+  var ready = false;        // the first snapshot has been drawn
+  var lastView = '';        // the page on screen, so only a real change animates
+  var toastSwap = 0;
 
   function send(action, arg) {
     if (!bridge) { fixtureAction(action, arg); return; }
@@ -156,8 +173,9 @@
     last = s;
     applyTheme(s);
     root.setAttribute('data-field', s.flowing ? 'on' : 'off');
-    setText($('headline'), s.headline || 'WoWify');
-    setText($('sub'), s.sub || '');
+    root.setAttribute('data-linked', s.linked ? 'on' : 'off');
+    swapText($('headline'), s.headline || 'WoWify');
+    swapText($('sub'), s.sub || '');
 
     var page = s.setupDone ? s.page : 'setup';
     if (forcedPage && fixtureName) { page = forcedPage; }
@@ -175,11 +193,35 @@
     show($('p-notices'), notices);
     show($('nav'), !!s.setupDone && !notices);
 
+    var view = notices ? 'notices' : page;
+    if (view !== lastView) {
+      if (ready) {
+        var shown = notices ? $('p-notices') : document.querySelector('.sect[data-page="' + page + '"]');
+        if (shown) { replay(shown, 'enter'); }
+      }
+      lastView = view;
+    }
+    placeNavBar();
+
     renderSetup(s);
     renderSettings(s);
     renderUpdates(s);
     renderToast(s);
     reportTheme(s);
+    if (!ready) { ready = true; root.setAttribute('data-ready', ''); }
+  }
+
+  // Moves the bar under the current page's name. The first placement does not
+  // animate; later ones slide.
+  function placeNavBar() {
+    var nav = $('nav');
+    if (nav.hidden) { return; }
+    var cur = nav.querySelector('.navbtn[aria-current="page"]');
+    nav.style.setProperty('--nav-x', (cur ? cur.offsetLeft : 0) + 'px');
+    nav.style.setProperty('--nav-w', (cur ? cur.offsetWidth : 0) + 'px');
+    if (!nav.classList.contains('live')) {
+      requestAnimationFrame(function () { nav.classList.add('live'); });
+    }
   }
 
   function setFolderValue(input, value) {
@@ -300,9 +342,14 @@
 
     var meter = $('upd-meter');
     var progress = state === 'downloading' || state === 'installing';
-    show(meter, progress);
-    if (progress) {
-      var p = state === 'installing' ? 1 : (u.total > 0 ? Math.max(0, Math.min(1, u.done / u.total)) : 0);
+    var busy = state === 'checking' || (state === 'downloading' && !(u.total > 0));
+    show(meter, progress || busy);
+    if (busy) {
+      meter.setAttribute('data-busy', '');
+      meter.removeAttribute('aria-valuenow');
+    } else if (progress) {
+      meter.removeAttribute('data-busy');
+      var p = state === 'installing' ? 1 : Math.max(0, Math.min(1, u.done / u.total));
       meter.style.setProperty('--p', String(p));
       meter.setAttribute('aria-valuenow', String(Math.round(p * 100)));
     }
@@ -323,6 +370,18 @@
     var key = t ? JSON.stringify([t.text, t.action, t.label, !s.toast]) : '';
     if (host.getAttribute('data-key') === key) { return; }
     host.setAttribute('data-key', key);
+    // The old toast leaves before the new one arrives.
+    if (toastSwap) { clearTimeout(toastSwap); toastSwap = 0; }
+    var old = host.firstChild;
+    if (old) {
+      old.classList.add('out');
+      toastSwap = setTimeout(function () { toastSwap = 0; placeToast(host, t, s); }, 160);
+    } else {
+      placeToast(host, t, s);
+    }
+  }
+
+  function placeToast(host, t, s) {
     host.textContent = '';
     if (!t) { return; }
     var bar = document.createElement('div');
