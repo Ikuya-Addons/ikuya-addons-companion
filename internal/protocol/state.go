@@ -42,10 +42,6 @@ const MaxTextBytes = 120
 
 const ellipsis = "…"
 
-// clip returns s cut to at most MaxTextBytes bytes, ending in an ellipsis when
-// it was cut. The cut never splits a UTF-8 sequence.
-func clip(s string) string { return clipTo(s, MaxTextBytes) }
-
 // clipTo is clip with the limit as a parameter.
 func clipTo(s string, limit int) string {
 	if len(s) <= limit {
