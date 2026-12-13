@@ -120,6 +120,7 @@ type Deps struct {
 // pendingRequest is a request waiting for an answer.
 type pendingRequest struct {
 	slot    uint32
+	queue   bool      // asks for the queue rather than the state
 	first   time.Time // first capture of this request
 	retryAt time.Time // not before this after a failed write
 }
@@ -459,6 +460,9 @@ func (e *Engine) state(now time.Time) protocol.State {
 	st := e.player.State(now)
 	if st != (protocol.State{}) {
 		st.ArtSlot = e.coverSlot(now)
+		// A new revision changes the state, so the sender sends it in full and
+		// the addon learns the queue is worth asking for.
+		_, st.QueueRev = e.player.Queue()
 	}
 	return st
 }

@@ -1499,3 +1499,218 @@ func TestPhaseStringOutOfRange(t *testing.T) {
 		t.Fatal("Linked")
 	}
 }
+
+// ---- queue ----
+
+func queueRequestPx(slot uint32) []color.RGBA {
+	return stripPx(protocol.MsgQueueRequest, 1, u32(slot))
+}
+
+func longQueue(n int) []protocol.QueueTrack {
+	q := make([]protocol.QueueTrack, n)
+	for i := range q {
+		q[i] = protocol.QueueTrack{Title: strings.Repeat("T", 40), Artist: strings.Repeat("A", 30), DurationMs: uint32(180000 + i)}
+	}
+	return q
+}
+
+// queueFonts is what the slot files of a queue answer must hold.
+func queueFonts(slot, nonce uint32, seq byte, rev uint8, tracks []protocol.QueueTrack) [][]byte {
+	frames := protocol.Encode(protocol.MsgQueue, seq, protocol.EncodeQueue(rev, tracks))
+	out := make([][]byte, len(frames))
+	for k, f := range frames {
+		out[k] = link.BuildFont(protocol.SlotBody(protocol.SlotKindFrame, uint16(slot+uint32(k)), nonce, f))
+	}
+	return out
+}
+
+// block makes slot unwritable until unblock.
+func (r *rig) block(n uint32) {
+	p := filepath.Join(r.dir, link.SlotName(n))
+	if err := os.Remove(p); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) unblock(n uint32) {
+	p := filepath.Join(r.dir, link.SlotName(n))
+	if err := os.Remove(p); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestEngineAnswersQueueRequest(t *testing.T) {
+	r := newRig(t)
+	r.player.queue, r.player.queueRev = longQueue(2), 3
+	r.link(nonceA)
+	r.see(win1, queueRequestPx(1))
+	if !bytes.Equal(r.slotBytes(1), queueFonts(1, nonceA, 0, 3, r.player.queue)[0]) {
+		t.Fatal("slot 1 does not hold the encoded queue")
+	}
+	if r.logged("slot=1 kind=queue") != 1 {
+		t.Fatalf("log: %q", r.logs)
+	}
+}
+
+func TestEngineQueueAnswerSpansSlotsAndAdvancesHighest(t *testing.T) {
+	r := newRig(t)
+	r.player.queue, r.player.queueRev = longQueue(10), 4
+	r.link(nonceA)
+	want := queueFonts(2, nonceA, 0, 4, r.player.queue)
+	if len(want) < 3 {
+		t.Fatalf("test queue fits in %d chunks", len(want))
+	}
+	r.see(win1, queueRequestPx(2))
+	for k, w := range want {
+		if !bytes.Equal(r.slotBytes(2+uint32(k)), w) {
+			t.Fatalf("chunk %d is not in slot %d", k, 2+k)
+		}
+	}
+	last := 2 + uint32(len(want)) - 1
+	if r.e.highest != last {
+		t.Fatalf("highest %d, want %d", r.e.highest, last)
+	}
+	// A request for a slot inside the span must not overwrite a chunk.
+	r.see(win1, requestPx(3))
+	if !bytes.Equal(r.slotBytes(3), want[1]) || r.logged("slot=3") != 0 {
+		t.Fatalf("a slot inside the queue answer was reused: %q", r.logs)
+	}
+	r.see(win1, requestPx(last+1))
+	if r.logged("kind=full") != 1 {
+		t.Fatalf("the slot after the span was not answered: %q", r.logs)
+	}
+}
+
+func TestEngineStateCarriesQueueRevAndRevChangeForcesFull(t *testing.T) {
+	r := newRig(t)
+	r.player.queueRev = 2
+	r.link(nonceA)
+	r.see(win1, requestPx(1))
+	want := r.player.state
+	want.QueueRev = 2
+	if !bytes.Equal(r.slotBytes(1), fullFont(1, nonceA, 0, want)) {
+		t.Fatal("the first state does not carry the queue revision")
+	}
+	r.advance(50 * time.Millisecond)
+	r.see(win1, requestPx(2))
+	if r.logged("slot=2 kind=nochange") != 1 {
+		t.Fatalf("an unchanged revision was resent: %q", r.logs)
+	}
+	r.player.queueRev = 3
+	r.advance(50 * time.Millisecond)
+	r.see(win1, requestPx(3))
+	want.QueueRev = 3
+	if r.logged("slot=3 kind=full") != 1 || !bytes.Equal(r.slotBytes(3), fullFont(3, nonceA, 1, want)) {
+		t.Fatalf("a new revision was not sent in full: %q", r.logs)
+	}
+}
+
+func TestEngineQueueAnswerLeavesSenderMemory(t *testing.T) {
+	r := newRig(t)
+	r.answeredOnce()
+	r.player.queue, r.player.queueRev = longQueue(1), 0
+	r.see(win1, queueRequestPx(2))
+	r.advance(50 * time.Millisecond)
+	r.see(win1, requestPx(3))
+	if r.logged("slot=3 kind=nochange") != 1 {
+		t.Fatalf("a queue answer disturbed the state sender: %q", r.logs)
+	}
+}
+
+func TestEngineNoQueueSourceAnswersEmpty(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.see(win1, queueRequestPx(1))
+	if !bytes.Equal(r.slotBytes(1), queueFonts(1, nonceA, 0, 0, nil)[0]) {
+		t.Fatal("expected rev 0, count 0")
+	}
+}
+
+func TestEngineQueueRequestIgnoresSlotAlreadyUsed(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.see(win1, queueRequestPx(1))
+	r.clear(1)
+	r.see(win1, queueRequestPx(1))
+	if r.written(1) {
+		t.Fatal("an answered slot was answered again")
+	}
+}
+
+func TestEngineRequestKindsReplaceEachOtherBySlot(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.block(2)
+	r.see(win1, requestPx(2)) // pending state request that cannot be written
+	r.see(win1, queueRequestPx(3))
+	if r.logged("slot=3 kind=queue") != 1 {
+		t.Fatalf("the queue request did not replace the state request: %q", r.logs)
+	}
+	r.unblock(2)
+	r.advance(AnswerRetry)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	if r.written(2) {
+		t.Fatal("the replaced state request was still answered")
+	}
+	r.block(4)
+	r.see(win1, queueRequestPx(4)) // pending queue request that cannot be written
+	r.see(win1, requestPx(5))
+	if r.logged("slot=5 kind=full") != 1 {
+		t.Fatalf("the state request did not replace the queue request: %q", r.logs)
+	}
+}
+
+func TestEngineQueueAnswerRetriesAfterFailedWrite(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.block(1)
+	r.see(win1, queueRequestPx(1))
+	if r.logged("failed") != 1 {
+		t.Fatalf("log: %q", r.logs)
+	}
+	r.unblock(1)
+	r.see(win1, queueRequestPx(1))
+	if r.written(1) {
+		t.Fatal("retried before AnswerRetry elapsed")
+	}
+	r.advance(AnswerRetry)
+	r.see(win1, queueRequestPx(1))
+	if !r.written(1) || r.logged("slot=1 kind=queue") != 1 {
+		t.Fatalf("not answered after the write recovered: %q", r.logs)
+	}
+}
+
+func TestEngineQueueAnswerDoesNotWaitForCommand(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.see(win1, commandPx(1, protocol.Command{ID: protocol.CmdNext}))
+	r.see(win1, queueRequestPx(1))
+	if !r.written(1) {
+		t.Fatal("a queue answer waited for the command to settle")
+	}
+}
+
+func TestEngineLikeReachesPlayerAndSettlesLikeShuffle(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	like := protocol.Command{ID: protocol.CmdLike, Arg: 1}
+	r.see(win1, commandPx(1, like))
+	if len(r.player.cmds) != 1 || r.player.cmds[0] != like {
+		t.Fatalf("player got %v", r.player.cmds)
+	}
+	r.see(win1, requestPx(1))
+	if r.written(1) {
+		t.Fatal("answered before the command settled")
+	}
+	r.player.tick()
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	if !r.written(1) {
+		t.Fatal("not answered once the player reported")
+	}
+}

@@ -74,15 +74,15 @@ func (e *Engine) poll(w wow.Window, now time.Time) {
 	switch m.Type {
 	case protocol.MsgHello:
 		e.onHello(w, m, now)
-	case protocol.MsgRequest, protocol.MsgCommand:
+	case protocol.MsgRequest, protocol.MsgQueueRequest, protocol.MsgCommand:
 		if !e.linked || w.HWND != e.hwnd {
 			return // no hello adopted for this window: no nonce, nothing to act on
 		}
 		e.lastFrame = now
-		if m.Type == protocol.MsgRequest {
-			e.onRequest(m, now)
-		} else {
+		if m.Type == protocol.MsgCommand {
 			e.onCommand(m, now)
+		} else {
+			e.onRequest(m, now, m.Type == protocol.MsgQueueRequest)
 		}
 	}
 }

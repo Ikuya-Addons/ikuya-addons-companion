@@ -8,10 +8,10 @@ import (
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
-// onRequest records a request for a slot not answered yet. A repeat of the
-// pending slot keeps its first-capture time; a different slot replaces it (the
-// addon has moved on).
-func (e *Engine) onRequest(m link.StripMessage, now time.Time) {
+// onRequest records a request for a slot not answered yet, for the state or
+// (queue) for the queue. A repeat of the pending slot keeps its first-capture
+// time; a different slot replaces it whatever its kind (the addon has moved on).
+func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 	slot, err := link.ParseRequest(m.Payload)
 	if err != nil {
 		e.logLimited(now, "req:"+err.Error(), "engine: request: %v", err)
@@ -23,13 +23,17 @@ func (e *Engine) onRequest(m link.StripMessage, now time.Time) {
 	if e.pending != nil && e.pending.slot == slot {
 		return
 	}
-	e.pending = &pendingRequest{slot: slot, first: now}
+	e.pending = &pendingRequest{slot: slot, queue: queue, first: now}
 }
 
 // servePending answers the pending request unless a command is still settling.
 func (e *Engine) servePending(now time.Time) {
 	p := e.pending
 	if p == nil || !e.linked {
+		return
+	}
+	if p.queue {
+		e.serveQueue(p, now) // a queue is not a function of a command's outcome
 		return
 	}
 	if e.player != nil && e.cmdWait {
@@ -75,6 +79,39 @@ func (e *Engine) servePending(now time.Time) {
 		// state written this late was probably never read. Send it again in
 		// full next time rather than trust that it arrived.
 		e.sender.Forget()
+		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
+	}
+	if err := e.w.Sweep(SweepKeep); err != nil {
+		e.d.Log("engine: sweep: %v", err)
+	}
+}
+
+// serveQueue answers a queue request with the player's current queue, or with
+// an empty one at revision 0 when there is no queue source. It leaves the state
+// sender alone: the queue travels beside the state, not in it.
+func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
+	if now.Before(p.retryAt) {
+		return
+	}
+	var tracks []protocol.QueueTrack
+	var rev uint8
+	if e.player != nil {
+		tracks, rev = e.player.Queue()
+	}
+	body := protocol.EncodeQueue(rev, tracks)
+	if err := e.w.Send(p.slot, protocol.MsgQueue, body); err != nil {
+		p.retryAt = now.Add(AnswerRetry)
+		e.logLimited(now, fmt.Sprintf("ans:%d", p.slot), "engine: answer slot=%d failed: %v", p.slot, err)
+		return
+	}
+	// A long queue takes consecutive slots; the addon cannot ask inside them.
+	last := p.slot + uint32(len(protocol.Encode(protocol.MsgQueue, 0, body))) - 1
+	e.highest, e.pending = last, nil
+	took := e.d.Now().Sub(p.first)
+	if e.d.Trace != nil {
+		e.d.Trace("engine: answer slot=%d kind=queue ms=%d", p.slot, took.Milliseconds())
+	}
+	if took > LateAnswer {
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
