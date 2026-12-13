@@ -1,0 +1,375 @@
+package art
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func solid(w, h int, c color.RGBA) *image.RGBA {
+	m := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := 0; i < len(m.Pix); i += 4 {
+		m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = c.R, c.G, c.B, c.A
+	}
+	return m
+}
+
+func pngBytes(t *testing.T, m image.Image) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, m); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func cover(t *testing.T, r byte) []byte {
+	return pngBytes(t, solid(40, 40, color.RGBA{r, 20, 30, 255}))
+}
+
+func TestEncodeTGA(t *testing.T) {
+	m := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	copy(m.Pix, []byte{1, 2, 3, 255, 4, 5, 6, 255})
+	got := EncodeTGA(m)
+	want := []byte{
+		0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		2, 0, 1, 0, 32, 0x28, // 2x1, 32 bit, top-left origin, 8 alpha bits
+		3, 2, 1, 255, 6, 5, 4, 255, // BGRA
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got % x\nwant % x", got, want)
+	}
+}
+
+func TestSquareCropsTheCentreAndAverages(t *testing.T) {
+	// 256 wide, 128 high: left quarter red, right quarter blue, middle green.
+	// The centre square is the green part.
+	m := image.NewRGBA(image.Rect(0, 0, 256, 128))
+	for y := 0; y < 128; y++ {
+		for x := 0; x < 256; x++ {
+			c := color.RGBA{0, 200, 0, 255}
+			if x < 64 {
+				c = color.RGBA{200, 0, 0, 255}
+			} else if x >= 192 {
+				c = color.RGBA{0, 0, 200, 255}
+			}
+			m.SetRGBA(x, y, c)
+		}
+	}
+	out := Square(m)
+	if out.Bounds() != image.Rect(0, 0, Size, Size) {
+		t.Fatalf("bounds %v", out.Bounds())
+	}
+	for _, p := range []image.Point{{0, 0}, {Size - 1, 0}, {0, Size - 1}, {Size - 1, Size - 1}, {Size / 2, Size / 2}} {
+		if got := out.RGBAAt(p.X, p.Y); got != (color.RGBA{0, 200, 0, 255}) {
+			t.Fatalf("pixel %v = %v", p, got)
+		}
+	}
+}
+
+func TestSquareAveragesWhenShrinking(t *testing.T) {
+	// A 256x256 checkerboard of single pixels averages to mid grey at 128.
+	m := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 256; x++ {
+			v := byte(0)
+			if (x+y)%2 == 0 {
+				v = 200
+			}
+			m.SetRGBA(x, y, color.RGBA{v, v, v, 255})
+		}
+	}
+	got := Square(m).RGBAAt(17, 90)
+	if got != (color.RGBA{100, 100, 100, 255}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSquareEnlargesSmallAndOffsetImages(t *testing.T) {
+	m := image.NewRGBA(image.Rect(10, 10, 13, 13)) // bounds not at the origin
+	for i := 0; i < len(m.Pix); i += 4 {
+		copy(m.Pix[i:], []byte{9, 8, 7, 255})
+	}
+	out := Square(m)
+	if got := out.RGBAAt(Size-1, Size-1); got != (color.RGBA{9, 8, 7, 255}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSquareMakesTransparentPixelsOpaque(t *testing.T) {
+	m := image.NewNRGBA(image.Rect(0, 0, 4, 4)) // fully transparent
+	if a := Square(m).RGBAAt(1, 1).A; a != 255 {
+		t.Fatalf("alpha %d", a)
+	}
+}
+
+func TestDecode(t *testing.T) {
+	src := solid(8, 8, color.RGBA{10, 20, 30, 255})
+	var j bytes.Buffer
+	if err := jpeg.Encode(&j, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"png": pngBytes(t, src), "jpeg": j.Bytes()} {
+		m, err := Decode(data)
+		if err != nil || m.Bounds().Dx() != 8 {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for name, data := range map[string][]byte{"empty": nil, "junk": []byte("not an image at all")} {
+		if _, err := Decode(data); err == nil {
+			t.Fatalf("%s decoded", name)
+		}
+	}
+	// A header that claims an enormous picture is refused before any pixel
+	// buffer is allocated.
+	huge := pngBytes(t, solid(1, 1, color.RGBA{}))
+	copy(huge[16:24], []byte{0, 0, 0x40, 0, 0, 0, 0x40, 0}) // 16384 x 16384
+	if _, err := Decode(huge); err == nil {
+		t.Fatal("oversized image decoded")
+	}
+}
+
+// store returns a store on a fresh pool for which nonce 1 is the game's load.
+func store(t *testing.T) (*Store, string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "art")
+	s := Open(dir)
+	if _, err := s.EnsurePool(); err != nil {
+		t.Fatal(err)
+	}
+	return s, dir
+}
+
+// visible returns a store whose pool the game can already see under nonce.
+func visible(t *testing.T, nonce uint32) (*Store, string) {
+	t.Helper()
+	s, dir := store(t)
+	s.OnHello(nonce - 1) // the load that was running when the pool was made
+	s.OnHello(nonce)
+	if s.NeedsReload() {
+		t.Fatal("still needs a reload after a second nonce")
+	}
+	return s, dir
+}
+
+func TestEnsurePoolCreatesPlaceholdersOnce(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "art")
+	s := Open(dir)
+	created, err := s.EnsurePool()
+	if err != nil || created != PoolSize {
+		t.Fatalf("created %d, %v", created, err)
+	}
+	first, err := os.ReadFile(filepath.Join(dir, "a001.tga"))
+	if err != nil || len(first) != 18+4 {
+		t.Fatalf("placeholder: %d bytes, %v", len(first), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a255.tga")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a256.tga")); err == nil {
+		t.Fatal("a256 exists")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a001.tga"), []byte("cover"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created, err = Open(dir).EnsurePool()
+	if err != nil || created != 0 {
+		t.Fatalf("second run created %d, %v", created, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a001.tga")); string(b) != "cover" {
+		t.Fatal("an existing file was rewritten")
+	}
+}
+
+func TestEnsurePoolFillsGaps(t *testing.T) {
+	s, dir := visible(t, 5)
+	if err := os.Remove(filepath.Join(dir, "a009.tga")); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.EnsurePool()
+	if err != nil || created != 1 {
+		t.Fatalf("created %d, %v", created, err)
+	}
+	if !s.NeedsReload() {
+		t.Fatal("a file made while the game runs needs a reload")
+	}
+}
+
+func TestNewPoolNeedsADifferentNonce(t *testing.T) {
+	s, _ := store(t)
+	if !s.NeedsReload() {
+		t.Fatal("a new pool with no hello yet does not need a reload")
+	}
+	s.OnHello(7)
+	if !s.NeedsReload() || s.Slot(cover(t, 1), 1) != 0 {
+		t.Fatal("the load that was running when the pool was made got a slot")
+	}
+	s.OnHello(7)
+	if !s.NeedsReload() {
+		t.Fatal("the same nonce again cleared the reload")
+	}
+	s.OnHello(8)
+	if s.NeedsReload() {
+		t.Fatal("a new nonce still needs a reload")
+	}
+	if got := s.Slot(cover(t, 1), 1); got != 1 {
+		t.Fatalf("slot %d", got)
+	}
+}
+
+func TestNeedsReloadSurvivesARestart(t *testing.T) {
+	s, dir := store(t)
+	s2 := Open(dir) // restarted before any hello
+	if _, err := s2.EnsurePool(); err != nil {
+		t.Fatal(err)
+	}
+	if !s2.NeedsReload() {
+		t.Fatal("restart forgot the new pool")
+	}
+	s2.OnHello(7)
+	s3 := Open(dir) // restarted again, same game load
+	s3.EnsurePool()
+	s3.OnHello(7)
+	if !s3.NeedsReload() || s3.Slot(cover(t, 1), 1) != 0 {
+		t.Fatal("restart forgot which load cannot see the pool")
+	}
+	s3.OnHello(9)
+	if s3.NeedsReload() || s3.Slot(cover(t, 1), 1) != 1 {
+		t.Fatal("a reload did not enable art")
+	}
+	_ = s
+}
+
+func TestSlotsAreHandedOutInOrderAndReusedPerImage(t *testing.T) {
+	s, dir := visible(t, 5)
+	a, b := cover(t, 1), cover(t, 2)
+	if got := s.Slot(a, 1); got != 1 {
+		t.Fatalf("first %d", got)
+	}
+	if got := s.Slot(a, 1); got != 1 {
+		t.Fatalf("same generation %d", got)
+	}
+	if got := s.Slot(b, 2); got != 2 {
+		t.Fatalf("second %d", got)
+	}
+	if got := s.Slot(a, 3); got != 1 {
+		t.Fatalf("first again %d", got)
+	}
+	if got := s.Slot(nil, 4); got != 0 {
+		t.Fatalf("no cover %d", got)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "a002.tga"))
+	if err != nil || len(data) != 18+Size*Size*4 {
+		t.Fatalf("a002: %d bytes, %v", len(data), err)
+	}
+	if data[18] != 30 || data[19] != 20 || data[20] != 2 || data[21] != 255 {
+		t.Fatalf("a002 first pixel % d", data[18:22])
+	}
+}
+
+func TestUndecodableCoverIsNoArtAndCostsNoSlot(t *testing.T) {
+	s, _ := visible(t, 5)
+	if got := s.Slot([]byte("junk"), 1); got != 0 {
+		t.Fatalf("junk %d", got)
+	}
+	if got := s.Slot(cover(t, 1), 2); got != 1 {
+		t.Fatalf("next %d", got)
+	}
+}
+
+func TestNewNonceStartsAgainSameNonceContinues(t *testing.T) {
+	s, dir := visible(t, 5)
+	s.Slot(cover(t, 1), 1)
+	s.Slot(cover(t, 2), 2)
+	s.OnHello(5) // relink, same load
+	if got := s.Slot(cover(t, 3), 3); got != 3 {
+		t.Fatalf("after a relink %d", got)
+	}
+
+	r := Open(dir) // the companion restarted, the game did not reload
+	if _, err := r.EnsurePool(); err != nil {
+		t.Fatal(err)
+	}
+	r.OnHello(5)
+	if got := r.Slot(cover(t, 1), 1); got != 4 {
+		t.Fatalf("after a restart a cached slot was reused: %d", got)
+	}
+
+	r.OnHello(6) // /reload
+	if got := r.Slot(cover(t, 9), 2); got != 1 {
+		t.Fatalf("after a reload %d", got)
+	}
+}
+
+func TestPoolRunsOut(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := 1; i <= PoolSize; i++ {
+		m := solid(4, 4, color.RGBA{byte(i), byte(i >> 8), 77, 255})
+		if got := s.Slot(pngBytes(t, m), uint64(i)); got != byte(i) {
+			t.Fatalf("cover %d got slot %d", i, got)
+		}
+	}
+	if got := s.Slot(cover(t, 200), 999); got != 0 {
+		t.Fatalf("cover 256 got slot %d", got)
+	}
+	if got := s.Slot(pngBytes(t, solid(4, 4, color.RGBA{3, 0, 77, 255})), 1000); got != 3 {
+		t.Fatalf("a known cover got slot %d", got)
+	}
+}
+
+func TestBeforeAnyHelloThereIsNoSlot(t *testing.T) {
+	s, dir := visible(t, 5)
+	r := Open(dir)
+	r.EnsurePool()
+	if got := r.Slot(cover(t, 1), 1); got != 0 {
+		t.Fatalf("slot %d with no hello", got)
+	}
+	_ = s
+}
+
+func TestCorruptIndexIsTreatedAsANewPool(t *testing.T) {
+	s, dir := visible(t, 5)
+	s.Slot(cover(t, 1), 1)
+	if err := os.WriteFile(filepath.Join(dir, indexName), []byte("\x00garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := Open(dir)
+	r.EnsurePool()
+	r.OnHello(5)
+	// What the game has cached is unknown, so this load gets no art.
+	if !r.NeedsReload() || r.Slot(cover(t, 2), 1) != 0 {
+		t.Fatal("art enabled on an unreadable index")
+	}
+	r.OnHello(6)
+	if r.NeedsReload() || r.Slot(cover(t, 2), 1) != 1 {
+		t.Fatal("a reload did not recover")
+	}
+}
+
+func TestWriteFailureGivesNoSlotAndIsRetried(t *testing.T) {
+	s, dir := visible(t, 5)
+	path := filepath.Join(dir, "a001.tga")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil { // a directory cannot be written as a file
+		t.Fatal(err)
+	}
+	if got := s.Slot(cover(t, 1), 1); got != 0 {
+		t.Fatalf("slot %d for an unwritten file", got)
+	}
+	if s.Err() == nil {
+		t.Fatal("no error reported")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Slot(cover(t, 1), 2); got == 0 {
+		t.Fatal("not retried on the next cover")
+	}
+}
