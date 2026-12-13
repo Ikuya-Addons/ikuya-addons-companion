@@ -4,6 +4,7 @@
 package media
 
 import (
+	"strings"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/protocol"
@@ -20,6 +21,13 @@ type Player interface {
 	// player was set up to make of the app's picture (see smtc.New). The slice
 	// must not be modified. It never blocks.
 	Cover() (image []byte, generation uint64)
+	// Queue returns the upcoming tracks and a number that changes when they
+	// do; nil and 0 when this source has no queue. The slice must not be
+	// modified. It never blocks.
+	Queue() (tracks []protocol.QueueTrack, rev uint8)
+	// AppID is the app id of the session this player follows, empty when
+	// there is none. It never blocks.
+	AppID() string
 	// Changes ticks after any change. Ticks are coalesced and the sender never
 	// blocks.
 	Changes() <-chan struct{}
@@ -35,4 +43,10 @@ type SessionInfo struct {
 	AppID      string
 	Playing    bool
 	LastPlayed time.Time
+}
+
+// IsSpotify reports whether appID names Spotify, by the same
+// case-insensitive substring rule Select uses for its default preference.
+func IsSpotify(appID string) bool {
+	return strings.Contains(strings.ToLower(appID), "spotify")
 }

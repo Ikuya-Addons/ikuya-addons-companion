@@ -64,6 +64,9 @@ type fakePlayer struct {
 
 	cover    []byte
 	coverGen uint64
+	queue    []protocol.QueueTrack
+	queueRev uint8
+	appID    string
 }
 
 // fakeCovers stands in for art.Store: slot is the answer for any cover.
@@ -97,7 +100,9 @@ func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
 
 func newFakePlayer() *fakePlayer { return &fakePlayer{ch: make(chan struct{}, 1)} }
 
-func (p *fakePlayer) Cover() ([]byte, uint64) { return p.cover, p.coverGen }
+func (p *fakePlayer) Queue() ([]protocol.QueueTrack, uint8) { return p.queue, p.queueRev }
+func (p *fakePlayer) AppID() string                         { return p.appID }
+func (p *fakePlayer) Cover() ([]byte, uint64)               { return p.cover, p.coverGen }
 
 func (p *fakePlayer) State(time.Time) protocol.State { return p.state }
 func (p *fakePlayer) Changes() <-chan struct{}       { return p.ch }

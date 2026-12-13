@@ -118,6 +118,19 @@ func (p *player) Cover() ([]byte, uint64) {
 	return p.cover, p.coverGen
 }
 
+// Queue has no source here: the system media session carries no queue.
+func (p *player) Queue() ([]protocol.QueueTrack, uint8) { return nil, 0 }
+
+// AppID is the selected session's app id, published with the snapshot.
+func (p *player) AppID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.snap.present {
+		return ""
+	}
+	return p.snap.source
+}
+
 func durationMs(d time.Duration) uint32 {
 	if d <= 0 {
 		return 0

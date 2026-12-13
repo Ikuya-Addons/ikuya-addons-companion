@@ -1,0 +1,222 @@
+package media
+
+import (
+	"math/rand"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+type fakeSrc struct {
+	state    protocol.State
+	cover    []byte
+	coverGen uint64
+	queue    []protocol.QueueTrack
+	rev      uint8
+	appID    string
+	cmds     []protocol.Command
+	closed   int
+	ch       chan struct{}
+}
+
+func newSrc() *fakeSrc { return &fakeSrc{ch: make(chan struct{}, 1)} }
+
+func (f *fakeSrc) State(time.Time) protocol.State        { return f.state }
+func (f *fakeSrc) Cover() ([]byte, uint64)               { return f.cover, f.coverGen }
+func (f *fakeSrc) Queue() ([]protocol.QueueTrack, uint8) { return f.queue, f.rev }
+func (f *fakeSrc) AppID() string                         { return f.appID }
+func (f *fakeSrc) Changes() <-chan struct{}              { return f.ch }
+func (f *fakeSrc) Close() error                          { f.closed++; return nil }
+func (f *fakeSrc) Do(c protocol.Command) error           { f.cmds = append(f.cmds, c); return nil }
+func (f *fakeSrc) tick() {
+	select {
+	case f.ch <- struct{}{}:
+	default:
+	}
+}
+
+func TestIsSpotify(t *testing.T) {
+	for id, want := range map[string]bool{"Spotify.exe": true, "SPOTIFY": true, "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify": true, "": false, "vlc.exe": false} {
+		if got := IsSpotify(id); got != want {
+			t.Errorf("IsSpotify(%q) = %v, want %v", id, got, want)
+		}
+	}
+}
+
+func TestChooserActiveRule(t *testing.T) {
+	rows := []struct {
+		name      string
+		connected bool
+		appID     string
+		wantExt   bool
+	}{
+		{"disconnected, no session", false, "", false},
+		{"disconnected, spotify", false, "Spotify.exe", false},
+		{"connected, no session", true, "", true},
+		{"connected, spotify", true, "Spotify.exe", true},
+		{"connected, other app", true, "vlc.exe", false},
+		{"disconnected, other app", false, "vlc.exe", false},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			sys, ext := newSrc(), newSrc()
+			sys.appID, ext.appID = r.appID, "ext"
+			sys.state.Title, ext.state.Title = "sys", "ext"
+			sys.rev, ext.rev = 3, 7
+			c := NewChooser(sys, ext, func() bool { return r.connected })
+			defer c.Close()
+			wantTitle, wantRev, wantID := "sys", uint8(3), r.appID
+			if r.wantExt {
+				wantTitle, wantRev, wantID = "ext", 7, "ext"
+			}
+			if got := c.State(time.Time{}).Title; got != wantTitle {
+				t.Errorf("State title %q, want %q", got, wantTitle)
+			}
+			if _, rev := c.Queue(); rev != wantRev {
+				t.Errorf("Queue rev %d, want %d", rev, wantRev)
+			}
+			if got := c.AppID(); got != wantID {
+				t.Errorf("AppID %q, want %q", got, wantID)
+			}
+			if err := c.Do(protocol.Command{ID: protocol.CmdNext}); err != nil {
+				t.Fatal(err)
+			}
+			if (len(ext.cmds) == 1) != r.wantExt || (len(sys.cmds) == 1) == r.wantExt {
+				t.Errorf("Do went to the wrong source: ext=%d sys=%d", len(ext.cmds), len(sys.cmds))
+			}
+		})
+	}
+}
+
+func TestChooserSwitchesWhenConnectionFlips(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	sys.state.Title, ext.state.Title = "sys", "ext"
+	on := true
+	c := NewChooser(sys, ext, func() bool { return on })
+	defer c.Close()
+	if c.State(time.Time{}).Title != "ext" {
+		t.Fatal("want ext while connected")
+	}
+	on = false
+	if c.State(time.Time{}).Title != "sys" {
+		t.Fatal("want sys after the drop")
+	}
+}
+
+func TestChooserLike(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	on := false
+	c := NewChooser(sys, ext, func() bool { return on })
+	defer c.Close()
+	like := protocol.Command{ID: protocol.CmdLike, Arg: 1}
+	if err := c.Do(like); err == nil {
+		t.Fatal("like on the system source must fail")
+	}
+	if len(sys.cmds) != 0 {
+		t.Fatal("system player must not see like")
+	}
+	on = true
+	if err := c.Do(like); err != nil || len(ext.cmds) != 1 {
+		t.Fatalf("like on ext: err=%v cmds=%d", err, len(ext.cmds))
+	}
+}
+
+func TestChooserCoverWithheldOnMismatch(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	sys.cover, sys.coverGen = []byte{1, 2, 3}, 5
+	sys.state = protocol.State{Title: "A", Artist: "x"}
+	ext.state = protocol.State{Title: "A", Artist: "x"}
+	c := NewChooser(sys, ext, func() bool { return true })
+	defer c.Close()
+	img, g1 := c.Cover()
+	if img == nil || g1 == 0 {
+		t.Fatalf("match must show the cover, got %v gen %d", img, g1)
+	}
+	ext.state.Title = "B"
+	img, g2 := c.Cover()
+	if img != nil || g2 != g1 {
+		t.Fatalf("mismatch: want nil and gen %d, got %v gen %d", g1, img, g2)
+	}
+	ext.state.Title, ext.state.Artist = "A", "y"
+	if img, g := c.Cover(); img != nil || g != g1 {
+		t.Fatalf("artist mismatch: got %v gen %d", img, g)
+	}
+	ext.state.Artist = "x"
+	img, g3 := c.Cover()
+	if img == nil || g3 <= g1 {
+		t.Fatalf("match again: want cover and gen > %d, got %v gen %d", g1, img, g3)
+	}
+	if _, g := c.Cover(); g != g3 {
+		t.Fatalf("stable cover must keep its generation: %d vs %d", g, g3)
+	}
+}
+
+func TestChooserCoverGenerationNeverDecreases(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	sys.cover, sys.coverGen = []byte{1}, 9
+	sys.state.Title, ext.state.Title = "A", "A"
+	on := false
+	c := NewChooser(sys, ext, func() bool { return on })
+	defer c.Close()
+	rng := rand.New(rand.NewSource(1))
+	var last uint64
+	for i := range 10 {
+		on = rng.Intn(2) == 0
+		if rng.Intn(2) == 0 {
+			ext.state.Title = "B"
+		} else {
+			ext.state.Title = "A"
+		}
+		if rng.Intn(3) == 0 {
+			sys.coverGen = uint64(rng.Intn(20))
+			sys.cover = []byte{byte(i)}
+		}
+		_, g := c.Cover()
+		if g < last {
+			t.Fatalf("step %d: generation fell from %d to %d", i, last, g)
+		}
+		last = g
+	}
+}
+
+func TestChooserMergesChanges(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	c := NewChooser(sys, ext, func() bool { return true })
+	defer c.Close()
+	for name, src := range map[string]*fakeSrc{"system": sys, "extension": ext} {
+		src.tick()
+		select {
+		case <-c.Changes():
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no tick from %s", name)
+		}
+	}
+	select {
+	case <-c.Changes():
+		t.Fatal("unexpected extra tick")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestChooserCloseTwiceAndNoLeak(t *testing.T) {
+	before := runtime.NumGoroutine()
+	sys, ext := newSrc(), newSrc()
+	c := NewChooser(sys, ext, func() bool { return true })
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ext.closed != 0 {
+		t.Fatal("the extension player must not be closed")
+	}
+	for i := 0; i < 100 && runtime.NumGoroutine() > before; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before {
+		t.Fatalf("goroutines: %d before, %d after Close", before, n)
+	}
+}
