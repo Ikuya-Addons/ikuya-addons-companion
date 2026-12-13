@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image/color"
 	"os"
@@ -60,9 +61,40 @@ type fakePlayer struct {
 	ch     chan struct{}
 	closed int
 	onDo   func()
+
+	cover    []byte
+	coverGen uint64
+}
+
+// fakeCovers stands in for art.Store: slot is the answer for any cover.
+type fakeCovers struct {
+	slot      byte
+	reload    bool
+	poolErr   error
+	created   int
+	err       error
+	hellos    []uint32
+	slotCalls int
+	lastCover []byte
+	lastGen   uint64
+}
+
+func (c *fakeCovers) EnsurePool() (int, error) { return c.created, c.poolErr }
+func (c *fakeCovers) OnHello(nonce uint32)     { c.hellos = append(c.hellos, nonce) }
+func (c *fakeCovers) NeedsReload() bool        { return c.reload }
+func (c *fakeCovers) Err() error               { err := c.err; c.err = nil; return err }
+func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
+	c.slotCalls++
+	c.lastCover, c.lastGen = cover, gen
+	if cover == nil {
+		return 0
+	}
+	return c.slot
 }
 
 func newFakePlayer() *fakePlayer { return &fakePlayer{ch: make(chan struct{}, 1)} }
+
+func (p *fakePlayer) Cover() ([]byte, uint64) { return p.cover, p.coverGen }
 
 func (p *fakePlayer) State(time.Time) protocol.State { return p.state }
 func (p *fakePlayer) Changes() <-chan struct{}       { return p.ch }
@@ -114,6 +146,7 @@ type rig struct {
 	e      *Engine
 	cap    *fakeCapture
 	player *fakePlayer
+	covers *fakeCovers
 	dir    string
 	now    time.Time
 	wins   []wow.Window
@@ -145,7 +178,10 @@ func makeRig(t *testing.T, empty bool) *rig {
 		t.Fatal(err)
 	}
 	var newWriter func(string) *link.Writer
+	var newCovers func(string) Covers
+	covers := &fakeCovers{}
 	if !empty {
+		newCovers = func(string) Covers { return covers }
 		newWriter = func(d string) *link.Writer {
 			w := link.NewWriter(d, 0)
 			if err := w.SetPoolSize(testPool); err != nil {
@@ -157,7 +193,7 @@ func makeRig(t *testing.T, empty bool) *rig {
 			t.Fatal(err)
 		}
 	}
-	r := &rig{t: t, cap: newFakeCapture(), player: newFakePlayer(), dir: dir,
+	r := &rig{t: t, cap: newFakeCapture(), player: newFakePlayer(), covers: covers, dir: dir,
 		now: time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC), wins: []wow.Window{{HWND: win1}}}
 	r.player.state = protocol.State{Playing: true, Title: "Song", Artist: "Band", DurationMs: 200000, PositionMs: 5000, CanNext: true}
 	r.e = New(Deps{
@@ -171,6 +207,7 @@ func makeRig(t *testing.T, empty bool) *rig {
 			return r.player, nil
 		},
 		NewWriter: newWriter,
+		NewCovers: newCovers,
 		LinkDir:   func() (string, error) { return r.dir, r.dirErr },
 		Now:       func() time.Time { return r.now },
 		Log: func(f string, a ...any) {
@@ -1274,5 +1311,134 @@ func TestAsOf(t *testing.T) {
 	paused := protocol.State{PositionMs: 5000}
 	if got := asOf(paused, now, now.Add(-300*time.Millisecond)).PositionMs; got != 5000 {
 		t.Fatalf("paused: %d", got)
+	}
+}
+
+// ---- covers ----
+
+func TestEngineStateNamesTheCoverSlot(t *testing.T) {
+	r := newRig(t)
+	r.covers.slot = 4
+	r.player.cover, r.player.coverGen = []byte("jpeg"), 1
+	r.link(nonceA)
+	r.see(win1, requestPx(1))
+	want := r.player.state
+	want.ArtSlot = 4
+	if !bytes.Equal(r.slotBytes(1), fullFont(1, nonceA, 0, want)) {
+		t.Fatal("the first state does not name slot 4")
+	}
+	if string(r.covers.lastCover) != "jpeg" || r.covers.lastGen != 1 {
+		t.Fatalf("store asked about %q gen %d", r.covers.lastCover, r.covers.lastGen)
+	}
+
+	// Nothing changed: no payload.
+	r.advance(time.Second)
+	r.see(win1, requestPx(2))
+	if !bytes.Equal(r.slotBytes(2), noChangeFont(2, nonceA)) {
+		t.Fatal("an unchanged cover sent a full state")
+	}
+
+	// The picture arrives after the title: same track, new slot, full state.
+	r.covers.slot = 5
+	r.player.coverGen = 2
+	r.advance(time.Second)
+	r.see(win1, requestPx(3))
+	want = asOf(r.player.state, r.now, r.now)
+	want.ArtSlot = 5
+	if !bytes.Equal(r.slotBytes(3), fullFont(3, nonceA, 1, want)) {
+		t.Fatal("a new cover did not send a full state naming slot 5")
+	}
+
+	// The app stops publishing a cover.
+	r.player.cover, r.player.coverGen = nil, 3
+	r.advance(time.Second)
+	r.see(win1, requestPx(4))
+	want.ArtSlot = 0
+	if !bytes.Equal(r.slotBytes(4), fullFont(4, nonceA, 2, want)) {
+		t.Fatal("losing the cover did not send a full state with slot 0")
+	}
+}
+
+func TestEngineCoverIsPreparedBeforeTheRequest(t *testing.T) {
+	r := newRig(t)
+	r.player.cover, r.player.coverGen = []byte("jpeg"), 1
+	r.link(nonceA)
+	if r.covers.slotCalls == 0 {
+		t.Fatal("the cover was not looked at until a request arrived")
+	}
+}
+
+func TestEngineNoSessionSendsNoSlot(t *testing.T) {
+	r := newRig(t)
+	r.covers.slot = 4
+	r.player.state = protocol.State{}
+	r.player.cover, r.player.coverGen = []byte("stale"), 1
+	r.link(nonceA)
+	r.see(win1, requestPx(1))
+	if !bytes.Equal(r.slotBytes(1), fullFont(1, nonceA, 0, protocol.State{})) {
+		t.Fatal("a slot was named with no media session")
+	}
+}
+
+func TestEngineHelloReachesTheCoverStore(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.see(win1, helloPx(nonceB, 0))
+	if len(r.covers.hellos) < 2 || r.covers.hellos[0] != nonceA || r.covers.hellos[len(r.covers.hellos)-1] != nonceB {
+		t.Fatalf("hellos %x", r.covers.hellos)
+	}
+}
+
+func TestEngineCoverStoreCanAskForAReload(t *testing.T) {
+	r := newRig(t)
+	r.covers.reload = true
+	r.link(nonceA)
+	if !r.e.Status().ReloadNeeded {
+		t.Fatal("ReloadNeeded not reported for the cover files")
+	}
+	r.covers.reload = false
+	r.see(win1, helloPx(nonceB, 0))
+	if r.e.Status().ReloadNeeded {
+		t.Fatal("ReloadNeeded stuck")
+	}
+}
+
+func TestEngineCoverPoolFailureKeepsTheLink(t *testing.T) {
+	r := newRig(t)
+	r.covers.poolErr = errors.New("disk full")
+	r.covers.slot = 4
+	r.player.cover, r.player.coverGen = []byte("jpeg"), 1
+	r.link(nonceA)
+	r.see(win1, requestPx(1))
+	if !bytes.Equal(r.slotBytes(1), fullFont(1, nonceA, 0, r.player.state)) {
+		t.Fatal("not answered with slot 0")
+	}
+	if r.logged("cover files: disk full") != 1 {
+		t.Fatalf("logs %q", r.logs)
+	}
+}
+
+func TestEngineCoverWriteErrorsAreLoggedSparingly(t *testing.T) {
+	r := newRig(t)
+	r.player.cover, r.player.coverGen = []byte("jpeg"), 1
+	r.link(nonceA)
+	for i := 0; i < 40; i++ {
+		r.covers.err = errors.New("access denied")
+		r.advance(50 * time.Millisecond)
+		r.see(win1, requestPx(1))
+	}
+	if n := r.logged("cover: access denied"); n != 1 {
+		t.Fatalf("logged %d times in 2 s", n)
+	}
+}
+
+func TestEngineDefaultCoverStoreIsTheArtFolderBesideTheLink(t *testing.T) {
+	r := newRigEmpty(t)
+	r.link(nonceA)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(r.dir), "art", "a255.tga")); err != nil {
+		t.Fatal(err)
+	}
+	if !r.e.Status().ReloadNeeded || r.logged("cover files") != 1 {
+		t.Fatalf("status %+v logs %q", r.e.Status(), r.logs)
 	}
 }

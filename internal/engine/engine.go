@@ -2,13 +2,16 @@
 // the addon's strip, and answers requests through link.Writer. It is a single
 // goroutine state machine driven only by Tick; it never sleeps, spawns
 // goroutines, touches the game process, or does file I/O except through
-// link.Writer. Captured pixels are used for nothing but link.DecodeStripMessage.
+// link.Writer and the cover store. Captured pixels are used for nothing but
+// link.DecodeStripMessage.
 package engine
 
 import (
+	"path/filepath"
 	"sync"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/capture"
 	"github.com/wowify/wowify/companion/internal/link"
 	"github.com/wowify/wowify/companion/internal/media"
@@ -72,9 +75,19 @@ type Status struct {
 	Title string
 	// Artist is the current track's artist ("" when none or unknown).
 	Artist string
-	// ReloadNeeded is set when link files were just created: the game cannot
-	// see them until the user types /reload. Cleared by the next hello.
+	// ReloadNeeded is set when link or cover files were just created: the game
+	// cannot see them until the user types /reload. Cleared by a hello from a
+	// game that loaded after they existed.
 	ReloadNeeded bool
+}
+
+// Covers is the cover store the engine uses; art.Store implements it.
+type Covers interface {
+	EnsurePool() (created int, err error)
+	OnHello(nonce uint32)
+	NeedsReload() bool
+	Slot(cover []byte, gen uint64) byte
+	Err() error
 }
 
 // Deps are the engine's collaborators; tests fake all of them.
@@ -93,6 +106,9 @@ type Deps struct {
 	// link.NewWriter(dir, 0), the production pool. Tests supply one with a small
 	// pool.
 	NewWriter func(dir string) *link.Writer
+	// NewCovers makes the cover store for a link directory. Nil means the art
+	// folder beside it. Tests supply a fake.
+	NewCovers func(linkDir string) Covers
 }
 
 // pendingRequest is a request waiting for an answer.
@@ -119,6 +135,7 @@ type Engine struct {
 	dirAt      time.Time // when LinkDir was last asked
 	setupRetry time.Time
 	reload     bool
+	covers     Covers // nil when the cover files could not be made: no covers, the link still runs
 
 	// player
 	player      media.Player
@@ -194,7 +211,8 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 		title, artist = ps.Title, ps.Artist
 	}
 	e.mu.Lock()
-	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: e.reload}
+	reload := e.reload || (e.covers != nil && e.covers.NeedsReload())
+	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: reload}
 	e.fast, e.min = fast, minimized
 	e.mu.Unlock()
 }
@@ -230,6 +248,9 @@ func (e *Engine) Tick() {
 	e.drainChanges()
 	e.settleSeek(now)
 	e.scan(ws, now)
+	if e.linked {
+		e.coverSlot(now) // written now, so the answer that names it is not held up
+	}
 	e.servePending(now)
 	allMin := allMinimized(ws)
 	if e.linked {
@@ -299,7 +320,7 @@ func (e *Engine) prepare(now time.Time) bool {
 		}
 		e.dirOK = true
 		if dir != e.dir {
-			e.dir, e.w = "", nil
+			e.dir, e.w, e.covers = "", nil, nil
 			e.unlink()
 			e.haveNonce = false
 			e.setup(now, dir)
@@ -313,7 +334,8 @@ func (e *Engine) prepare(now time.Time) bool {
 	return e.w != nil
 }
 
-// setup runs EnsurePool, Clean and StartSession once for dir.
+// setup runs EnsurePool, Clean and StartSession once for dir, and makes the
+// cover files beside it.
 func (e *Engine) setup(now time.Time, dir string) {
 	if now.Before(e.setupRetry) {
 		return
@@ -343,6 +365,42 @@ func (e *Engine) setup(now time.Time, dir string) {
 		return
 	}
 	e.dir, e.w = dir, w
+	e.setupCovers(dir)
+}
+
+// setupCovers makes the cover store for the link directory dir. A failure
+// costs the covers, not the link.
+func (e *Engine) setupCovers(dir string) {
+	var c Covers
+	if e.d.NewCovers != nil {
+		c = e.d.NewCovers(dir)
+	} else {
+		c = art.Open(filepath.Join(filepath.Dir(dir), art.DirName))
+	}
+	created, err := c.EnsurePool()
+	if err != nil {
+		e.covers = nil
+		e.d.Log("engine: cover files: %v; covers are off", err)
+		return
+	}
+	if created > 0 {
+		e.d.Log("engine: created %d cover files; type /reload in game to see covers", created)
+	}
+	e.covers = c
+}
+
+// coverSlot is the art slot holding the current track's cover, 0 for none.
+// The cover is written to its file the first time it is seen.
+func (e *Engine) coverSlot(now time.Time) byte {
+	if e.player == nil || e.covers == nil {
+		return 0
+	}
+	img, gen := e.player.Cover()
+	slot := e.covers.Slot(img, gen)
+	if err := e.covers.Err(); err != nil {
+		e.logLimited(now, "cover", "engine: cover: %v", err)
+	}
+	return slot
 }
 
 func (e *Engine) ensurePlayer(now time.Time) {
@@ -379,5 +437,9 @@ func (e *Engine) state(now time.Time) protocol.State {
 	if e.player == nil {
 		return protocol.State{}
 	}
-	return e.player.State(now)
+	st := e.player.State(now)
+	if st != (protocol.State{}) {
+		st.ArtSlot = e.coverSlot(now)
+	}
+	return st
 }

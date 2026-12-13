@@ -109,6 +109,9 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 		e.d.Log("engine: linked to window %#x, nonce %s", w.HWND, link.NonceString(nonce))
 	}
 	e.lastFrame = now
+	if e.covers != nil {
+		e.covers.OnHello(nonce)
+	}
 	if token != 0 {
 		// A load that started before the link files existed cannot read the
 		// session file and reports token 0; one that did read it is past /reload.

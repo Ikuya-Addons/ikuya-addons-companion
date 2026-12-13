@@ -25,7 +25,6 @@ var ErrStagingInTheWay = errors.New("a folder next to the addon is in the way")
 
 const (
 	archiveRoot   = "WoWify"
-	linkdataName  = "linkdata"
 	maxEntries    = 5000
 	stagingMarker = ".wowify-staging"
 	// doneSentinel is written into the old-files folder once every new entry is
@@ -60,10 +59,24 @@ type archiveFile struct {
 	rel string // slash separated, relative to the WoWify folder
 }
 
-// Install unpacks the release archive at zipPath into addonDir. The linkdata
-// folder inside addonDir belongs to the link channel: it is never read, moved or
-// deleted, and the archive's own linkdata entries are skipped. If anything fails
-// after the first move, the previous files are put back.
+// runtimeDirs are the folders inside the addon's folder that the running
+// companion writes: the link files and the cover files. The installer never
+// reads, moves or deletes them, and skips entries of those names in an archive.
+var runtimeDirs = []string{"linkdata", "art"}
+
+func isRuntimeDir(name string) bool {
+	for _, d := range runtimeDirs {
+		if strings.EqualFold(name, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// Install unpacks the release archive at zipPath into addonDir. The runtime
+// folders inside addonDir (see runtimeDirs) are never read, moved or deleted,
+// and the archive's own entries for them are skipped. If anything fails after
+// the first move, the previous files are put back.
 func Install(zipPath, addonDir string) (InstallResult, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -150,15 +163,15 @@ func isOurs(dir string) (present bool, err error) {
 }
 
 // refuseLinkdata returns an error wrapping ErrStagingInTheWay when dir holds an
-// entry named linkdata, which belongs to the link channel and is never handled.
+// entry named like a runtime folder, which is never handled.
 func refuseLinkdata(dir string) error {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", dir, err)
 	}
 	for _, e := range ents {
-		if strings.EqualFold(e.Name(), linkdataName) {
-			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, linkdataName)
+		if isRuntimeDir(e.Name()) {
+			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, e.Name())
 		}
 	}
 	return nil
@@ -181,8 +194,8 @@ func removeStaging(dir string) error {
 		if n == stagingMarker || n == doneSentinel {
 			continue
 		}
-		if strings.EqualFold(n, linkdataName) {
-			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, linkdataName)
+		if isRuntimeDir(n) {
+			return fmt.Errorf("%w: %s holds a %s folder", ErrStagingInTheWay, dir, n)
 		}
 		if err := removeEntry(filepath.Join(dir, n)); err != nil {
 			return err
@@ -197,7 +210,7 @@ func removeStaging(dir string) error {
 }
 
 // clearLeftovers removes staging folders that an earlier run made. Nothing is
-// changed unless both are ours and neither holds a linkdata entry. Files an
+// changed unless both are ours and neither holds a runtime folder. Files an
 // earlier interrupted update left in oldDir are put back into addonDir first;
 // an oldDir marked as finished is a complete previous version and is just removed.
 func clearLeftovers(addonDir, newDir, oldDir string) error {
@@ -317,7 +330,7 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 			}
 			continue
 		}
-		if strings.EqualFold(parts[1], linkdataName) {
+		if isRuntimeDir(parts[1]) {
 			continue
 		}
 		rel := strings.Join(parts[1:], "/")
@@ -407,7 +420,7 @@ func extract(zf *zip.File, dst string, budget int64) (int64, error) {
 }
 
 // hasNewFiles reports whether any planned file is absent from the installed
-// folder (compared case-insensitively, linkdata excluded).
+// folder (compared case-insensitively, runtime folders excluded).
 func hasNewFiles(addonDir string, files []archiveFile) bool {
 	old := map[string]bool{}
 	_ = filepath.WalkDir(addonDir, func(p string, d fs.DirEntry, err error) error {
@@ -418,7 +431,7 @@ func hasNewFiles(addonDir string, files []archiveFile) bool {
 		if rerr != nil || rel == "." {
 			return nil
 		}
-		if strings.EqualFold(strings.SplitN(filepath.ToSlash(rel), "/", 2)[0], linkdataName) {
+		if isRuntimeDir(strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -437,7 +450,7 @@ func hasNewFiles(addonDir string, files []archiveFile) bool {
 	return false
 }
 
-// topLevel lists the names directly inside dir, excluding linkdata and, when
+// topLevel lists the names directly inside dir, excluding runtime folders and, when
 // skipMarker is set, the staging marker and the finished sentinel.
 func topLevel(dir string, skipMarker bool) ([]string, error) {
 	ents, err := os.ReadDir(dir)
@@ -446,7 +459,7 @@ func topLevel(dir string, skipMarker bool) ([]string, error) {
 	}
 	var names []string
 	for _, e := range ents {
-		if strings.EqualFold(e.Name(), linkdataName) || (skipMarker && (e.Name() == stagingMarker || e.Name() == doneSentinel)) {
+		if isRuntimeDir(e.Name()) || (skipMarker && (e.Name() == stagingMarker || e.Name() == doneSentinel)) {
 			continue
 		}
 		names = append(names, e.Name())
@@ -454,7 +467,7 @@ func topLevel(dir string, skipMarker bool) ([]string, error) {
 	return names, nil
 }
 
-// swapExisting moves the current entries (except linkdata) into oldDir and the
+// swapExisting moves the current entries (except runtime folders) into oldDir and the
 // new ones into addonDir. On failure it restores the old entries; keepOld is
 // true when that restore itself failed and oldDir must be left for the user.
 func swapExisting(addonDir, newDir, oldDir string) (keepOld bool, err error) {

@@ -910,3 +910,45 @@ func TestInstallMarksBeforeMovingAndSignsOffOnlyAtTheEnd(t *testing.T) {
 		t.Fatal("no moves observed")
 	}
 }
+
+func TestInstallLeavesTheCoverFolderAlone(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	writeFile(t, filepath.Join(dir, "art", "a001.tga"), "cover")
+	writeFile(t, filepath.Join(dir, "art", "index"), "index")
+	z := writeZip(t, map[string]string{
+		"WoWify/WoWify.toc":   toc("1.1.0"),
+		"WoWify/Art/a001.tga": "from-zip",
+		"WoWify/art/new.tga":  "from-zip",
+	})
+	res, err := Install(z, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Version != "1.1.0" {
+		t.Fatalf("version %q", res.Version)
+	}
+	if readFile(t, filepath.Join(dir, "art", "a001.tga")) != "cover" || readFile(t, filepath.Join(dir, "art", "index")) != "index" {
+		t.Fatal("cover folder changed")
+	}
+	if exists(filepath.Join(dir, "art", "new.tga")) {
+		t.Fatal("zip cover entry written")
+	}
+	if exists(dir+".new") || exists(dir+".old") {
+		t.Fatal("staging left behind")
+	}
+}
+
+func TestInstallRefusesALeftoverHoldingCovers(t *testing.T) {
+	_, dir := newAddonsDir(t)
+	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", "ART", "a001.tga"), "precious")
+	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.1.0")})
+	if _, err := Install(z, dir); !errors.Is(err, ErrStagingInTheWay) {
+		t.Fatalf("err = %v", err)
+	}
+	if readFile(t, filepath.Join(dir+".old", "ART", "a001.tga")) != "precious" {
+		t.Fatal("leftover changed")
+	}
+}
