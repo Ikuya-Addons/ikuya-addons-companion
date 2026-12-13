@@ -141,6 +141,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
 			a.upd.state = "available"
 		}
+		a.upd.needsConfirm = false
 		a.upd.err = errText(err)
 		if manual {
 			a.setToastLocked(Toast{Text: a.upd.err}, "", true)

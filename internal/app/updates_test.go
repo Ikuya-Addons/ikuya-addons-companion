@@ -497,3 +497,31 @@ func TestUpdateToastReplacesToastWithoutAction(t *testing.T) {
 		t.Errorf("toast = %+v", s.Toast)
 	}
 }
+
+func TestRetryWhileLinkedStillNeedsConfirm(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{})
+	f.swapErr = errors.New("busy")
+	_ = a.Do("startUpdate", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Update.State != "failed" {
+		t.Fatalf("state = %q", s.Update.State)
+	}
+	f.swapErr = nil
+	f.status = engine.Status{Phase: engine.Linked}
+	swaps := f.count("Swap")
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if s := a.Snapshot(); !s.Update.NeedsConfirm || f.count("Swap") != swaps {
+		t.Fatalf("update = %+v calls %s", s.Update, f.order())
+	}
+	if err := a.Do("confirmUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if f.quits != 1 {
+		t.Errorf("calls %s", f.order())
+	}
+}

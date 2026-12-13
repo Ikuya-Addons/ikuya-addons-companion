@@ -292,7 +292,7 @@ func (a *App) Snapshot() Snapshot {
 	if !linked {
 		a.upd.needsConfirm = false
 	}
-	u.NeedsConfirm = a.upd.needsConfirm && a.upd.state == "available"
+	u.NeedsConfirm = a.upd.needsConfirm
 
 	if a.toast != nil {
 		t := *a.toast
