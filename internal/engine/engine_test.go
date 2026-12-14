@@ -2029,3 +2029,22 @@ func TestEngineTrackIDRequestWaitsBrieflyForALoadingPage(t *testing.T) {
 		t.Fatal("the id that arrived in time was not sent")
 	}
 }
+
+func TestEngineStaleQueueEditLoggedOnlyUnderTrace(t *testing.T) {
+	r := newRig(t)
+	r.answeredOnce()
+	r.player.doErr = fmt.Errorf("%w: revision 3 is not the current one", media.ErrQueueChanged)
+	r.e.d.Trace = nil
+	edit := protocol.Command{ID: protocol.CmdQueueEdit, QueueOp: protocol.QueueOpRemove, QueueRev: 3}
+	r.see(win1, commandPx(1, edit))
+	r.advance(50 * time.Millisecond)
+	if r.logged("queue changed") != 0 {
+		t.Fatalf("refusal logged without trace: %q", r.logs)
+	}
+	r.e.d.Trace = r.e.d.Log
+	r.see(win1, commandPx(2, edit))
+	r.advance(50 * time.Millisecond)
+	if r.logged("queue changed") != 1 {
+		t.Fatalf("refusal not traced: %q", r.logs)
+	}
+}

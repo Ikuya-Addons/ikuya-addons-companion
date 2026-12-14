@@ -258,7 +258,7 @@ func (e *Engine) onCommand(m link.StripMessage, now time.Time) {
 		e.d.Log("engine: command %#x took %v", c.ID, d)
 	}
 	if err != nil {
-		if !errors.Is(err, media.ErrUnsupported) {
+		if !errors.Is(err, media.ErrUnsupported) && !errors.Is(err, media.ErrQueueChanged) {
 			e.d.Log("engine: command %#x: %v", c.ID, err)
 		} else if e.d.Trace != nil {
 			e.d.Trace("engine: command %#x: %v", c.ID, err)

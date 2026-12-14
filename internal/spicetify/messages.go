@@ -68,8 +68,10 @@ type stateMsg struct {
 	Shuffle    bool     `json:"shuffle"`
 	Repeat     *float64 `json:"repeat"`
 	Liked      bool     `json:"liked"`
-	Track      string   `json:"track"`
-	Can        struct {
+	// Volume is Spotify's level, 0..100; absent from an older extension.
+	Volume *float64 `json:"volume"`
+	Track  string   `json:"track"`
+	Can    struct {
 		Seek    bool `json:"seek"`
 		Like    bool `json:"like"`
 		Shuffle bool `json:"shuffle"`
@@ -77,6 +79,9 @@ type stateMsg struct {
 		Queue   bool `json:"queue"`
 		// PlayTrack is absent from an extension that predates Listen Along.
 		PlayTrack bool `json:"playTrack"`
+		// Volume and QueueEdit are absent from an extension that predates them.
+		Volume    bool `json:"volume"`
+		QueueEdit bool `json:"queueEdit"`
 	} `json:"can"`
 }
 
@@ -85,6 +90,8 @@ type queueMsg struct {
 		Title      string   `json:"title"`
 		Artist     string   `json:"artist"`
 		DurationMs *float64 `json:"durationMs"`
+		// URI is the song's Spotify address, absent from an older extension.
+		URI string `json:"uri"`
 	} `json:"tracks"`
 }
 
@@ -113,6 +120,8 @@ type stateData struct {
 	canSeek, canLike, canShuffle bool
 	canRepeat, canQueue          bool
 	canPlayTrack                 bool
+	canVolume, canQueueEdit      bool
+	volume                       byte   // Spotify's level, 0..100; 0 when not reported
 	trackID                      string // the playing track's 22-character id, "" when it has none
 }
 
@@ -175,6 +184,11 @@ func parseState(text string) (stateData, error) {
 
 		canPlayTrack: m.Can.PlayTrack,
 		trackID:      trackIDOf(m.Track),
+		canVolume:    m.Can.Volume,
+		canQueueEdit: m.Can.QueueEdit,
+	}
+	if m.Volume != nil && !math.IsNaN(*m.Volume) {
+		d.volume = byte(min(max(math.Round(*m.Volume), 0), protocol.MaxVolume))
 	}
 	var ok bool
 	if d.durationMs, ok = optMs(m.DurationMs); !ok {
@@ -194,24 +208,45 @@ func parseState(text string) (stateData, error) {
 	return d, nil
 }
 
-func parseQueue(text string) ([]protocol.QueueTrack, error) {
+// maxQueueURIBytes bounds a queue row's address; it is only ever echoed back
+// to the extension to name the row.
+const maxQueueURIBytes = 300
+
+// queueURI returns u when it is a plausible Spotify address, else "".
+func queueURI(u string) string {
+	if len(u) > maxQueueURIBytes || !strings.HasPrefix(u, "spotify:") || !utf8.ValidString(u) {
+		return ""
+	}
+	for _, r := range u {
+		if r <= ' ' || r == 0x7f {
+			return ""
+		}
+	}
+	return u
+}
+
+// parseQueue returns the rows and, parallel to them, each row's address ("" when
+// it sent none).
+func parseQueue(text string) ([]protocol.QueueTrack, []string, error) {
 	var m queueMsg
 	if err := json.Unmarshal([]byte(text), &m); err != nil {
-		return nil, errBadMessage
+		return nil, nil, errBadMessage
 	}
 	var out []protocol.QueueTrack
+	var uris []string
 	for _, t := range m.Tracks[:min(len(m.Tracks), maxQueueTracks)] {
 		ms, ok := optMs(t.DurationMs)
 		if !ok {
-			return nil, errBadMessage
+			return nil, nil, errBadMessage
 		}
+		uris = append(uris, queueURI(t.URI))
 		out = append(out, protocol.QueueTrack{
 			Title:      clipText(cleanText(t.Title), protocol.MaxTextBytes),
 			Artist:     clipText(cleanText(t.Artist), protocol.MaxTextBytes),
 			DurationMs: uint32(ms),
 		})
 	}
-	return out, nil
+	return out, uris, nil
 }
 
 // parseAck returns the command id, whether it succeeded and why not.

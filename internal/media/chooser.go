@@ -14,9 +14,16 @@ import (
 // cannot do what was asked. It is not a failure worth the default log.
 var ErrUnsupported = errors.New("media: unsupported by this source")
 
+// ErrQueueChanged is wrapped by a queue edit that was refused because the song
+// it names is no longer where the game saw it. Like ErrUnsupported it is not
+// worth the default log: the addon is simply shown the fresh queue.
+var ErrQueueChanged = errors.New("media: the queue changed")
+
 var errLikeUnsupported = fmt.Errorf("%w: the system session cannot like a track", ErrUnsupported)
 var errTrackUnsupported = fmt.Errorf("%w: only the Spotify extension can start or queue a track", ErrUnsupported)
 var errPlayListUnsupported = fmt.Errorf("%w: the system session cannot start a library list", ErrUnsupported)
+var errVolumeUnsupported = fmt.Errorf("%w: only the Spotify extension can set the volume", ErrUnsupported)
+var errQueueEditUnsupported = fmt.Errorf("%w: only the Spotify extension can edit the queue", ErrUnsupported)
 
 // chooser answers from the extension while it is connected, unless another
 // app is the system session, is playing, and Spotify is not. Another app that
@@ -132,6 +139,12 @@ func (c *chooser) Changes() <-chan struct{} { return c.changes }
 func (c *chooser) Do(cmd protocol.Command) error {
 	if cmd.ID == protocol.CmdLike && !c.extActive() {
 		return errLikeUnsupported
+	}
+	if cmd.ID == protocol.CmdVolume && !c.extActive() {
+		return errVolumeUnsupported
+	}
+	if cmd.ID == protocol.CmdQueueEdit && !c.extActive() {
+		return errQueueEditUnsupported
 	}
 	if cmd.ID == protocol.CmdPlayList && !c.extActive() {
 		return errPlayListUnsupported

@@ -453,8 +453,8 @@ func (s *Server) dispatch(sess *session, text string) {
 			s.src.applyState(sess, d)
 		}
 	case "queue":
-		if t, err := parseQueue(text); err == nil {
-			s.src.applyQueue(sess, t)
+		if t, u, err := parseQueue(text); err == nil {
+			s.src.applyQueue(sess, t, u)
 		}
 	case "library":
 		if items, err := parseLibrary(text); err == nil {

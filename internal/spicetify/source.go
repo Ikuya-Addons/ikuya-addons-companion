@@ -83,6 +83,16 @@ func (s *session) resolve(id uint64, ok bool, reason string) {
 	if reason == "" {
 		reason = "refused"
 	}
+	// Two refusals are the extension saying the game's view was stale or the
+	// call is missing, not failures: they stay out of the default log.
+	switch reason {
+	case "queue changed":
+		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w", media.ErrQueueChanged)}
+		return
+	case "unavailable":
+		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: unavailable", media.ErrUnsupported)}
+		return
+	}
 	ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %s", reason)}
 }
 
@@ -143,12 +153,16 @@ type Source struct {
 	posAt    time.Time // when st.positionMs was reported
 	hasQueue bool      // a queue message arrived on this connection
 	queue    []protocol.QueueTrack
-	qrev     uint8 // kept across connections so a revision never repeats a different list
+	uris     []string // the address of each row of queue, "" for a row that sent none
+	qrev     uint8    // kept across connections so a revision never repeats a different list
 	// held is the last like, shuffle or repeat the extension acknowledged.
 	// Spotify takes a moment to report such a change itself, so until
 	// heldUntil the commanded value stands in for what the extension says.
 	held      protocol.Command
 	heldUntil time.Time
+	// heldVol is the last volume the extension acknowledged, held the same way.
+	heldVol      byte
+	heldVolUntil time.Time
 
 	lib    library    // the browsable library, see library.go
 	covers coverCache // playlist covers, see covers.go
@@ -161,6 +175,9 @@ var commandHold = 2 * time.Second
 // overlay puts the held command's value into d while the hold lasts. Callers
 // hold mu.
 func (s *Source) overlay(d *stateData) {
+	if s.now().Before(s.heldVolUntil) {
+		d.volume = s.heldVol
+	}
 	if !s.now().Before(s.heldUntil) {
 		return
 	}
@@ -178,6 +195,15 @@ func (s *Source) overlay(d *stateData) {
 func (s *Source) commanded(c protocol.Command) {
 	switch c.ID {
 	case protocol.CmdLike, protocol.CmdShuffle, protocol.CmdRepeat:
+	case protocol.CmdVolume:
+		s.mu.Lock()
+		s.heldVol, s.heldVolUntil = byte(min(c.Arg, protocol.MaxVolume)), s.now().Add(commandHold)
+		if s.hasState {
+			s.overlay(&s.st)
+		}
+		s.mu.Unlock()
+		s.tick()
+		return
 	default:
 		return
 	}
@@ -257,7 +283,7 @@ func (s *Source) applyState(sess *session, d stateData) {
 
 // applyQueue stores tracks when sess is still the current connection and bumps
 // the revision when the list differs from the last one (or none was seen).
-func (s *Source) applyQueue(sess *session, tracks []protocol.QueueTrack) {
+func (s *Source) applyQueue(sess *session, tracks []protocol.QueueTrack, uris []string) {
 	s.mu.Lock()
 	if s.sess != sess {
 		s.mu.Unlock()
@@ -267,6 +293,7 @@ func (s *Source) applyQueue(sess *session, tracks []protocol.QueueTrack) {
 		s.qrev = s.qrev%255 + 1
 	}
 	s.queue = tracks
+	s.uris = uris
 	s.hasQueue = true
 	s.mu.Unlock()
 	s.tick()
@@ -340,6 +367,12 @@ func (s *Source) State(now time.Time) protocol.State {
 
 		TrackID:      d.trackID,
 		CanPlayTrack: d.canPlayTrack,
+
+		CanVolume:    d.canVolume,
+		CanQueueEdit: d.canQueueEdit,
+	}
+	if d.canVolume {
+		st.Volume = d.volume
 	}
 	if s.queueActive() {
 		st.QueueRev = s.qrev
@@ -348,6 +381,47 @@ func (s *Source) State(now time.Time) protocol.State {
 		st.LibraryRev = s.lib.rev
 	}
 	return st
+}
+
+// queueEditWire turns a CmdQueueEdit into the extension's message. It refuses
+// with media.ErrQueueChanged unless c names the revision of the queue the game
+// last received and rows that revision has; the extension then compares the
+// row's address with its own current queue before touching anything.
+func (s *Source) queueEditWire(c protocol.Command) (arg any, sess *session, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sess == nil {
+		return nil, nil, errNotConnected
+	}
+	if !s.st.canQueueEdit {
+		return nil, nil, fmt.Errorf("%w: the extension cannot edit the queue", media.ErrUnsupported)
+	}
+	if !s.queueActive() || c.QueueRev != s.qrev {
+		return nil, nil, fmt.Errorf("%w: revision %d is not the current one", media.ErrQueueChanged, c.QueueRev)
+	}
+	if c.QueueOp == protocol.QueueOpClear {
+		return map[string]any{"op": "clear"}, s.sess, nil
+	}
+	var op string
+	switch c.QueueOp {
+	case protocol.QueueOpRemove:
+		op = "remove"
+	case protocol.QueueOpJump:
+		op = "jump"
+	case protocol.QueueOpMove:
+		op = "move"
+	default:
+		return nil, nil, fmt.Errorf("spicetify: unknown queue op %d", c.QueueOp)
+	}
+	n := min(len(s.queue), len(s.uris), protocol.MaxQueueTracks)
+	if int(c.Index) >= n || (c.QueueOp == protocol.QueueOpMove && int(c.To) >= n) {
+		return nil, nil, fmt.Errorf("%w: position beyond the %d rows of revision %d", media.ErrQueueChanged, n, c.QueueRev)
+	}
+	uri := s.uris[c.Index]
+	if uri == "" {
+		return nil, nil, fmt.Errorf("%w: row %d has no address", media.ErrQueueChanged, c.Index)
+	}
+	return map[string]any{"op": op, "index": int64(c.Index), "to": int64(c.To), "uri": uri}, s.sess, nil
 }
 
 // commandWire maps a protocol command to the extension's name and argument.
@@ -378,6 +452,11 @@ func commandWire(c protocol.Command) (name string, arg any, err error) {
 			return "", nil, fmt.Errorf("spicetify: like argument %d out of range", c.Arg)
 		}
 		return "like", c.Arg == 1, nil
+	case protocol.CmdVolume:
+		if c.Arg > protocol.MaxVolume {
+			return "", nil, fmt.Errorf("spicetify: volume %d out of range", c.Arg)
+		}
+		return "setVolume", map[string]any{"level": int64(c.Arg)}, nil
 	case protocol.CmdPlayTrack:
 		if !protocol.ValidTrackID(c.TrackID) {
 			return "", nil, errors.New("spicetify: bad track id")
@@ -399,9 +478,13 @@ func (s *Source) Do(c protocol.Command) error {
 	var arg any
 	var sess *session
 	var err error
-	if c.ID == protocol.CmdPlayList {
+	switch c.ID {
+	case protocol.CmdPlayList:
 		name, arg, sess, err = s.playListWire(c)
-	} else {
+	case protocol.CmdQueueEdit:
+		name = "queueEdit"
+		arg, sess, err = s.queueEditWire(c)
+	default:
 		name, arg, err = commandWire(c)
 		sess = s.current()
 		if err == nil && sess == nil {

@@ -688,7 +688,7 @@ func TestQueueRevisionWraps(t *testing.T) {
 	src.attach(sess)
 	src.applyState(sess, stateData{canQueue: true})
 	for i := 1; i <= 600; i++ {
-		src.applyQueue(sess, []protocol.QueueTrack{{Title: fmt.Sprint(i)}})
+		src.applyQueue(sess, []protocol.QueueTrack{{Title: fmt.Sprint(i)}}, nil)
 		want := uint8((i-1)%255 + 1)
 		if _, rev := src.Queue(); rev != want {
 			t.Fatalf("update %d: rev %d, want %d", i, rev, want)
