@@ -195,7 +195,7 @@
     return u.href;
   }
 
-  // The https address of a playlist's picture from its images array: the entry
+  // The https address of a playlist's or album's picture from its images array: the entry
   // labelled "standard" when it has one, else the first entry with an address.
   // Null when there is none the extension may fetch.
   function coverUrl(images) {
@@ -278,7 +278,7 @@
         count: e.it.type === "playlist" ? ms(e.it.totalLength) : 0,
         uri: text(e.it.uri),
       };
-      const cover = e.it.type === "playlist" ? coverUrl(e.it.images) : null;
+      const cover = coverUrl(e.it.images);
       if (cover) r.cover = cover;
       return r;
     });
@@ -288,7 +288,10 @@
     const out = [];
     for (const it of Array.isArray(contents) ? contents : []) {
       if (!it || it.type !== "album" || !text(it.uri)) continue;
-      out.push({ kind: "album", name: text(it.name), sub: firstArtist(it), count: 0, uri: text(it.uri) });
+      const a = { kind: "album", name: text(it.name), sub: firstArtist(it), count: 0, uri: text(it.uri) };
+      const cover = coverUrl(it.images);
+      if (cover) a.cover = cover;
+      out.push(a);
     }
     return out;
   }
