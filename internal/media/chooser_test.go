@@ -58,20 +58,26 @@ func TestChooserActiveRule(t *testing.T) {
 		name      string
 		connected bool
 		appID     string
+		sysPlays  bool
+		extPlays  bool
 		wantExt   bool
 	}{
-		{"disconnected, no session", false, "", false},
-		{"disconnected, spotify", false, "Spotify.exe", false},
-		{"connected, no session", true, "", true},
-		{"connected, spotify", true, "Spotify.exe", true},
-		{"connected, other app", true, "vlc.exe", false},
-		{"disconnected, other app", false, "vlc.exe", false},
+		{"disconnected, no session", false, "", false, false, false},
+		{"disconnected, spotify", false, "Spotify.exe", true, true, false},
+		{"connected, no session", true, "", false, true, true},
+		{"connected, spotify", true, "Spotify.exe", true, true, true},
+		{"connected, other app playing, spotify paused", true, "vlc.exe", true, false, false},
+		{"connected, other app idle, spotify paused", true, "vlc.exe", false, false, true},
+		{"connected, other app idle, spotify playing", true, "vlc.exe", false, true, true},
+		{"connected, both playing", true, "vlc.exe", true, true, true},
+		{"disconnected, other app", false, "vlc.exe", true, false, false},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			sys, ext := newSrc(), newSrc()
 			sys.appID, ext.appID = r.appID, "ext"
 			sys.state.Title, ext.state.Title = "sys", "ext"
+			sys.state.Playing, ext.state.Playing = r.sysPlays, r.extPlays
 			sys.rev, ext.rev = 3, 7
 			c := NewChooser(sys, ext, func() bool { return r.connected })
 			defer c.Close()

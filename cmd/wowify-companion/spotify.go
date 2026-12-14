@@ -114,7 +114,9 @@ func (l *spotifyLink) wrapPlayer(system media.Player) media.Player {
 		return system
 	}
 	src := srv.Player()
-	return media.NewChooser(system, src, src.Connected)
+	p := media.NewChooser(system, src, src.Connected)
+	media.LogSwitches(p, l.logf)
+	return p
 }
 
 // newSystemPlayer opens the Windows media session. A variable so a test can

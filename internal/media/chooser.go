@@ -12,8 +12,11 @@ import (
 var errLikeUnsupported = errors.New("media: the system session cannot like a track")
 var errPlayListUnsupported = errors.New("media: the system session cannot start a library list")
 
-// chooser answers from the extension while it is connected and the system
-// session is Spotify or absent, and from the system session otherwise.
+// chooser answers from the extension while it is connected, unless another
+// app is the system session, is playing, and Spotify is not. Another app that
+// merely becomes the system session (a browser tab, a paused video) does not
+// take over: that used to drop the library and the like button for a moment
+// every time Windows changed its mind about which session is current.
 type chooser struct {
 	system, ext  Player
 	extConnected func() bool
@@ -30,11 +33,25 @@ type chooser struct {
 	lastImg  []byte
 	lastSys  uint64
 	lastHeld bool
+
+	logf    func(string, ...any) // nil: source changes are not logged
+	wasExt  bool
+	haveWas bool
+}
+
+// LogSwitches makes p, if it is a chooser, report each change of the source
+// it answers from. Changes are rare, so they belong in the ordinary log.
+func LogSwitches(p Player, logf func(string, ...any)) {
+	if c, ok := p.(*chooser); ok {
+		c.mu.Lock()
+		c.logf = logf
+		c.mu.Unlock()
+	}
 }
 
 // NewChooser picks per call between system and ext. The extension is active
-// when extConnected reports true and the system session is Spotify or absent;
-// the cover always comes from system. Close closes system only: whoever owns
+// when extConnected reports true, unless another app is the system session
+// and is playing while Spotify is not; the cover always comes from system. Close closes system only: whoever owns
 // ext closes it.
 func NewChooser(system Player, ext Player, extConnected func() bool) Player {
 	c := &chooser{
@@ -70,11 +87,28 @@ func (c *chooser) extActive() bool {
 		return false
 	}
 	id := c.system.AppID()
-	return id == "" || IsSpotify(id)
+	if id == "" || IsSpotify(id) {
+		return true
+	}
+	now := c.now()
+	return c.ext.State(now).Playing || !c.system.State(now).Playing
 }
 
 func (c *chooser) active() Player {
-	if c.extActive() {
+	ext := c.extActive()
+	c.mu.Lock()
+	changed := c.haveWas && c.wasExt != ext
+	c.wasExt, c.haveWas = ext, true
+	logf := c.logf
+	c.mu.Unlock()
+	if changed && logf != nil {
+		if ext {
+			logf("player: answering from the Spotify extension again")
+		} else {
+			logf("player: answering from the system session of %s", c.system.AppID())
+		}
+	}
+	if ext {
 		return c.ext
 	}
 	return c.system
