@@ -3,7 +3,8 @@
 // WoWify shows your music inside World of Warcraft: Forever. For Spotify the
 // companion app can read the Windows media session, which works without this
 // file. This extension adds what Windows does not expose: liking the current
-// track and listing the upcoming queue.
+// track, listing the upcoming queue, and browsing and starting your playlists
+// and albums.
 //
 // What it does
 //   - Connects to the WoWify companion on this PC, only to ws://127.0.0.1:<port>
@@ -11,8 +12,12 @@
 //   - Sends the current track (title, artist, album), play state, position,
 //     shuffle, repeat, whether it is liked, and the next 20 queued tracks
 //     (title, artist, length).
-//   - Runs exactly eight commands the companion can ask for: play, pause,
-//     next, prev, seek, shuffle, repeat, like. Anything else is refused.
+//   - Sends the names of your playlists and albums, how many songs the
+//     playlists hold, and, when asked, a page of songs of one of them.
+//   - Runs exactly ten commands the companion can ask for: play, pause,
+//     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
+//     of a listed playlist or album) and playList (start a listed playlist
+//     or album). Anything else is refused.
 //   - Pairs once: you type the code shown in the companion window, and it keeps
 //     the token it gets back in Spicetify.LocalStorage under "wowify:token".
 //
@@ -108,7 +113,246 @@
     return text(s).replace(/\s+/g, "").toUpperCase().slice(0, 6);
   }
 
-  const helpers = { buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO };
+  // ---- Library helpers -----------------------------------------------------
+
+  // UTF-8 size of one code point.
+  function cpBytes(cp) {
+    return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+  }
+
+  function byteLen(s) {
+    let n = 0;
+    for (const ch of text(s)) n += cpBytes(ch.codePointAt(0));
+    return n;
+  }
+
+  // The longest prefix of s that fits in max UTF-8 bytes, cut on a character boundary.
+  function clipBytes(s, max) {
+    let n = 0;
+    let out = "";
+    for (const ch of text(s)) {
+      const b = cpBytes(ch.codePointAt(0));
+      if (n + b > max) break;
+      n += b;
+      out += ch;
+    }
+    return out;
+  }
+
+  // A time as milliseconds since the epoch; 0 when it is not a usable time.
+  function toTime(v) {
+    if (v instanceof Date) v = v.getTime();
+    else if (typeof v === "string") v = /^\d+$/.test(v) ? Number(v) : Date.parse(v);
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function firstArtist(it) {
+    const a = it && it.artists;
+    const first = Array.isArray(a) ? a[0] : a && Array.isArray(a.items) ? a.items[0] : null;
+    if (!first) return "";
+    return text(first.name || (first.profile && first.profile.name));
+  }
+
+  // The rootlist flattened depth first: only playlists, folders walked through.
+  function flattenRootlist(items, depth) {
+    const out = [];
+    if (!Array.isArray(items) || (depth || 0) > 20) return out;
+    for (const it of items) {
+      if (!it) continue;
+      if (it.type === "folder") {
+        for (const p of flattenRootlist(it.items, (depth || 0) + 1)) out.push(p);
+      } else if (it.type === "playlist" && text(it.uri)) {
+        out.push({ name: text(it.name), uri: text(it.uri), count: ms(it.totalLength) });
+      }
+    }
+    return out;
+  }
+
+  // Up to n playlists and albums, the most recently played first. Items that
+  // were never played carry no time and are left out.
+  function recentItems(contents, n) {
+    const list = [];
+    for (const it of Array.isArray(contents) ? contents : []) {
+      if (!it || (it.type !== "playlist" && it.type !== "album") || !text(it.uri)) continue;
+      const t = toTime(it.lastPlayedAt);
+      if (t > 0) list.push({ t: t, it: it });
+    }
+    list.sort(function (a, b) { return b.t - a.t; });
+    return list.slice(0, n === undefined ? 5 : n).map(function (e) {
+      return {
+        kind: "recent",
+        name: text(e.it.name),
+        sub: e.it.type === "album" ? firstArtist(e.it) : "",
+        count: e.it.type === "playlist" ? ms(e.it.totalLength) : 0,
+        uri: text(e.it.uri),
+      };
+    });
+  }
+
+  function albumItems(contents) {
+    const out = [];
+    for (const it of Array.isArray(contents) ? contents : []) {
+      if (!it || it.type !== "album" || !text(it.uri)) continue;
+      out.push({ kind: "album", name: text(it.name), sub: firstArtist(it), count: 0, uri: text(it.uri) });
+    }
+    return out;
+  }
+
+  function playlistItems(rootItems) {
+    return flattenRootlist(rootItems).map(function (p) {
+      return { kind: "playlist", name: p.name, sub: "", count: p.count, uri: p.uri };
+    });
+  }
+
+  // The Liked Songs entry, or null when there is no user name to address it by.
+  function likedItem(total, username) {
+    const u = text(username);
+    if (!u) return null;
+    return { kind: "liked", name: "Liked Songs", sub: "", count: ms(total), uri: likedUri(u) };
+  }
+
+  function likedUri(username) {
+    return "spotify:user:" + text(username) + ":collection";
+  }
+
+  const MAX_LIBRARY_ITEMS = 300;
+  const MAX_LIBRARY_BYTES = 60000;
+  const NAME_BYTES = 64;
+  const SUB_BYTES = 40;
+
+  // Puts the sections in the wire order, clips names, and drops trailing items
+  // until there are at most 300 and the whole message is under 60 000 bytes.
+  // A null or missing section is left out.
+  function assembleLibrary(recent, liked, playlists, albums) {
+    const all = [].concat(recent || [], liked ? [liked] : [], playlists || [], albums || []);
+    const items = [];
+    let size = byteLen(JSON.stringify({ type: "library", items: [] }));
+    for (const it of all) {
+      if (items.length >= MAX_LIBRARY_ITEMS) break;
+      const clipped = {
+        kind: it.kind,
+        name: clipBytes(it.name, NAME_BYTES),
+        sub: clipBytes(it.sub, SUB_BYTES),
+        count: ms(it.count),
+        uri: text(it.uri),
+      };
+      const add = byteLen(JSON.stringify(clipped)) + (items.length ? 1 : 0);
+      if (size + add >= MAX_LIBRARY_BYTES) break;
+      size += add;
+      items.push(clipped);
+    }
+    return items;
+  }
+
+  // What counts as a change: only liked, playlist and album items, by kind,
+  // uri and name in order. Recents and counts move on their own and are ignored.
+  function libraryKey(items) {
+    return (items || [])
+      .filter(function (it) { return it.kind !== "recent"; })
+      .map(function (it) { return [it.kind, it.uri, it.name].join("\u0001"); })
+      .join("\u0002");
+  }
+
+  // One raw track of any source shape to {title, artist, durationMs}, or null.
+  // Playlist and Liked Songs items: name, artists[{name}], duration.milliseconds.
+  // Album query items: {track: {name, artists.items[].profile.name, duration.totalMilliseconds}}.
+  function mapTrack(raw) {
+    const t = raw && raw.track && typeof raw.track === "object" ? raw.track : raw;
+    if (!t || !text(t.name)) return null;
+    const d = t.duration || {};
+    return {
+      title: text(t.name),
+      artist: firstArtist(t),
+      durationMs: ms(d.milliseconds !== undefined ? d.milliseconds : d.totalMilliseconds !== undefined ? d.totalMilliseconds : t.duration_ms),
+    };
+  }
+
+  function mapTracks(items) {
+    const out = [];
+    for (const it of Array.isArray(items) ? items : []) {
+      const t = mapTrack(it);
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  // Playlist and Liked Songs pages: {items, totalLength}.
+  function parsePage(resp) {
+    if (!resp || !Array.isArray(resp.items)) return null;
+    return { total: ms(resp.totalLength) || resp.items.length, tracks: mapTracks(resp.items) };
+  }
+
+  // The album answer is not verified against a real client, so both plausible
+  // shapes are read: data.albumUnion.tracksV2 {items[].track, totalCount} and
+  // tracks {items, totalCount}, with or without the data/albumUnion wrapping.
+  // Returns {total, tracks} or null when neither is found.
+  function parseAlbumTracks(resp) {
+    if (!resp || typeof resp !== "object") return null;
+    const roots = [];
+    const data = resp.data || resp;
+    if (data.albumUnion) roots.push(data.albumUnion);
+    if (data.album) roots.push(data.album);
+    roots.push(data);
+    for (const r of roots) {
+      for (const key of ["tracksV2", "tracks"]) {
+        const box = r && r[key];
+        if (box && Array.isArray(box.items)) {
+          return { total: ms(box.totalCount) || ms(box.totalLength) || box.items.length, tracks: mapTracks(box.items) };
+        }
+      }
+    }
+    return null;
+  }
+
+  // Which source answers for an address.
+  function listSource(uri, username) {
+    const u = text(uri);
+    if (username && u === likedUri(username)) return "liked";
+    if (u.indexOf("spotify:album:") === 0) return "album";
+    return "playlist";
+  }
+
+  function wholeArg(v, def) {
+    if (v === undefined || v === null) return def;
+    return typeof v === "number" && Number.isInteger(v) ? v : NaN;
+  }
+
+  // Checks a tracks/playList argument against the last library that was sent.
+  // Returns {ok:true, uri, offset, limit, index} or {ok:false, error}.
+  function validateListArg(name, arg, libraryItems) {
+    if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
+    const known = (libraryItems || []).some(function (it) { return it.uri === arg.uri; });
+    if (!known) return { ok: false, error: "unknown list" };
+    if (name === "tracks") {
+      const offset = wholeArg(arg.offset, 0);
+      const limit = wholeArg(arg.limit, 10);
+      if (!(offset >= 0) || Number.isNaN(limit)) return { ok: false, error: "bad argument" };
+      return { ok: true, uri: arg.uri, offset: offset, limit: Math.min(50, Math.max(1, limit)) };
+    }
+    const index = wholeArg(arg.index, -1);
+    if (Number.isNaN(index)) return { ok: false, error: "bad argument" };
+    return { ok: true, uri: arg.uri, index: index >= 0 ? index : -1 };
+  }
+
+  // Rejects after ms milliseconds so a hung Spotify call cannot hold things up.
+  function withTimeout(promise, limitMs) {
+    let timer;
+    const timeout = new Promise(function (_, reject) {
+      timer = setTimeout(function () { reject(new Error("timeout")); }, limitMs);
+    });
+    return Promise.race([Promise.resolve(promise), timeout]).then(
+      function (v) { clearTimeout(timer); return v; },
+      function (e) { clearTimeout(timer); throw e; }
+    );
+  }
+
+  const helpers = {
+    buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
+    byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
+    assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
+    listSource, validateListArg, withTimeout,
+    MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES,
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
   if (typeof Spicetify === "undefined") return;
 
@@ -213,6 +457,142 @@
       if (send({ type: "queue", tracks: tracks })) lastQueueKey = key;
     }
 
+    // ---- Library ----
+    // The library is the user's playlists and albums as the companion shows
+    // them. Every Spotify call here can throw or hang, so each one is wrapped
+    // and failures only leave a section out; state and queue reporting never wait on it.
+    const API_TIMEOUT_MS = 8000;
+    const LIBRARY_EVERY_MS = 60000;
+    const PAGE = 200;
+    const MAX_PAGES = 5;
+    let libItems = null; // the items of the last library message sent on this connection
+    let libKey = null;
+    let libGen = 0; // bumps on connect and disconnect, so a stale read is dropped
+    let libRunning = -1;
+    const lastSections = {}; // last good read of each section, kept for when a read fails
+
+    function api(fn) {
+      return withTimeout(Promise.resolve().then(fn), API_TIMEOUT_MS);
+    }
+
+    function platform() { return Spicetify.Platform || {}; }
+
+    function username() {
+      try {
+        const u = platform().username;
+        return typeof u === "string" ? u : "";
+      } catch (e) { return ""; }
+    }
+
+    async function section(name, read) {
+      try {
+        const v = await read();
+        lastSections[name] = v;
+        return v;
+      } catch (e) {
+        return lastSections[name] || null;
+      }
+    }
+
+    // Playlists and albums of the library, a page at a time (recents and albums come from here).
+    async function readContents() {
+      const all = [];
+      for (let p = 0; p < MAX_PAGES; p++) {
+        const r = await api(function () { return platform().LibraryAPI.getContents({ offset: p * PAGE, limit: PAGE }); });
+        if (!r || !Array.isArray(r.items)) throw new Error("no items");
+        for (const it of r.items) all.push(it);
+        if (r.items.length < PAGE || all.length >= ms(r.totalLength)) break;
+      }
+      return all;
+    }
+
+    async function refreshLibrary(force) {
+      if (!connected || libRunning === libGen) return;
+      const gen = libGen;
+      libRunning = gen;
+      try {
+        const contents = await section("contents", readContents);
+        const rootlist = await section("rootlist", async function () {
+          const r = await api(function () { return platform().RootlistAPI.getContents(); });
+          if (!r || !Array.isArray(r.items)) throw new Error("no items");
+          return r.items;
+        });
+        const user = username();
+        const likedTotal = user ? await section("liked", async function () {
+          const r = await api(function () { return platform().LibraryAPI.getTracks({ offset: 0, limit: 1 }); });
+          if (!r) throw new Error("no tracks");
+          return ms(r.totalLength);
+        }) : null;
+        const items = assembleLibrary(
+          recentItems(contents),
+          likedTotal === null ? null : likedItem(likedTotal, user),
+          rootlist ? playlistItems(rootlist) : null,
+          contents ? albumItems(contents) : null
+        );
+        if (gen !== libGen || !connected || items.length === 0) return;
+        const key = libraryKey(items);
+        if (!force && key === libKey) return;
+        if (send({ type: "library", items: items })) { libItems = items; libKey = key; }
+      } catch (e) {
+        /* a failed read is retried at the next interval */
+      } finally {
+        if (libRunning === gen) libRunning = -1;
+      }
+    }
+
+    // One page of songs for a library address.
+    async function readTracks(v) {
+      const src = listSource(v.uri, username());
+      if (src === "album") return readAlbumTracks(v);
+      const r = await api(function () {
+        const q = { offset: v.offset, limit: v.limit };
+        return src === "liked" ? platform().LibraryAPI.getTracks(q) : platform().PlaylistAPI.getContents(v.uri, q);
+      });
+      return parsePage(r);
+    }
+
+    // UNVERIFIED: the album track query and its response shape. Both known
+    // queries are tried and both plausible shapes are read.
+    async function readAlbumTracks(v) {
+      const defs = (Spicetify.GraphQL && Spicetify.GraphQL.Definitions) || {};
+      for (const name of ["queryAlbumTracks", "getAlbum"]) {
+        if (!defs[name]) continue;
+        try {
+          const r = await api(function () {
+            return Spicetify.GraphQL.Request(defs[name], { uri: v.uri, offset: v.offset, limit: v.limit });
+          });
+          const page = parseAlbumTracks(r);
+          if (page) return page;
+        } catch (e) { /* try the other query */ }
+      }
+      return null;
+    }
+
+    async function onListCommand(m) {
+      let err = null;
+      let reply = null;
+      try {
+        const v = validateListArg(m.name, m.arg, libItems);
+        if (!v.ok) {
+          err = v.error;
+        } else if (m.name === "playList") {
+          await api(function () {
+            return platform().PlayerAPI.play({ uri: v.uri }, {}, v.index >= 0 ? { skipTo: { index: v.index } } : {});
+          });
+        } else {
+          const page = await readTracks(v);
+          if (!page) err = "no tracks found";
+          else reply = { type: "tracks", id: m.id, total: page.total, offset: v.offset, tracks: page.tracks.slice(0, v.limit) };
+        }
+      } catch (e) {
+        err = "failed";
+      }
+      if (reply && send(reply)) return;
+      const ack = { type: "ack", id: m.id, ok: err === null && !reply };
+      if (!ack.ok) ack.error = err || "failed";
+      send(ack);
+    }
+
     // ---- Commands ----
     function runCommand(name, arg) {
       switch (name) {
@@ -244,6 +624,7 @@
     }
 
     function onCommand(m) {
+      if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
       let err;
       try {
         err = runCommand(m.name, m.arg);
@@ -323,6 +704,10 @@
           last = null;
           sendState();
           sendQueue(true);
+          libGen++;
+          libItems = null;
+          libKey = null;
+          refreshLibrary(true);
         } else if (m.type === "error") {
           failure = text(m.reason) || "Refused";
           if (kind === "token") {
@@ -341,6 +726,9 @@
         if (ws === sock) ws = null;
         connected = false;
         last = null;
+        libGen++;
+        libItems = null;
+        libKey = null;
         // Nothing there, or something that is not the companion: try the next port.
         if (!welcomed && !failure && portIdx + 1 < PORTS.length) { connect(portIdx + 1); return; }
         if (failure) setStatus(failure);
@@ -361,6 +749,9 @@
         ws = null;
         connected = false;
         try { old.close(); } catch (e) { /* already closed */ }
+        libGen++;
+        libItems = null;
+        libKey = null;
       }
       connect(0);
     }
@@ -385,6 +776,9 @@
         try { old.close(); } catch (e) { /* already closed */ }
       }
       last = null;
+      libGen++;
+      libItems = null;
+      libKey = null;
       setStatus("Not paired");
     }
 
@@ -397,6 +791,7 @@
       if (!last || Date.now() - last.at >= RESYNC_MS || stateChanged()) sendState();
     }, 1000);
     setInterval(function () { sendQueue(false); }, 2000);
+    setInterval(function () { if (connected) refreshLibrary(false); }, LIBRARY_EVERY_MS);
 
     // ---- Dialog ----
     function button(label, onclick) {
