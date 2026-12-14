@@ -121,6 +121,7 @@ type stateData struct {
 	canRepeat, canQueue          bool
 	canPlayTrack                 bool
 	canVolume, canQueueEdit      bool
+	hasVolume                    bool   // the message carried a level
 	volume                       byte   // Spotify's level, 0..100; 0 when not reported
 	trackID                      string // the playing track's 22-character id, "" when it has none
 }
@@ -188,6 +189,7 @@ func parseState(text string) (stateData, error) {
 		canQueueEdit: m.Can.QueueEdit,
 	}
 	if m.Volume != nil && !math.IsNaN(*m.Volume) {
+		d.hasVolume = true
 		d.volume = byte(min(max(math.Round(*m.Volume), 0), protocol.MaxVolume))
 	}
 	var ok bool

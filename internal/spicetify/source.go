@@ -83,11 +83,16 @@ func (s *session) resolve(id uint64, ok bool, reason string) {
 	if reason == "" {
 		reason = "refused"
 	}
-	// Two refusals are the extension saying the game's view was stale or the
-	// call is missing, not failures: they stay out of the default log.
+	// Three refusals are the extension saying the game's view was stale, Spotify
+	// declined the edit or the call is missing, not failures: they stay out of
+	// the default log. Anything else, "lost" (a song taken out of the queue
+	// that could not be put back) included, is a real failure.
 	switch reason {
 	case "queue changed":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w", media.ErrQueueChanged)}
+		return
+	case "unchanged":
+		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: the queue did not change", media.ErrQueueChanged)}
 		return
 	case "unavailable":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: unavailable", media.ErrUnsupported)}
@@ -176,7 +181,7 @@ var commandHold = 2 * time.Second
 // hold mu.
 func (s *Source) overlay(d *stateData) {
 	if s.now().Before(s.heldVolUntil) {
-		d.volume = s.heldVol
+		d.volume, d.hasVolume = s.heldVol, true
 	}
 	if !s.now().Before(s.heldUntil) {
 		return
@@ -273,7 +278,13 @@ func (s *Source) applyState(sess *session, d stateData) {
 		s.mu.Unlock()
 		return
 	}
+	// A state without a level keeps the last one this connection reported, and
+	// the volume is offered only while there is a level to show.
+	if !d.hasVolume && s.hasState && s.st.hasVolume {
+		d.hasVolume, d.volume = true, s.st.volume
+	}
 	s.overlay(&d)
+	d.canVolume = d.canVolume && d.hasVolume
 	s.st = d
 	s.posAt = s.now()
 	s.hasState = true

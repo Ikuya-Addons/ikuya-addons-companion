@@ -55,6 +55,32 @@ func TestStateCarriesVolumeAndEditFlags(t *testing.T) {
 	}
 }
 
+func TestStateWithoutALevelDoesNotOfferTheVolume(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	// The capability without a level (an extension that has none yet): nothing to show.
+	c.sendJSON(goodState(map[string]any{"title": "NoLevel", "can": editCaps(true)}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "NoLevel" }, "no level")
+	if st := p.State(ts.clk.Now()); st.CanVolume || st.Volume != 0 {
+		t.Fatalf("no level: %+v", st)
+	}
+	// A level of 0 is a level.
+	c.sendJSON(goodState(map[string]any{"title": "Zero", "volume": 0, "can": editCaps(true)}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Zero" }, "zero")
+	if st := p.State(ts.clk.Now()); !st.CanVolume || st.Volume != 0 {
+		t.Fatalf("zero: %+v", st)
+	}
+	// The last known level stays when a later state has none.
+	c.sendJSON(goodState(map[string]any{"title": "Known", "volume": 37, "can": editCaps(true)}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Known" }, "known")
+	c.sendJSON(goodState(map[string]any{"title": "Later", "can": editCaps(true)}))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).Title == "Later" }, "later")
+	if st := p.State(ts.clk.Now()); !st.CanVolume || st.Volume != 37 {
+		t.Fatalf("kept level: %+v", st)
+	}
+}
+
 func TestDoVolume(t *testing.T) {
 	ts := startTest(t)
 	c, _ := ts.pair()
@@ -174,7 +200,7 @@ func TestExtensionRefusalsStayOutOfTheDefaultLog(t *testing.T) {
 	c.sendJSON(queueMessage(uriQ0))
 	var rev uint8
 	waitUntil(t, func() bool { _, rev = p.Queue(); return rev != 0 }, "queue")
-	for reason, sentinel := range map[string]error{"queue changed": media.ErrQueueChanged, "unavailable": media.ErrUnsupported} {
+	for reason, sentinel := range map[string]error{"queue changed": media.ErrQueueChanged, "unchanged": media.ErrQueueChanged, "unavailable": media.ErrUnsupported} {
 		errc := make(chan error, 1)
 		go func() {
 			errc <- p.Do(protocol.Command{ID: protocol.CmdQueueEdit, QueueOp: protocol.QueueOpRemove, QueueRev: rev})
@@ -184,6 +210,26 @@ func TestExtensionRefusalsStayOutOfTheDefaultLog(t *testing.T) {
 		if err := <-errc; !errors.Is(err, sentinel) {
 			t.Fatalf("%s: err %v", reason, err)
 		}
+	}
+}
+
+func TestLostSongIsARealFailure(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(map[string]any{"can": editCaps(true)}))
+	c.sendJSON(queueMessage(uriQ0, uriQ1))
+	var rev uint8
+	waitUntil(t, func() bool { _, rev = p.Queue(); return rev != 0 }, "queue")
+	errc := make(chan error, 1)
+	go func() {
+		errc <- p.Do(protocol.Command{ID: protocol.CmdQueueEdit, QueueOp: protocol.QueueOpMove, Index: 0, To: 1, QueueRev: rev})
+	}()
+	m := recvCmd(t, c, "queueEdit")
+	c.sendJSON(map[string]any{"type": "ack", "id": m["id"], "ok": false, "error": "lost"})
+	err := <-errc
+	if err == nil || errors.Is(err, media.ErrQueueChanged) || errors.Is(err, media.ErrUnsupported) || !strings.Contains(err.Error(), "lost") {
+		t.Fatalf("err %v", err)
 	}
 }
 
