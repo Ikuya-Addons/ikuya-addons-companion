@@ -390,6 +390,20 @@
     return "spotify:user:" + text(username) + ":collection";
   }
 
+  // A short identity of a cover picture: the first 12 hex digits of the 64-bit
+  // FNV-1a hash of its address. The companion keeps prepared covers on disk
+  // under it, so a picture it already holds is not fetched again; the address
+  // itself is never sent. Synchronous on purpose: it runs for every item.
+  function coverKey(address) {
+    const prime = BigInt("0x100000001b3");
+    let h = BigInt("0xcbf29ce484222325");
+    const a = String(address);
+    for (let i = 0; i < a.length; i++) {
+      h = BigInt.asUintN(64, (h ^ BigInt(a.charCodeAt(i))) * prime);
+    }
+    return h.toString(16).padStart(16, "0").slice(0, 12);
+  }
+
   const MAX_LIBRARY_ITEMS = 300;
   const MAX_LIBRARY_BYTES = 60000;
   const NAME_BYTES = 64;
@@ -411,7 +425,10 @@
         count: ms(it.count),
         uri: text(it.uri),
       };
-      if (it.cover) clipped.art = true;
+      if (it.cover) {
+        clipped.art = true;
+        clipped.ck = coverKey(it.cover);
+      }
       const add = byteLen(JSON.stringify(clipped)) + (items.length ? 1 : 0);
       if (size + add >= MAX_LIBRARY_BYTES) break;
       size += add;
@@ -803,7 +820,7 @@
   const helpers = {
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
-    assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
+    assembleLibrary, libraryKey, coverKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
