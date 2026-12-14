@@ -148,7 +148,7 @@ func TestCoversFetchOneAtATimeAndKeep(t *testing.T) {
 	if len(a.Covers[0]) != art.FileBytes || a.Covers[1] != nil || a.Pending != 1 {
 		t.Fatalf("after the first: pending %d, %d bytes", a.Pending, len(a.Covers[0]))
 	}
-	// Only now does the second fetch go out, because only now was asked again.
+	// The second goes out by itself, with no further ask.
 	cmd = recvCmd(t, c, "cover")
 	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:p1" {
 		t.Fatalf("second fetch: %v", arg)
@@ -261,5 +261,118 @@ func TestCoversStopWhenTheSessionEnds(t *testing.T) {
 	p.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("%d entries recorded after a disconnect", n)
+	}
+}
+
+// inFlight is how many cover commands wait for an answer.
+func inFlight(p *Source) int {
+	p.mu.Lock()
+	sess := p.sess
+	p.mu.Unlock()
+	if sess == nil {
+		return 0
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return len(sess.pending)
+}
+
+func artLibrary(n int) map[string]any {
+	var items []map[string]any
+	for i := range n {
+		items = append(items, artRow("playlist", fmt.Sprint("P", i), fmt.Sprint("spotify:playlist:a", i)))
+	}
+	return libMsg(items...)
+}
+
+func TestCoversOneAskFetchesEveryArtRowOneAtATime(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(6))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	if a := p.Covers(coversReq(1, 0)); a.Pending != 6 {
+		t.Fatalf("ask: %+v", a)
+	}
+	for i := range 6 {
+		cmd := recvCmd(t, c, "cover")
+		if arg := cmd["arg"].(map[string]any); arg["uri"] != fmt.Sprint("spotify:playlist:a", i) {
+			t.Fatalf("fetch %d: %v", i, arg)
+		}
+		if n := inFlight(p); n != 1 {
+			t.Fatalf("%d fetches in flight", n)
+		}
+		c.sendJSON(coverReply(cmd["id"], jpegB64(t, uint8(i*20))))
+	}
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "all fetched")
+	waitUntil(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.covers.fetching
+	}, "chain ended")
+	if n := inFlight(p); n != 0 {
+		t.Fatalf("%d in flight after the last", n)
+	}
+}
+
+func TestCoversChainStopsWhenTheLibraryRevisionChanges(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(4))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.Covers(coversReq(1, 0))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(artLibrary(5))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 2 }, "new library")
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 9)))
+	waitUntil(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.covers.fetching
+	}, "chain ended")
+	p.mu.Lock()
+	n := len(p.covers.entries)
+	p.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d covers kept, want only the one in flight", n)
+	}
+}
+
+func TestCoversChainStopsWhenTheSessionEnds(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(4))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.Covers(coversReq(1, 0))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 9)))
+	recvCmd(t, c, "cover") // the chain went on to the second row
+	_ = c.nc.Close()
+	waitUntil(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.covers.fetching
+	}, "chain ended")
+	p.mu.Lock()
+	n := len(p.covers.entries)
+	p.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d covers kept after the session ended", n)
+	}
+}
+
+func TestMaximalCoverFitsTheMessageLimit(t *testing.T) {
+	raw := bytes.Repeat([]byte{0xAB}, maxCoverBytes)
+	msg := mustJSON(t, coverReply(uint64(1<<31-1), base64.StdEncoding.EncodeToString(raw)))
+	if len(msg) >= MaxMessage {
+		t.Fatalf("a maximal cover message is %d bytes, the limit is %d", len(msg), MaxMessage)
+	}
+	if _, got, err := parseCover(msg); err != nil || len(got) != maxCoverBytes {
+		t.Fatalf("a maximal cover was refused: %d %v", len(got), err)
 	}
 }

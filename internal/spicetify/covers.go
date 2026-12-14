@@ -36,6 +36,16 @@ type coverCache struct {
 	entries  map[string]coverEntry
 	order    []string // addresses, oldest first
 	fetching bool     // one fetch at a time
+	asked    coverAsk // the range the game asked for last
+}
+
+// coverAsk is a range of library rows the game asked covers for, kept so the
+// fetches that follow one another need no further asking.
+type coverAsk struct {
+	has    bool
+	rev    byte
+	offset int
+	count  int
 }
 
 // storeCover records the result for uri, evicting the oldest address when the
@@ -80,8 +90,10 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 		return out
 	}
 	now := s.now()
+	end := min(len(items), int(req.Offset)+protocol.MaxCoverRows)
+	s.covers.asked = coverAsk{has: true, rev: req.Rev, offset: int(req.Offset), count: end - int(req.Offset)}
 	var want string
-	for _, it := range items[req.Offset:min(len(items), int(req.Offset)+protocol.MaxCoverRows)] {
+	for _, it := range items[req.Offset:end] {
 		var cover []byte
 		if it.art {
 			e, ok := s.covers.entries[it.uri]
@@ -109,20 +121,53 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	return out
 }
 
+// nextWanted returns the address of the first row in the last asked range that
+// has art and no usable answer yet, or "" when there is none or the library is
+// no longer the one the range was asked for. Callers hold mu.
+func (s *Source) nextWanted() string {
+	a := s.covers.asked
+	if !a.has || !s.lib.has || s.lib.rev != a.rev || a.offset > len(s.lib.items) {
+		return ""
+	}
+	now := s.now()
+	for _, it := range s.lib.items[a.offset:min(len(s.lib.items), a.offset+a.count)] {
+		if !it.art {
+			continue
+		}
+		e, ok := s.covers.entries[it.uri]
+		if !ok || (e.failed && now.Sub(e.at) >= coverRetry) {
+			return it.uri
+		}
+	}
+	return ""
+}
+
 // fetchCover asks the extension for one playlist's picture and keeps the
-// answer. It holds no lock while it waits.
+// answer, then goes on to the next row of the last asked range, one at a time,
+// until none is left or the connection ended. It holds no lock while it waits.
 func (s *Source) fetchCover(sess *session, uri string) {
-	var cover []byte
-	r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
-	if err == nil && r.err == nil {
-		cover = art.Prepare(r.image)
-	}
-	s.mu.Lock()
-	s.covers.fetching = false
-	// A connection that ended is not the picture's fault: leave no entry, so
-	// the next connection asks again.
-	if s.sess == sess {
+	for {
+		var cover []byte
+		r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
+		if err == nil && r.err == nil {
+			cover = art.Prepare(r.image)
+		}
+		s.mu.Lock()
+		// A connection that ended is not the picture's fault: leave no entry,
+		// so the next connection asks again.
+		if s.sess != sess {
+			s.covers.fetching = false
+			s.mu.Unlock()
+			return
+		}
 		s.storeCover(uri, cover, cover == nil)
+		uri = s.nextWanted()
+		if uri == "" {
+			s.covers.fetching = false
+		}
+		s.mu.Unlock()
+		if uri == "" {
+			return
+		}
 	}
-	s.mu.Unlock()
 }

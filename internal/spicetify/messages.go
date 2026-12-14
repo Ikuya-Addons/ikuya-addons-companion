@@ -369,8 +369,9 @@ func parseTracks(text string) (uint64, tracksData, error) {
 }
 
 // maxCoverBytes bounds a playlist picture from the extension once decoded; the
-// base64 text is checked first, so an oversize one is never decoded.
-const maxCoverBytes = 48 << 10
+// base64 text is checked first, so an oversize one is never decoded. Its base64
+// text plus the message around it stays under MaxMessage.
+const maxCoverBytes = 40 << 10
 
 type coverMsg struct {
 	ID    *float64 `json:"id"`
