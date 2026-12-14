@@ -634,11 +634,12 @@
         }) : null;
         const recent = recentItems(contents);
         const lists = rootlist ? playlistItems(rootlist) : null;
+        const albums = contents ? albumItems(contents) : null;
         const items = assembleLibrary(
           recent,
           likedTotal === null ? null : likedItem(likedTotal, user),
           lists,
-          contents ? albumItems(contents) : null
+          albums
         );
         if (gen !== libGen || !connected || items.length === 0) return;
         const key = libraryKey(items);
@@ -646,7 +647,7 @@
         if (send({ type: "library", items: items })) {
           libItems = items;
           libKey = key;
-          libCovers = coverMap([].concat(recent, lists || []), items);
+          libCovers = coverMap([].concat(recent, lists || [], albums || []), items);
         }
       } catch (e) {
         /* a failed read is retried at the next interval */
