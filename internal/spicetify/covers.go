@@ -17,6 +17,10 @@ const (
 	coverRetry = 60 * time.Second
 )
 
+// coverWorkers is how many covers are fetched at once. Each is a small
+// picture; a few together fill a screen of rows in a couple of seconds.
+var coverWorkers = 4
+
 // coverTimeout is how long a cover may take. The extension allows the image
 // host 8 s, so this is a little longer.
 var coverTimeout = 9 * time.Second
@@ -34,9 +38,9 @@ type coverEntry struct {
 // Source.mu guards every field.
 type coverCache struct {
 	entries  map[string]coverEntry
-	order    []string // addresses, oldest first
-	fetching bool     // one fetch at a time
-	asked    coverAsk // the range the game asked for last
+	order    []string        // addresses, oldest first
+	fetching map[string]bool // addresses being fetched now, at most coverWorkers
+	asked    coverAsk        // the range the game asked for last
 }
 
 // coverAsk is a range of library rows the game asked covers for, kept so the
@@ -69,8 +73,9 @@ func (s *Source) storeCover(uri string, cover []byte, failed bool) {
 // Covers answers a covers request from what is kept; it never waits for the
 // extension. For each library row from req.Offset on (at most
 // protocol.MaxCoverRows) it returns the prepared cover or nil, and counts the
-// rows with art whose cover is not known yet. If any is missing, one fetch is
-// started when none is under way; the game asks again while rows are pending.
+// rows with art whose cover is not known yet. If any is missing, fetches are
+// started, up to coverWorkers at once; the game asks again while rows are
+// pending.
 func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,7 +97,6 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	now := s.now()
 	end := min(len(items), int(req.Offset)+protocol.MaxCoverRows)
 	s.covers.asked = coverAsk{has: true, rev: req.Rev, offset: int(req.Offset), count: end - int(req.Offset)}
-	var want string
 	for _, it := range items[req.Offset:end] {
 		var cover []byte
 		if it.art {
@@ -103,26 +107,31 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 			switch {
 			case !ok:
 				out.Pending++
-				if want == "" {
-					want = it.uri
-				}
 			case !e.failed:
 				cover = e.cover
 			}
 		}
 		out.Covers = append(out.Covers, cover)
 	}
-	if want != "" && !s.covers.fetching {
-		sess := s.sess
-		if s.spawn(func() { s.fetchCover(sess, want) }) {
-			s.covers.fetching = true
+	for out.Pending > 0 && len(s.covers.fetching) < coverWorkers {
+		want := s.nextWanted()
+		if want == "" {
+			break
 		}
+		sess := s.sess
+		if !s.spawn(func() { s.fetchCover(sess, want) }) {
+			break
+		}
+		if s.covers.fetching == nil {
+			s.covers.fetching = map[string]bool{}
+		}
+		s.covers.fetching[want] = true
 	}
 	return out
 }
 
 // nextWanted returns the address of the first row in the last asked range that
-// has art and no usable answer yet, or "" when there is none or the library is
+// has art, no usable answer yet and no fetch under way, or "" when there is none or the library is
 // no longer the one the range was asked for. Callers hold mu.
 func (s *Source) nextWanted() string {
 	a := s.covers.asked
@@ -131,7 +140,7 @@ func (s *Source) nextWanted() string {
 	}
 	now := s.now()
 	for _, it := range s.lib.items[a.offset:min(len(s.lib.items), a.offset+a.count)] {
-		if !it.art {
+		if !it.art || s.covers.fetching[it.uri] {
 			continue
 		}
 		e, ok := s.covers.entries[it.uri]
@@ -143,8 +152,9 @@ func (s *Source) nextWanted() string {
 }
 
 // fetchCover asks the extension for one playlist's picture and keeps the
-// answer, then goes on to the next row of the last asked range, one at a time,
-// until none is left or the connection ended. It holds no lock while it waits.
+// answer, then goes on to the next row of the last asked range that nobody is
+// fetching, until none is left or the connection ended. It holds no lock while
+// it waits.
 func (s *Source) fetchCover(sess *session, uri string) {
 	for {
 		var cover []byte
@@ -155,15 +165,15 @@ func (s *Source) fetchCover(sess *session, uri string) {
 		s.mu.Lock()
 		// A connection that ended is not the picture's fault: leave no entry,
 		// so the next connection asks again.
+		delete(s.covers.fetching, uri)
 		if s.sess != sess {
-			s.covers.fetching = false
 			s.mu.Unlock()
 			return
 		}
 		s.storeCover(uri, cover, cover == nil)
 		uri = s.nextWanted()
-		if uri == "" {
-			s.covers.fetching = false
+		if uri != "" {
+			s.covers.fetching[uri] = true
 		}
 		s.mu.Unlock()
 		if uri == "" {

@@ -128,6 +128,7 @@ func TestCoversStatuses(t *testing.T) {
 }
 
 func TestCoversFetchOneAtATimeAndKeep(t *testing.T) {
+	oneCoverWorker(t)
 	ts := startTest(t)
 	c, p := coversUp(t, ts)
 	a := p.Covers(coversReq(1, 0))
@@ -176,6 +177,7 @@ func TestCoversRefuseAnImageThatIsNotAPicture(t *testing.T) {
 }
 
 func TestCoversFailureIsRetriedAfterAMinute(t *testing.T) {
+	oneCoverWorker(t)
 	ts := startTest(t)
 	c, p := coversUp(t, ts)
 	p.Covers(coversReq(1, 0))
@@ -253,7 +255,7 @@ func TestCoversStopWhenTheSessionEnds(t *testing.T) {
 	waitUntil(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return !p.covers.fetching
+		return len(p.covers.fetching) == 0
 	}, "fetch ended")
 	// The session going away is not the picture's fault: nothing is marked failed.
 	p.mu.Lock()
@@ -286,6 +288,7 @@ func artLibrary(n int) map[string]any {
 }
 
 func TestCoversOneAskFetchesEveryArtRowOneAtATime(t *testing.T) {
+	oneCoverWorker(t)
 	ts := startTest(t)
 	c, _ := ts.pair()
 	p := ts.srv.Player()
@@ -309,7 +312,7 @@ func TestCoversOneAskFetchesEveryArtRowOneAtATime(t *testing.T) {
 	waitUntil(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return !p.covers.fetching
+		return len(p.covers.fetching) == 0
 	}, "chain ended")
 	if n := inFlight(p); n != 0 {
 		t.Fatalf("%d in flight after the last", n)
@@ -317,6 +320,7 @@ func TestCoversOneAskFetchesEveryArtRowOneAtATime(t *testing.T) {
 }
 
 func TestCoversChainStopsWhenTheLibraryRevisionChanges(t *testing.T) {
+	oneCoverWorker(t)
 	ts := startTest(t)
 	c, _ := ts.pair()
 	p := ts.srv.Player()
@@ -331,7 +335,7 @@ func TestCoversChainStopsWhenTheLibraryRevisionChanges(t *testing.T) {
 	waitUntil(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return !p.covers.fetching
+		return len(p.covers.fetching) == 0
 	}, "chain ended")
 	p.mu.Lock()
 	n := len(p.covers.entries)
@@ -342,6 +346,7 @@ func TestCoversChainStopsWhenTheLibraryRevisionChanges(t *testing.T) {
 }
 
 func TestCoversChainStopsWhenTheSessionEnds(t *testing.T) {
+	oneCoverWorker(t)
 	ts := startTest(t)
 	c, _ := ts.pair()
 	p := ts.srv.Player()
@@ -356,7 +361,7 @@ func TestCoversChainStopsWhenTheSessionEnds(t *testing.T) {
 	waitUntil(t, func() bool {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		return !p.covers.fetching
+		return len(p.covers.fetching) == 0
 	}, "chain ended")
 	p.mu.Lock()
 	n := len(p.covers.entries)
@@ -374,5 +379,41 @@ func TestMaximalCoverFitsTheMessageLimit(t *testing.T) {
 	}
 	if _, got, err := parseCover(msg); err != nil || len(got) != maxCoverBytes {
 		t.Fatalf("a maximal cover was refused: %d %v", len(got), err)
+	}
+}
+
+// oneCoverWorker makes covers fetch one at a time, for tests that follow the
+// order of the commands.
+func oneCoverWorker(t *testing.T) {
+	t.Helper()
+	was := coverWorkers
+	coverWorkers = 1
+	t.Cleanup(func() { coverWorkers = was })
+}
+
+func TestCoversFetchSeveralAtOnce(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(6))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.Covers(coversReq(1, 0))
+	// Four commands arrive before any is answered, each for a different row.
+	seen := map[any]bool{}
+	for range coverWorkers {
+		cmd := recvCmd(t, c, "cover")
+		seen[cmd["arg"].(map[string]any)["uri"]] = true
+	}
+	if len(seen) != coverWorkers {
+		t.Fatalf("want %d different rows under way, got %v", coverWorkers, seen)
+	}
+	// Asking again while they are under way starts no fifth.
+	p.Covers(coversReq(1, 0))
+	p.mu.Lock()
+	n := len(p.covers.fetching)
+	p.mu.Unlock()
+	if n != coverWorkers {
+		t.Fatalf("%d fetches under way, want %d", n, coverWorkers)
 	}
 }
