@@ -129,6 +129,7 @@ func Start(o Options) (*Server, error) {
 		refused: map[string]time.Time{},
 	}
 	s.src = newSource(o.Now, s.spawn)
+	s.src.logf = o.Log
 	s.srv = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),
 		ReadHeaderTimeout: 5 * time.Second,

@@ -300,6 +300,10 @@
     });
   }
 
+  // The albums of the library in an order of their own: by name without regard
+  // to case, then by address. LibraryAPI.getContents returns them with the most
+  // recently played first, which moves whenever something is played; the
+  // companion and the game address rows by position, so the order must not move.
   function albumItems(contents) {
     const out = [];
     for (const it of Array.isArray(contents) ? contents : []) {
@@ -309,6 +313,12 @@
       if (cover) a.cover = cover;
       out.push(a);
     }
+    out.sort(function (x, y) {
+      const nx = x.name.toLowerCase();
+      const ny = y.name.toLowerCase();
+      if (nx !== ny) return nx < ny ? -1 : 1;
+      return x.uri < y.uri ? -1 : x.uri > y.uri ? 1 : 0;
+    });
     return out;
   }
 
@@ -362,12 +372,46 @@
   }
 
   // What counts as a change: only liked, playlist and album items, by kind,
-  // uri and name in order. Recents and counts move on their own and are ignored.
+  // uri, name and artist in order. Recents and counts move on their own and are
+  // ignored.
   function libraryKey(items) {
     return (items || [])
       .filter(function (it) { return it.kind !== "recent"; })
-      .map(function (it) { return [it.kind, it.uri, it.name].join("\u0001"); })
+      .map(function (it) { return [it.kind, it.uri, it.name, it.sub].join("\u0001"); })
       .join("\u0002");
+  }
+
+  // The recent rows legitimately move whenever something is played, yet rows
+  // are addressed by position, so a new first row would shift every index the
+  // game already holds. They therefore stay as first sent for as long as the
+  // key stays the same, and only a real change of the library refreshes them
+  // (the companion then sees a new revision anyway). prev is the last library
+  // sent, or null.
+  function holdRecents(items, prev) {
+    if (!prev || libraryKey(items) !== libraryKey(prev)) return items;
+    const isRecent = function (it) { return it.kind === "recent"; };
+    return prev.filter(isRecent).concat(items.filter(function (it) { return !isRecent(it); }));
+  }
+
+  // A section of the library read through read(); a failed read gives the last
+  // good one kept in store, or null when there never was one, so a hiccup
+  // does not drop rows (which would read as a changed library).
+  async function readSection(store, name, read) {
+    try {
+      const v = await read();
+      store[name] = v;
+      return v;
+    } catch (e) {
+      return Object.prototype.hasOwnProperty.call(store, name) ? store[name] : null;
+    }
+  }
+
+  // The user name, or the last non-empty one while Spotify reports none, so
+  // the Liked Songs row does not come and go.
+  function rememberUser(store, current) {
+    const u = text(current);
+    if (u) store.user = u;
+    return u || store.user || "";
   }
 
   const ROW_TEXT_CHARS = 120; // a row's title and artist, so a page stays far below the size limit
@@ -569,7 +613,7 @@
 
   const helpers = {
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
-    byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
+    byteLen, clipBytes, flattenRootlist, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
@@ -700,6 +744,8 @@
     let libGen = 0; // bumps on connect and disconnect, so a stale read is dropped
     let libRunning = -1;
     const lastSections = {}; // last good read of each section, kept for when a read fails
+    const userMemory = {};
+    let lastSent = null; // the last library sent, kept over reconnects so its recent rows stay the same
 
     function api(fn) {
       return withTimeout(Promise.resolve().then(fn), API_TIMEOUT_MS);
@@ -714,15 +760,7 @@
       } catch (e) { return ""; }
     }
 
-    async function section(name, read) {
-      try {
-        const v = await read();
-        lastSections[name] = v;
-        return v;
-      } catch (e) {
-        return lastSections[name] || null;
-      }
-    }
+    function section(name, read) { return readSection(lastSections, name, read); }
 
     // Playlists and albums of the library, a page at a time (recents and albums come from here).
     async function readContents() {
@@ -747,7 +785,7 @@
           if (!r || !Array.isArray(r.items)) throw new Error("no items");
           return r.items;
         });
-        const user = username();
+        const user = rememberUser(userMemory, username());
         const likedTotal = user ? await section("liked", async function () {
           const r = await api(function () { return platform().LibraryAPI.getTracks({ offset: 0, limit: 1 }); });
           if (!r) throw new Error("no tracks");
@@ -756,18 +794,19 @@
         const recent = recentItems(contents);
         const lists = rootlist ? playlistItems(rootlist) : null;
         const albums = contents ? albumItems(contents) : null;
-        const items = assembleLibrary(
+        const items = holdRecents(assembleLibrary(
           recent,
           likedTotal === null ? null : likedItem(likedTotal, user),
           lists,
           albums
-        );
+        ), lastSent);
         if (gen !== libGen || !connected || items.length === 0) return;
         const key = libraryKey(items);
         if (!force && key === libKey) return;
         if (send({ type: "library", items: items })) {
           libItems = items;
           libKey = key;
+          lastSent = items;
           libCovers = coverMap([].concat(recent, lists || [], albums || []), items);
         }
       } catch (e) {

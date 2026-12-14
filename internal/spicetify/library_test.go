@@ -3,6 +3,7 @@ package spicetify
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,7 +294,8 @@ func TestListTracksFailureAndLibraryChange(t *testing.T) {
 		t.Fatal("a failure was never retried")
 	}
 	cmd = recvCmd(t, c, "tracks")
-	// The library changes while that fetch is out: its answer is dropped.
+	// The library changes while that fetch is out: its answer is still right for
+	// a list that remains, and is dropped for one that is gone.
 	changed := testLibrary()
 	changed["items"] = append(changed["items"].([]map[string]any), libRow("playlist", "New", "spotify:playlist:p2"))
 	c.sendJSON(changed)
@@ -303,10 +305,7 @@ func TestListTracksFailureAndLibraryChange(t *testing.T) {
 		t.Fatalf("old revision: %+v", l)
 	}
 	req.Rev = 2
-	if l := p.List(req); l.Status != protocol.ListLoading {
-		t.Fatalf("answer from the old library was kept: %+v", l)
-	}
-	recvCmd(t, c, "tracks")
+	waitUntil(t, func() bool { return p.List(req).Status == protocol.ListOK }, "the answer for a list that remains")
 }
 
 func TestPlayListCommand(t *testing.T) {
@@ -359,4 +358,73 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestLibraryChangeLogsWhy(t *testing.T) {
+	src, sess := newUnit(t)
+	var lines []string
+	src.logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	src.applyLibrary(sess, rows(3, "u"))
+	src.applyLibrary(sess, rows(3, "u")) // unchanged: no line
+	if len(lines) != 1 || lines[0] != "spicetify: library changed (rev 1): 3 added, 0 removed, 0 renamed, order kept" {
+		t.Fatalf("first library: %q", lines)
+	}
+	added := append(rows(3, "u"), libItem{kind: protocol.RowAlbum, name: "New", uri: "n"})
+	src.applyLibrary(sess, added)
+	if got := lines[len(lines)-1]; got != "spicetify: library changed (rev 2): 1 added, 0 removed, 0 renamed, order kept" {
+		t.Fatalf("added: %q", got)
+	}
+	renamed := append(rows(3, "u"), libItem{kind: protocol.RowAlbum, name: "Newer", uri: "n"})
+	src.applyLibrary(sess, renamed)
+	if got := lines[len(lines)-1]; got != "spicetify: library changed (rev 3): 0 added, 0 removed, 1 renamed, order kept" {
+		t.Fatalf("renamed: %q", got)
+	}
+	moved := slices.Clone(renamed)
+	moved[0], moved[1] = moved[1], moved[0]
+	src.applyLibrary(sess, moved)
+	if got := lines[len(lines)-1]; got != "spicetify: library changed (rev 4): 0 added, 0 removed, 0 renamed, order changed" {
+		t.Fatalf("moved: %q", got)
+	}
+	src.applyLibrary(sess, moved[1:])
+	if got := lines[len(lines)-1]; got != "spicetify: library changed (rev 5): 0 added, 1 removed, 0 renamed, order kept" {
+		t.Fatalf("removed: %q", got)
+	}
+}
+
+func TestPagesSurviveARevisionBumpWhileTheListExists(t *testing.T) {
+	src, sess := newUnit(t)
+	src.applyLibrary(sess, rows(3, "u"))
+	at := src.now()
+	src.lib.pages = map[pageKey]pageEntry{
+		{"u0", 0}: {at: at, total: 1},
+		{"u2", 0}: {at: at, total: 1},
+	}
+	src.lib.inflight = map[pageKey]uint64{{"u2", 40}: src.lib.gen, {"u1", 0}: src.lib.gen}
+	gen := src.lib.gen
+	// u0 moves to the end, u1 is gone, u2 stays.
+	next := []libItem{rows(3, "u")[2], rows(3, "u")[0], {kind: protocol.RowAlbum, name: "X", uri: "x"}}
+	src.applyLibrary(sess, next)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.lib.rev != 2 {
+		t.Fatalf("rev %d", src.lib.rev)
+	}
+	if len(src.lib.pages) != 2 {
+		t.Fatalf("pages %v", src.lib.pages)
+	}
+	if src.lib.gen != gen || len(src.lib.inflight) != 1 {
+		t.Fatalf("fetches %v: one for a list that is gone must go, the other stay", src.lib.inflight)
+	}
+	src.mu.Unlock()
+	src.applyLibrary(sess, next[:1])
+	src.mu.Lock()
+	if _, ok := src.lib.pages[pageKey{"u0", 0}]; ok {
+		t.Fatal("a page of a list that is gone was kept")
+	}
+	if _, ok := src.lib.pages[pageKey{"u2", 0}]; !ok {
+		t.Fatal("a page of a list that remains was dropped")
+	}
+	if len(src.lib.inflight) != 1 {
+		t.Fatal("a fetch of a list that remains was dropped")
+	}
 }

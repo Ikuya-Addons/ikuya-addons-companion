@@ -71,32 +71,104 @@ func (l *library) clear() {
 	l.inflight = nil
 }
 
+// keepListsIn drops the pages and fetches of lists that are not in items, and
+// keeps the rest: pages are keyed by the list's address, so they stay right
+// when a row moves to another index.
+func (l *library) keepListsIn(items []libItem) {
+	have := make(map[string]bool, len(items))
+	for _, it := range items {
+		have[it.uri] = true
+	}
+	for k := range l.pages {
+		if !have[k.uri] {
+			delete(l.pages, k)
+		}
+	}
+	for k := range l.inflight {
+		if !have[k.uri] {
+			delete(l.inflight, k)
+		}
+	}
+}
+
 // sameRows reports whether a and b list the same rows in the same order,
-// ignoring counts, which move on their own.
+// ignoring counts, which move on their own. The extension holds the recent
+// rows still for as long as the rest of the library is unchanged, so they
+// never differ on their own within one extension run.
 func sameRows(a, b []libItem) bool {
 	return slices.EqualFunc(a, b, func(x, y libItem) bool {
 		return x.kind == y.kind && x.uri == y.uri && x.name == y.name && x.sub == y.sub
 	})
 }
 
+// describeChange says in a few words how next differs from prev, for the log.
+func describeChange(prev, next []libItem) string {
+	type id struct {
+		kind byte
+		uri  string
+	}
+	old := make(map[id]libItem, len(prev))
+	for _, it := range prev {
+		old[id{it.kind, it.uri}] = it
+	}
+	cur := make(map[id]libItem, len(next))
+	var added, removed, renamed int
+	var after []id // the rows both have, in next's order
+	for _, it := range next {
+		k := id{it.kind, it.uri}
+		cur[k] = it
+		o, ok := old[k]
+		switch {
+		case !ok:
+			added++
+		case o.name != it.name || o.sub != it.sub:
+			renamed++
+			after = append(after, k)
+		default:
+			after = append(after, k)
+		}
+	}
+	var before []id // the rows both have, in prev's order
+	for _, it := range prev {
+		k := id{it.kind, it.uri}
+		if _, ok := cur[k]; ok {
+			before = append(before, k)
+		} else {
+			removed++
+		}
+	}
+	order := "kept"
+	if !slices.Equal(before, after) {
+		order = "changed"
+	}
+	return fmt.Sprintf("%d added, %d removed, %d renamed, order %s", added, removed, renamed, order)
+}
+
 // applyLibrary stores items when sess is still the current connection. The
 // revision goes up when the rows differ from the last library seen (or none
-// was seen), and cached pages are dropped with it.
+// was seen), with one line in the log saying how. Pages of lists that are
+// still there stay; the cover sheets are rebuilt.
 func (s *Source) applyLibrary(sess *session, items []libItem) {
 	s.mu.Lock()
 	if s.sess != sess {
 		s.mu.Unlock()
 		return
 	}
+	var line string
 	if s.lib.rev == 0 || !sameRows(s.lib.items, items) {
 		s.lib.rev = s.lib.rev%255 + 1
-		s.lib.clear()
+		s.lib.keepListsIn(items)
 		s.covers.eager = coverEager{} // loading ahead waits for the game to ask again
 		s.dropSheets()
+		line = fmt.Sprintf("spicetify: library changed (rev %d): %s", s.lib.rev, describeChange(s.lib.items, items))
 	}
 	s.lib.items = items
 	s.lib.has = true
+	logf := s.logf
 	s.mu.Unlock()
+	if line != "" && logf != nil {
+		logf("%s", line)
+	}
 	s.tick()
 }
 

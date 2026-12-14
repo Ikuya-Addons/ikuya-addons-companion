@@ -133,6 +133,7 @@ type Source struct {
 	now     func() time.Time
 	spawn   func(func()) bool // runs f on a goroutine the server waits for
 	changes chan struct{}
+	logf    func(string, ...any) // rare events; nil for none
 	nextID  atomic.Uint64
 
 	mu       sync.Mutex
