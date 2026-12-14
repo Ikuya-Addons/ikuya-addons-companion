@@ -162,7 +162,6 @@
   // ---- Cover helpers ----
   // Playlist covers are read only from Spotify's own image servers.
 
-  const SCHEME = "https" + ":" + "//";
   const IMAGE_HOSTS = [".scdn.co", ".spotifycdn.com"];
   const COVER_SIZE = 128;
   const COVER_MAX_BYTES = 48 * 1024;
@@ -178,11 +177,11 @@
     if (a.indexOf("spotify:image:") === 0) {
       const id = a.slice("spotify:image:".length);
       if (!ID_RE.test(id)) return null;
-      built = SCHEME + "i.scdn.co/image/" + id;
+      built = "https://i.scdn.co/image/" + id;
     } else if (a.indexOf("spotify:mosaic:") === 0) {
       const parts = a.slice("spotify:mosaic:".length).split(":");
       if (parts.length !== 4 || !parts.every(function (p) { return ID_RE.test(p); })) return null;
-      built = SCHEME + "mosaic.scdn.co/300/" + parts.join("");
+      built = "https://mosaic.scdn.co/300/" + parts.join("");
     } else if (a.slice(0, 6).toLowerCase() === "https:") {
       built = a;
     } else {
