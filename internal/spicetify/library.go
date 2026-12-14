@@ -81,6 +81,7 @@ func (s *Source) applyLibrary(sess *session, items []libItem) {
 	if s.lib.rev == 0 || !sameRows(s.lib.items, items) {
 		s.lib.rev = s.lib.rev%255 + 1
 		s.lib.clear()
+		s.covers.eager = coverEager{} // loading ahead waits for the game to ask again
 	}
 	s.lib.items = items
 	s.lib.has = true
@@ -113,7 +114,15 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 		}
 		for _, it := range items[req.Offset:min(len(items), int(req.Offset)+protocol.MaxListRows)] {
 			out.Index = append(out.Index, protocol.IndexRow{Kind: it.kind, Name: it.name, Sub: it.sub, Count: it.count})
+			var cover []byte
+			if e, ok := s.covers.entries[it.uri]; ok && it.art && !e.failed {
+				cover = e.cover
+			}
+			out.IndexCovers = append(out.IndexCovers, cover)
 		}
+		// Asking for the index is what starts loading every cover ahead.
+		s.covers.eager = coverEager{has: true, rev: s.lib.rev}
+		s.startCoverFetches()
 		return out
 	}
 	if int(req.Item) >= len(items) {
@@ -143,8 +152,29 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	default:
 		out.Total = protocol.ClampU16(e.total)
 		out.Tracks = e.tracks
+		s.readAhead(items[req.Item].uri, key.offset+protocol.MaxListRows, e.total)
 	}
 	return out
+}
+
+// readAhead starts fetching the page of songs at offset, the one after a page
+// just answered, unless it lies beyond total or is already kept or under way,
+// so scrolling on finds it ready. Callers hold mu.
+func (s *Source) readAhead(uri string, offset, total int) {
+	if offset >= total {
+		return
+	}
+	key := pageKey{uri, offset}
+	if e, ok := s.lib.pages[key]; ok {
+		ttl := pageTTL
+		if e.failed {
+			ttl = pageFailTTL
+		}
+		if s.now().Sub(e.at) < ttl {
+			return
+		}
+	}
+	s.startFetch(key)
 }
 
 // startFetch begins fetching the page unless that is already under way. It

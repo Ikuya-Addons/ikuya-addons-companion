@@ -149,24 +149,24 @@ func TestListIndexAnswers(t *testing.T) {
 	if l := src.List(req(0, 0)); l.Status != protocol.ListNone || l.Rev != 0 || l.Kind != protocol.ListIndex {
 		t.Fatalf("no library: %+v", l)
 	}
-	src.applyLibrary(sess, rows(25, "u"))
+	src.applyLibrary(sess, rows(65, "u"))
 	l := src.List(req(1, 0))
-	if l.Status != protocol.ListOK || l.Rev != 1 || l.Total != 25 || len(l.Index) != 10 || l.Index[0].Name != "P0" || l.Index[0].Kind != protocol.RowPlaylist {
+	if l.Status != protocol.ListOK || l.Rev != 1 || l.Total != 65 || len(l.Index) != protocol.MaxListRows || l.Index[0].Name != "P0" || l.Index[0].Kind != protocol.RowPlaylist {
 		t.Fatalf("first page: %+v", l)
 	}
-	if l = src.List(req(1, 20)); l.Status != protocol.ListOK || len(l.Index) != 5 || l.Offset != 20 {
+	if l = src.List(req(1, 60)); l.Status != protocol.ListOK || len(l.Index) != 5 || l.Offset != 60 {
 		t.Fatalf("last page: %+v", l)
 	}
-	if l = src.List(req(1, 25)); l.Status != protocol.ListOK || len(l.Index) != 0 || l.Total != 25 {
+	if l = src.List(req(1, 65)); l.Status != protocol.ListOK || len(l.Index) != 0 || l.Total != 65 {
 		t.Fatalf("exactly at the end: %+v", l)
 	}
-	if l = src.List(req(1, 26)); l.Status != protocol.ListFailed {
+	if l = src.List(req(1, 66)); l.Status != protocol.ListFailed {
 		t.Fatalf("past the end: %+v", l)
 	}
 	if l = src.List(req(7, 0)); l.Status != protocol.ListStale || l.Rev != 1 || len(l.Index) != 0 {
 		t.Fatalf("wrong revision: %+v", l)
 	}
-	if l = src.List(protocol.ListRequest{Kind: protocol.ListTracks, Rev: 1, Item: 25}); l.Status != protocol.ListFailed || l.Item != 25 {
+	if l = src.List(protocol.ListRequest{Kind: protocol.ListTracks, Rev: 1, Item: 65}); l.Status != protocol.ListFailed || l.Item != 65 {
 		t.Fatalf("row outside the library: %+v", l)
 	}
 	src.detach(sess)
@@ -213,7 +213,7 @@ func TestListTracksFetchCacheAndExpiry(t *testing.T) {
 	}
 	cmd := recvCmd(t, c, "tracks")
 	arg := cmd["arg"].(map[string]any)
-	if arg["uri"] != "spotify:playlist:p1" || arg["offset"] != float64(0) || arg["limit"] != float64(10) {
+	if arg["uri"] != "spotify:playlist:p1" || arg["offset"] != float64(0) || arg["limit"] != float64(protocol.MaxListRows) {
 		t.Fatalf("tracks arg %v", arg)
 	}
 	// Asking again while it is under way sends nothing more.
@@ -224,10 +224,21 @@ func TestListTracksFetchCacheAndExpiry(t *testing.T) {
 	case <-p.Changes():
 	default:
 	}
-	c.sendJSON(tracksReply(cmd["id"], 596, 0, 10))
+	c.sendJSON(tracksReply(cmd["id"], 596, 0, protocol.MaxListRows))
 	waitUntil(t, func() bool { return p.List(req).Status == protocol.ListOK }, "page")
+	// Answering a page starts the next one, once however often it is asked.
+	ahead := recvCmd(t, c, "tracks")
+	if a := ahead["arg"].(map[string]any); a["offset"] != float64(protocol.MaxListRows) || a["uri"] != "spotify:playlist:p1" {
+		t.Fatalf("read-ahead %v", a)
+	}
+	p.List(req)
+	p.List(req)
+	c.sendJSON(tracksReply(ahead["id"], 596, protocol.MaxListRows, protocol.MaxListRows))
+	next := protocol.ListRequest{Kind: protocol.ListTracks, Rev: 1, Item: 2, Offset: protocol.MaxListRows}
+	waitUntil(t, func() bool { return p.List(next).Status == protocol.ListOK }, "read-ahead page")
+	recvCmd(t, c, "tracks") // asking for that page read ahead once more; left unanswered
 	l = p.List(req)
-	if l.Total != 596 || len(l.Tracks) != 10 || l.Tracks[3].Title != "Song 3" || l.Item != 2 || l.Rev != 1 {
+	if l.Total != 596 || len(l.Tracks) != protocol.MaxListRows || l.Tracks[3].Title != "Song 3" || l.Item != 2 || l.Rev != 1 {
 		t.Fatalf("page: %+v", l)
 	}
 	select {
@@ -245,10 +256,14 @@ func TestListTracksFetchCacheAndExpiry(t *testing.T) {
 		t.Fatalf("expired page: %+v", l)
 	}
 	cmd = recvCmd(t, c, "tracks")
+	if cmd["arg"].(map[string]any)["offset"] != float64(0) {
+		t.Fatalf("expired page asked as %v", cmd["arg"])
+	}
 	// The end: an offset exactly at the total is empty and fine, past it fails.
 	end := protocol.ListRequest{Kind: protocol.ListTracks, Rev: 1, Item: 2, Offset: 596}
-	c.sendJSON(tracksReply(cmd["id"], 596, 0, 10))
+	c.sendJSON(tracksReply(cmd["id"], 596, 0, protocol.MaxListRows))
 	waitUntil(t, func() bool { return p.List(req).Status == protocol.ListOK }, "refetched page")
+	recvCmd(t, c, "tracks") // its read-ahead, left unanswered
 	p.List(end)
 	cmd = recvCmd(t, c, "tracks")
 	c.sendJSON(tracksReply(cmd["id"], 596, 596, 0))

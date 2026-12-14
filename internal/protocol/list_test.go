@@ -69,6 +69,7 @@ type goldenIndexRow struct {
 	Name  string `json:"name"`
 	Sub   string `json:"sub"`
 	Count uint16 `json:"count"`
+	Art   byte   `json:"art"`
 }
 
 func loadListGolden(t *testing.T) listGolden {
@@ -169,10 +170,10 @@ func TestEncodeListStatusesGolden(t *testing.T) {
 	}
 }
 
-func TestEncodeListCutsToTen(t *testing.T) {
+func TestEncodeListCutsToMax(t *testing.T) {
 	var rows []IndexRow
 	var tracks []QueueTrack
-	for range 15 {
+	for range MaxListRows + 5 {
 		rows = append(rows, IndexRow{Kind: RowPlaylist, Name: "n"})
 		tracks = append(tracks, QueueTrack{Title: "t"})
 	}
@@ -319,5 +320,39 @@ func TestEncodeListCoversGolden(t *testing.T) {
 	// A status other than OK sends no covers.
 	if got := EncodeList(List{Kind: ListCovers, Status: ListStale, Covers: many}); got[9] != 0 || len(got) != 10 {
 		t.Fatalf("stale covers sent rows: % d", got)
+	}
+}
+
+// A list at its row limit with every text at its clip limit is longer than one
+// frame; it must split into chunks and reassemble byte for byte.
+func TestEncodeListFullPageIsMultiFrame(t *testing.T) {
+	long := strings.Repeat("Ż", 100) // clipped to the byte limits
+	var rows []IndexRow
+	var tracks []QueueTrack
+	for i := range MaxListRows + 3 {
+		rows = append(rows, IndexRow{Kind: RowAlbum, Name: long, Sub: long, Count: 0xFFFF, Art: byte(i + 1)})
+		tracks = append(tracks, QueueTrack{Title: long, Artist: long, DurationMs: 0xFFFFFFFF})
+	}
+	for _, l := range []List{
+		{Kind: ListIndex, Total: 300, Index: rows},
+		{Kind: ListTracks, Total: 300, Tracks: tracks},
+	} {
+		body := EncodeList(l)
+		if got := int(body[9]); got != MaxListRows {
+			t.Fatalf("kind %d: %d rows, want %d", l.Kind, got, MaxListRows)
+		}
+		frames := Encode(MsgList, 9, body)
+		if len(frames) < 2 || len(frames) > MaxChunks {
+			t.Fatalf("kind %d: %d frames for %d bytes", l.Kind, len(frames), len(body))
+		}
+		for i, f := range frames {
+			if len(f) > FrameBytes {
+				t.Fatalf("frame %d is %d bytes", i, len(f))
+			}
+		}
+		typ, seq, back, err := Decode(frames)
+		if err != nil || typ != MsgList || seq != 9 || !bytes.Equal(back, body) {
+			t.Fatalf("kind %d: round trip: %v", l.Kind, err)
+		}
 	}
 }

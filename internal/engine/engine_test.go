@@ -1882,3 +1882,114 @@ func TestEngineCoversWithoutAPlayerAnswerNone(t *testing.T) {
 		t.Fatal("expected a none answer without a player")
 	}
 }
+
+func maxIndexRows(n int) ([]protocol.IndexRow, [][]byte) {
+	var rows []protocol.IndexRow
+	var covers [][]byte
+	for i := range n {
+		rows = append(rows, protocol.IndexRow{Kind: protocol.RowAlbum, Name: strings.Repeat("Ż", 40), Sub: strings.Repeat("Ż", 24), Count: 0xFFFF})
+		covers = append(covers, nil)
+		if i%2 == 0 {
+			covers[i] = []byte{byte(i)}
+		}
+	}
+	return rows, covers
+}
+
+func TestEngineIndexAnswerCarriesArtAcrossManyChunks(t *testing.T) {
+	r := newRig(t)
+	rows, covers := maxIndexRows(protocol.MaxListRows)
+	r.covers.placeMap = map[string]byte{}
+	for i := 0; i < len(covers); i += 2 {
+		r.covers.placeMap[string(covers[i])] = byte(i + 1)
+	}
+	r.player.list = protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 300, Index: rows, IndexCovers: covers}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListIndex, Rev: 4}))
+	want := append([]protocol.IndexRow(nil), rows...)
+	for i := range want {
+		if i%2 == 0 {
+			want[i].Art = byte(i + 1)
+		}
+	}
+	exp := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 300, Index: want})
+	if len(exp) < 10 {
+		t.Fatalf("a full index answer is %d chunks", len(exp))
+	}
+	for k, w := range exp {
+		if !bytes.Equal(r.slotBytes(1+uint32(k)), w) {
+			t.Fatalf("chunk %d is not in slot %d", k, 1+k)
+		}
+	}
+	if r.e.highest != uint32(len(exp)) || r.e.pending != nil {
+		t.Fatalf("highest %d pending %v, want %d", r.e.highest, r.e.pending, len(exp))
+	}
+	t.Logf("full index answer: %d slots", len(exp))
+}
+
+func TestEngineIndexArtIsZeroWithCoversOffOrNotPrepared(t *testing.T) {
+	r := newRig(t)
+	r.covers.poolErr = errors.New("disk full")
+	rows, covers := maxIndexRows(4)
+	r.player.list = protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 4, Index: rows, IndexCovers: covers}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListIndex, Rev: 4}))
+	exp := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 4, Index: rows})
+	for k, w := range exp {
+		if !bytes.Equal(r.slotBytes(1+uint32(k)), w) {
+			t.Fatalf("chunk %d differs", k)
+		}
+	}
+	if len(r.covers.placed) != 0 {
+		t.Fatal("a cover was placed with covers off")
+	}
+}
+
+// Enabled, but the store cannot place the pictures (it answers 0): art stays 0.
+func TestEngineIndexArtIsZeroWhenThePoolCannotPlaceTheCover(t *testing.T) {
+	r := newRig(t)
+	rows, covers := maxIndexRows(4)
+	r.player.list = protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 4, Index: rows, IndexCovers: covers}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListIndex, Rev: 4}))
+	exp := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListIndex, Status: protocol.ListOK, Rev: 4, Total: 4, Index: rows})
+	if len(r.covers.placed) == 0 || !bytes.Equal(r.slotBytes(1), exp[0]) {
+		t.Fatal("unplaceable covers must give art 0")
+	}
+}
+
+func TestEngineTracksRequestWaitsBrieflyForALoadingPage(t *testing.T) {
+	r := newRig(t)
+	r.player.list = protocol.List{Kind: protocol.ListTracks, Status: protocol.ListLoading, Rev: 4}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListTracks, Rev: 4, Item: 1}
+	r.see(win1, listRequestPx(1, req))
+	if r.written(1) || r.e.pending == nil {
+		t.Fatal("answered loading at once")
+	}
+	// The page arrives within the wait: it is the answer.
+	r.advance(100 * time.Millisecond)
+	r.player.list = protocol.List{Kind: protocol.ListTracks, Status: protocol.ListOK, Rev: 4, Total: 1,
+		Tracks: []protocol.QueueTrack{{Title: "t", Artist: "a"}}}
+	r.e.Tick()
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListTracks, Status: protocol.ListOK, Rev: 4, Item: 1, Total: 1,
+		Tracks: r.player.list.Tracks})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the page that arrived in time was not sent")
+	}
+	// A page that does not arrive is answered loading once the wait is over.
+	r.player.list = protocol.List{Kind: protocol.ListTracks, Status: protocol.ListLoading, Rev: 4}
+	r.advance(time.Second)
+	r.see(win1, listRequestPx(2, req))
+	r.advance(ListWait - 50*time.Millisecond)
+	r.e.Tick()
+	if r.written(2) {
+		t.Fatal("answered before the wait was over")
+	}
+	r.advance(100 * time.Millisecond)
+	r.e.Tick()
+	loading := listFonts(2, nonceA, 1, protocol.List{Kind: protocol.ListTracks, Status: protocol.ListLoading, Rev: 4, Item: 1})
+	if !bytes.Equal(r.slotBytes(2), loading[0]) {
+		t.Fatal("expected a loading answer after the wait")
+	}
+}

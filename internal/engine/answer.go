@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/link"
@@ -145,6 +146,10 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		l = e.coversList(req)
 	default:
 		l = e.player.List(req)
+		if req.Kind == protocol.ListTracks && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
+			return // the page may arrive within a tick or two: ask again then
+		}
+		e.placeIndexCovers(&l)
 	}
 	body := protocol.EncodeList(l)
 	if err := e.w.Send(p.slot, protocol.MsgList, body); err != nil {
@@ -153,6 +158,21 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		return
 	}
 	e.sideAnswered(p, protocol.MsgList, body, "list")
+}
+
+// placeIndexCovers gives each index row the pool file of its prepared cover,
+// under the same condition a covers request uses; a row with no cover, or with
+// covers off for this game load, keeps 0.
+func (e *Engine) placeIndexCovers(l *protocol.List) {
+	if e.covers == nil || l.Kind != protocol.ListIndex {
+		return
+	}
+	l.Index = slices.Clone(l.Index) // the player's rows are not ours to change
+	for i, c := range l.IndexCovers {
+		if c != nil && i < len(l.Index) {
+			l.Index[i].Art = e.covers.Place(c)
+		}
+	}
 }
 
 // coversList asks the player for a run of row covers and gives each its pool

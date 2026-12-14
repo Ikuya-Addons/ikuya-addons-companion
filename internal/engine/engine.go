@@ -50,6 +50,11 @@ const (
 	// finish being written. The addon reads a slot once, 0.5 s after showing the
 	// request, so a later answer is probably never read.
 	LateAnswer = 400 * time.Millisecond
+	// ListWait is how long a request for a page of songs is held, unanswered,
+	// while the page is still being fetched, before "loading" is sent. The
+	// request stays pending and is looked at again every tick, so nothing
+	// sleeps; the answer is still written well inside LateAnswer.
+	ListWait = 200 * time.Millisecond
 )
 
 // Phase is where the engine is in its lifecycle.

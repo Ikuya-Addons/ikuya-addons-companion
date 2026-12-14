@@ -417,3 +417,147 @@ func TestCoversFetchSeveralAtOnce(t *testing.T) {
 		t.Fatalf("%d fetches under way, want %d", n, coverWorkers)
 	}
 }
+
+func indexReq(rev byte) protocol.ListRequest {
+	return protocol.ListRequest{Kind: protocol.ListIndex, Rev: rev}
+}
+
+func fetchingNow(p *Source) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.covers.fetching)
+}
+
+func TestEagerCoversWaitForTheGameToAskForTheIndex(t *testing.T) {
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(20))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	time.Sleep(100 * time.Millisecond)
+	if n := fetchingNow(p); n != 0 || inFlight(p) != 0 {
+		t.Fatalf("%d fetches before the game asked for the index", n)
+	}
+	// A stale index ask starts nothing either.
+	p.List(indexReq(9))
+	if n := fetchingNow(p); n != 0 {
+		t.Fatalf("%d fetches after a stale ask", n)
+	}
+	p.List(indexReq(1))
+	seen := map[any]bool{}
+	for range coverWorkers {
+		seen[recvCmd(t, c, "cover")["arg"].(map[string]any)["uri"]] = true
+	}
+	if len(seen) != coverWorkers || fetchingNow(p) != coverWorkers {
+		t.Fatalf("want %d rows under way, got %v (%d)", coverWorkers, seen, fetchingNow(p))
+	}
+	p.List(indexReq(1)) // asking again starts no more than the cap
+	if n := fetchingNow(p); n != coverWorkers {
+		t.Fatalf("%d fetches under way, cap %d", n, coverWorkers)
+	}
+}
+
+func TestEagerCoversGoOnInLibraryOrderAndSkipWhatIsKept(t *testing.T) {
+	oneCoverWorker(t)
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(4))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.mu.Lock()
+	p.storeCover("spotify:playlist:a1", []byte("kept"), false)
+	p.mu.Unlock()
+	l := p.List(indexReq(1))
+	if len(l.IndexCovers) != 4 || string(l.IndexCovers[1]) != "kept" || l.IndexCovers[0] != nil {
+		t.Fatalf("index covers %q", l.IndexCovers)
+	}
+	for _, want := range []int{0, 2, 3} { // row 1 is kept
+		cmd := recvCmd(t, c, "cover")
+		if arg := cmd["arg"].(map[string]any); arg["uri"] != fmt.Sprint("spotify:playlist:a", want) {
+			t.Fatalf("fetch for row %d: %v", want, arg)
+		}
+		c.sendJSON(coverReply(cmd["id"], jpegB64(t, uint8(want*30))))
+	}
+	waitUntil(t, func() bool { return fetchingNow(p) == 0 }, "chain ended")
+	if l = p.List(indexReq(1)); l.IndexCovers[0] == nil || l.IndexCovers[2] == nil || l.IndexCovers[3] == nil {
+		t.Fatal("fetched covers are not handed out with the index")
+	}
+}
+
+func TestEagerCoversAreAskedRangeFirstAndCappedAtTheCache(t *testing.T) {
+	oneCoverWorker(t)
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(maxCoverEntries + 20))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.List(indexReq(1))
+	first := recvCmd(t, c, "cover")
+	// The game asks about rows far down: those come before the rest.
+	req := coversReq(1, 100)
+	p.Covers(req)
+	c.sendJSON(coverReply(first["id"], jpegB64(t, 1)))
+	cmd := recvCmd(t, c, "cover")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:a100" {
+		t.Fatalf("asked range did not come first: %v", arg)
+	}
+	p.mu.Lock()
+	p.covers.asked = coverAsk{}
+	for i := range maxCoverEntries {
+		p.covers.entries[fmt.Sprint("spotify:playlist:a", i)] = coverEntry{cover: []byte{1}}
+	}
+	got := p.nextWanted()
+	p.mu.Unlock()
+	if got != "" {
+		t.Fatalf("eager fetching went past the first %d rows: %q", maxCoverEntries, got)
+	}
+}
+
+func TestEagerCoversStopOnRevisionChangeUntilAskedAgain(t *testing.T) {
+	oneCoverWorker(t)
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(5))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.List(indexReq(1))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(artLibrary(6))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 2 }, "new library")
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 9)))
+	waitUntil(t, func() bool { return fetchingNow(p) == 0 }, "chain ended")
+	time.Sleep(50 * time.Millisecond)
+	if n := inFlight(p); n != 0 {
+		t.Fatalf("%d fetches after the revision changed", n)
+	}
+	p.List(indexReq(2))
+	if arg := recvCmd(t, c, "cover")["arg"].(map[string]any); arg["uri"] != "spotify:playlist:a1" {
+		t.Fatalf("after asking again: %v (row 0 is kept)", arg)
+	}
+}
+
+func TestEagerCoversStopWhenTheSessionEnds(t *testing.T) {
+	oneCoverWorker(t)
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(artLibrary(5))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	p.List(indexReq(1))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 9)))
+	recvCmd(t, c, "cover")
+	_ = c.nc.Close()
+	waitUntil(t, func() bool { return fetchingNow(p) == 0 }, "chain ended")
+	p.mu.Lock()
+	n := len(p.covers.entries)
+	p.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d covers kept after the session ended", n)
+	}
+}

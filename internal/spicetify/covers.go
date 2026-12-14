@@ -19,7 +19,7 @@ const (
 
 // coverWorkers is how many covers are fetched at once. Each is a small
 // picture; a few together fill a screen of rows in a couple of seconds.
-var coverWorkers = 4
+var coverWorkers = 6
 
 // coverTimeout is how long a cover may take. The extension allows the image
 // host 8 s, so this is a little longer.
@@ -41,6 +41,16 @@ type coverCache struct {
 	order    []string        // addresses, oldest first
 	fetching map[string]bool // addresses being fetched now, at most coverWorkers
 	asked    coverAsk        // the range the game asked for last
+	eager    coverEager      // the library the game asked the index of
+}
+
+// coverEager says the game has asked for the index of library revision rev:
+// from then until the revision changes, the covers of its first
+// maxCoverEntries art rows are fetched in library order, after any rows of the
+// asked range. Nothing is fetched ahead before the game has asked.
+type coverEager struct {
+	has bool
+	rev byte
 }
 
 // coverAsk is a range of library rows the game asked covers for, kept so the
@@ -113,39 +123,71 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 		}
 		out.Covers = append(out.Covers, cover)
 	}
-	for out.Pending > 0 && len(s.covers.fetching) < coverWorkers {
+	if out.Pending > 0 {
+		s.startCoverFetches()
+	}
+	return out
+}
+
+// startCoverFetches starts fetches until coverWorkers are under way or nothing
+// is wanted. Callers hold mu.
+func (s *Source) startCoverFetches() {
+	for len(s.covers.fetching) < coverWorkers {
 		want := s.nextWanted()
 		if want == "" {
-			break
+			return
 		}
 		sess := s.sess
 		if !s.spawn(func() { s.fetchCover(sess, want) }) {
-			break
+			return
 		}
 		if s.covers.fetching == nil {
 			s.covers.fetching = map[string]bool{}
 		}
 		s.covers.fetching[want] = true
 	}
-	return out
 }
 
-// nextWanted returns the address of the first row in the last asked range that
-// has art, no usable answer yet and no fetch under way, or "" when there is none or the library is
-// no longer the one the range was asked for. Callers hold mu.
+// wantsCover reports whether uri has no usable answer and no fetch under way.
+// Callers hold mu.
+func (s *Source) wantsCover(uri string, now time.Time) bool {
+	if s.covers.fetching[uri] {
+		return false
+	}
+	e, ok := s.covers.entries[uri]
+	return !ok || (e.failed && now.Sub(e.at) >= coverRetry)
+}
+
+// nextWanted returns the address of the next cover to fetch, or "" when there
+// is none. Rows of the last asked range come first; then, once the game has
+// asked for the index of this library, its first maxCoverEntries art rows in
+// order. A range or an index ask for another revision counts for nothing.
+// Callers hold mu.
 func (s *Source) nextWanted() string {
-	a := s.covers.asked
-	if !a.has || !s.lib.has || s.lib.rev != a.rev || a.offset > len(s.lib.items) {
+	if !s.lib.has {
 		return ""
 	}
 	now := s.now()
-	for _, it := range s.lib.items[a.offset:min(len(s.lib.items), a.offset+a.count)] {
-		if !it.art || s.covers.fetching[it.uri] {
-			continue
+	items := s.lib.items
+	if a := s.covers.asked; a.has && s.lib.rev == a.rev && a.offset <= len(items) {
+		for _, it := range items[a.offset:min(len(items), a.offset+a.count)] {
+			if it.art && s.wantsCover(it.uri, now) {
+				return it.uri
+			}
 		}
-		e, ok := s.covers.entries[it.uri]
-		if !ok || (e.failed && now.Sub(e.at) >= coverRetry) {
-			return it.uri
+	}
+	if g := s.covers.eager; g.has && g.rev == s.lib.rev {
+		seen := 0
+		for _, it := range items {
+			if !it.art {
+				continue
+			}
+			if seen++; seen > maxCoverEntries {
+				break
+			}
+			if s.wantsCover(it.uri, now) {
+				return it.uri
+			}
 		}
 	}
 	return ""

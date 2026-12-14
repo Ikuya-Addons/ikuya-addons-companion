@@ -32,8 +32,9 @@ const (
 )
 
 const (
-	// MaxListRows is the most rows one MsgList carries.
-	MaxListRows = 10
+	// MaxListRows is the most rows one MsgList carries. A full answer is longer
+	// than one frame and goes out over consecutive slots, like the queue.
+	MaxListRows = 40
 	// MaxCoverRows is the most cover bytes one MsgList of kind ListCovers carries.
 	MaxCoverRows = 30
 	// ListNameBytes and ListSubBytes are the clip limits, in bytes, for an
@@ -75,6 +76,7 @@ type IndexRow struct {
 	Name  string
 	Sub   string
 	Count uint16
+	Art   byte // pool file number of the row's cover, 0 when this answer gives none
 }
 
 // List is a MsgList body.
@@ -84,6 +86,10 @@ type List struct {
 	Index               []IndexRow   // when Kind == ListIndex
 	Tracks              []QueueTrack // when Kind == ListTracks
 	Covers              []byte       // when Kind == ListCovers: one pool file number per row, 0 for none
+	// IndexCovers is for a player to hand the engine: the prepared cover of each
+	// index row, nil for none, in the order of Index. The engine turns each into
+	// IndexRow.Art; it is never encoded.
+	IndexCovers [][]byte
 }
 
 // CoverAnswer is what a player says to a covers request: the rows' prepared
@@ -131,6 +137,7 @@ func EncodeList(l List) []byte {
 		b = appendString(b, r.Name, ListNameBytes)
 		b = appendString(b, r.Sub, ListSubBytes)
 		b = binary.BigEndian.AppendUint16(b, r.Count)
+		b = append(b, r.Art)
 	}
 	for _, t := range tracks {
 		b = appendString(b, t.Title, QueueTitleBytes)
