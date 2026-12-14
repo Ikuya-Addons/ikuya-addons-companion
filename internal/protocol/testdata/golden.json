@@ -460,6 +460,23 @@
    ]
   }
  },
+ "queueVolume": {
+  "_doc": "Volume and queue edit. volume = [0x0C, level u8], level 0..100. queueEdit = [0x0D, op u8, queueRev u8, index u8, to u8]; ops 1 remove, 2 jump, 3 move, 4 clear; index and to are below 10; remove and jump need to 0; move needs index != to; clear needs both 0. stateBoth = the plain state vector plus tag 0x17 canVolume and tag 0x18 canQueueEdit; stateNeither = the plain state vector (both tags absent, so both read false). commands carry volume as level, queueEdit as op, queueRev, index, to.",
+  "stateBoth": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 23, 1, 24, 1],
+  "stateNeither": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5],
+  "commands": [
+   {"name": "volume 0", "id": 12, "level": 0, "hex": "0c00"},
+   {"name": "volume 50", "id": 12, "level": 50, "hex": "0c32"},
+   {"name": "volume 100", "id": 12, "level": 100, "hex": "0c64"},
+   {"name": "remove 3", "id": 13, "op": 1, "queueRev": 5, "index": 3, "to": 0, "hex": "0d01050300"},
+   {"name": "remove last, rev 255", "id": 13, "op": 1, "queueRev": 255, "index": 9, "to": 0, "hex": "0d01ff0900"},
+   {"name": "jump 0, rev 0", "id": 13, "op": 2, "queueRev": 0, "index": 0, "to": 0, "hex": "0d02000000"},
+   {"name": "move 4 to 0 (play next)", "id": 13, "op": 3, "queueRev": 7, "index": 4, "to": 0, "hex": "0d03070400"},
+   {"name": "move 0 to 9", "id": 13, "op": 3, "queueRev": 7, "index": 0, "to": 9, "hex": "0d03070009"},
+   {"name": "clear", "id": 13, "op": 4, "queueRev": 7, "index": 0, "to": 0, "hex": "0d04070000"}
+  ],
+  "commandRejects": ["0c", "0c65", "0cff", "0c0001", "0d", "0d010503", "0d0105030000", "0d00050300", "0d05050300", "0dff050300", "0d01050a00", "0d0105ff00","0d0305000a", "0d01050301", "0d02050301", "0d03050303", "0d04050100", "0d04050001"]
+ },
  "commands": [
   {"name": "play", "id": 1, "arg": 0, "hex": "01"},
   {"name": "pause", "id": 2, "arg": 0, "hex": "02"},

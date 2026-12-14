@@ -25,7 +25,26 @@ const (
 	CmdPlayTrack byte = 0x0A
 	// CmdQueueTrack adds a track by Spotify id to the queue: trackId str.
 	CmdQueueTrack byte = 0x0B
+	// CmdVolume sets the player's volume: level u8, 0..100 (carried in Arg).
+	CmdVolume byte = 0x0C
+	// CmdQueueEdit edits the upcoming-track list: op u8, queueRev u8, index u8,
+	// to u8 (QueueOp, QueueRev, Index and To). Index and To are 0-based
+	// positions below MaxQueueTracks.
+	CmdQueueEdit byte = 0x0D
 )
+
+// The queue-edit operations. Remove and Jump act on Index (To is 0); Move takes
+// the song at Index to position To (Play next is a move to 0); Clear takes
+// neither (both 0).
+const (
+	QueueOpRemove byte = 1
+	QueueOpJump   byte = 2
+	QueueOpMove   byte = 3
+	QueueOpClear  byte = 4
+)
+
+// MaxVolume is the loudest level CmdVolume carries.
+const MaxVolume = 100
 
 // MaxTrackIDBytes is the length of a Spotify track id: exactly this many
 // ASCII letters or digits.
@@ -64,7 +83,9 @@ func parseTrackID(body []byte) (string, []byte, error) {
 
 // Command is a decoded MsgCommand payload. Arg is zero for commands without
 // one. Rev, Item and Track are set only for CmdPlayList; TrackID only for
-// CmdPlayTrack and CmdQueueTrack, PositionMs only for CmdPlayTrack.
+// CmdPlayTrack and CmdQueueTrack, PositionMs only for CmdPlayTrack. Arg is the
+// level of CmdVolume; QueueOp, QueueRev, Index and To are set only for
+// CmdQueueEdit.
 type Command struct {
 	ID         byte
 	Arg        uint32
@@ -73,13 +94,18 @@ type Command struct {
 	Track      uint16
 	TrackID    string
 	PositionMs uint32
+	QueueOp    byte
+	QueueRev   byte
+	Index      byte
+	To         byte
 }
 
 // ParseCommand decodes a MsgCommand payload. Layouts: play/pause/next/prev are
 // [id]; seek is [id, ms u32 BE]; shuffle and like are [id, 0|1]; repeat is [id, 0|1|2];
 // play-list is [id, rev u8, item u16 BE, track u16 BE]; play-track is [id,
 // trackId str, ms u32 BE]; queue-track is [id, trackId str], str being a u16 BE
-// length and the bytes.
+// length and the bytes; volume is [id, level u8 0..100]; queue-edit is [id, op
+// u8, queueRev u8, index u8, to u8].
 // Unknown ids, wrong lengths and out-of-range arguments are errors.
 func ParseCommand(payload []byte) (Command, error) {
 	if len(payload) == 0 {
@@ -103,6 +129,10 @@ func ParseCommand(payload []byte) (Command, error) {
 	}
 	want := 0
 	switch id {
+	case CmdVolume:
+		want = 1
+	case CmdQueueEdit:
+		want = 4
 	case CmdPlay, CmdPause, CmdNext, CmdPrev:
 	case CmdSeek:
 		want = 4
@@ -118,6 +148,16 @@ func ParseCommand(payload []byte) (Command, error) {
 	}
 	c := Command{ID: id}
 	switch id {
+	case CmdVolume:
+		if body[0] > MaxVolume {
+			return Command{}, fmt.Errorf("command volume: level %d out of range", body[0])
+		}
+		c.Arg = uint32(body[0])
+	case CmdQueueEdit:
+		c.QueueOp, c.QueueRev, c.Index, c.To = body[0], body[1], body[2], body[3]
+		if err := validQueueEdit(c); err != nil {
+			return Command{}, err
+		}
 	case CmdPlayList:
 		c.Rev = body[0]
 		c.Item = binary.BigEndian.Uint16(body[1:])
@@ -143,10 +183,38 @@ func ParseCommand(payload []byte) (Command, error) {
 	return c, nil
 }
 
+// validQueueEdit checks the operation and positions of a CmdQueueEdit.
+func validQueueEdit(c Command) error {
+	if c.Index >= MaxQueueTracks || c.To >= MaxQueueTracks {
+		return fmt.Errorf("command queue edit: position %d or %d out of range", c.Index, c.To)
+	}
+	switch c.QueueOp {
+	case QueueOpRemove, QueueOpJump:
+		if c.To != 0 {
+			return fmt.Errorf("command queue edit: op %d takes no destination", c.QueueOp)
+		}
+	case QueueOpMove:
+		if c.Index == c.To {
+			return errors.New("command queue edit: move to the same position")
+		}
+	case QueueOpClear:
+		if c.Index != 0 || c.To != 0 {
+			return errors.New("command queue edit: clear takes no positions")
+		}
+	default:
+		return fmt.Errorf("command queue edit: unknown op %d", c.QueueOp)
+	}
+	return nil
+}
+
 // EncodeCommand is ParseCommand's inverse, for tests and tools. Arguments the
 // command does not carry are ignored.
 func EncodeCommand(c Command) []byte {
 	switch c.ID {
+	case CmdQueueEdit:
+		return []byte{c.ID, c.QueueOp, c.QueueRev, c.Index, c.To}
+	case CmdVolume:
+		return []byte{c.ID, byte(c.Arg)}
 	case CmdPlayTrack, CmdQueueTrack:
 		b := appendString([]byte{c.ID}, c.TrackID, MaxTrackIDBytes)
 		if c.ID == CmdPlayTrack {

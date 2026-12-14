@@ -37,6 +37,11 @@ type State struct {
 	// CanPlayTrack says the player can start a track by id (CmdPlayTrack);
 	// written only when true.
 	CanPlayTrack bool
+	// CanVolume says the player's volume can be set (CmdVolume) and Volume is
+	// its level; CanQueueEdit says the upcoming list can be edited
+	// (CmdQueueEdit). Each is written only when true.
+	CanVolume    bool
+	CanQueueEdit bool
 }
 
 const stateVersion = 1
@@ -117,6 +122,12 @@ func EncodeState(s State) []byte {
 	}
 	if s.CanPlayTrack {
 		b = append(b, 0x16, 1)
+	}
+	if s.CanVolume {
+		b = append(b, 0x17, 1)
+	}
+	if s.CanQueueEdit {
+		b = append(b, 0x18, 1)
 	}
 	return b
 }
