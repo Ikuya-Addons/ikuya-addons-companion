@@ -53,8 +53,8 @@ const (
 	// ListWait is how long a request for a page of songs is held, unanswered,
 	// while the page is still being fetched, before "loading" is sent. The
 	// request stays pending and is looked at again every tick, so nothing
-	// sleeps; the answer is still written well inside LateAnswer.
-	ListWait = 200 * time.Millisecond
+	// sleeps; the answer is still written inside LateAnswer.
+	ListWait = 300 * time.Millisecond
 )
 
 // Phase is where the engine is in its lifecycle.
