@@ -10,6 +10,7 @@ import (
 )
 
 var errLikeUnsupported = errors.New("media: the system session cannot like a track")
+var errPlayListUnsupported = errors.New("media: the system session cannot start a library list")
 
 // chooser answers from the extension while it is connected and the system
 // session is Spotify or absent, and from the system session otherwise.
@@ -79,14 +80,18 @@ func (c *chooser) active() Player {
 	return c.system
 }
 
-func (c *chooser) State(now time.Time) protocol.State    { return c.active().State(now) }
-func (c *chooser) Queue() ([]protocol.QueueTrack, uint8) { return c.active().Queue() }
-func (c *chooser) AppID() string                         { return c.active().AppID() }
-func (c *chooser) Changes() <-chan struct{}              { return c.changes }
+func (c *chooser) State(now time.Time) protocol.State          { return c.active().State(now) }
+func (c *chooser) Queue() ([]protocol.QueueTrack, uint8)       { return c.active().Queue() }
+func (c *chooser) List(req protocol.ListRequest) protocol.List { return c.active().List(req) }
+func (c *chooser) AppID() string                               { return c.active().AppID() }
+func (c *chooser) Changes() <-chan struct{}                    { return c.changes }
 
 func (c *chooser) Do(cmd protocol.Command) error {
 	if cmd.ID == protocol.CmdLike && !c.extActive() {
 		return errLikeUnsupported
+	}
+	if cmd.ID == protocol.CmdPlayList && !c.extActive() {
+		return errPlayListUnsupported
 	}
 	return c.active().Do(cmd)
 }

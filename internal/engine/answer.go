@@ -26,6 +26,23 @@ func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 	e.pending = &pendingRequest{slot: slot, queue: queue, first: now}
 }
 
+// onListRequest records a request for a page of the library, with the same
+// slot rules as onRequest.
+func (e *Engine) onListRequest(m link.StripMessage, now time.Time) {
+	slot, req, err := protocol.ParseListRequest(m.Payload)
+	if err != nil {
+		e.logLimited(now, "req:"+err.Error(), "engine: request: %v", err)
+		return
+	}
+	if slot == 0 || slot <= e.highest {
+		return
+	}
+	if e.pending != nil && e.pending.slot == slot {
+		return
+	}
+	e.pending = &pendingRequest{slot: slot, list: &req, first: now}
+}
+
 // servePending answers the pending request unless a command is still settling.
 func (e *Engine) servePending(now time.Time) {
 	p := e.pending
@@ -34,6 +51,10 @@ func (e *Engine) servePending(now time.Time) {
 	}
 	if p.queue {
 		e.serveQueue(p, now) // a queue is not a function of a command's outcome
+		return
+	}
+	if p.list != nil {
+		e.serveList(p, now) // nor is a library page
 		return
 	}
 	if e.player != nil && e.cmdWait {
@@ -105,11 +126,38 @@ func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
 		return
 	}
 	// A long queue takes consecutive slots; the addon cannot ask inside them.
-	last := p.slot + uint32(len(protocol.Encode(protocol.MsgQueue, 0, body))) - 1
+	e.sideAnswered(p, protocol.MsgQueue, body, "queue")
+}
+
+// serveList answers a library request at once with whatever the player makes
+// of it; without a player the answer is "none". Like the queue it leaves the
+// state sender alone.
+func (e *Engine) serveList(p *pendingRequest, now time.Time) {
+	if now.Before(p.retryAt) {
+		return
+	}
+	req := *p.list
+	l := protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
+	if e.player != nil {
+		l = e.player.List(req)
+	}
+	body := protocol.EncodeList(l)
+	if err := e.w.Send(p.slot, protocol.MsgList, body); err != nil {
+		p.retryAt = now.Add(AnswerRetry)
+		e.logLimited(now, fmt.Sprintf("ans:%d", p.slot), "engine: answer slot=%d failed: %v", p.slot, err)
+		return
+	}
+	e.sideAnswered(p, protocol.MsgList, body, "list")
+}
+
+// sideAnswered closes a request answered beside the state: every slot the
+// answer took counts as used, and the writer is swept.
+func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind string) {
+	last := p.slot + uint32(len(protocol.Encode(msgType, 0, body))) - 1
 	e.highest, e.pending = last, nil
 	took := e.d.Now().Sub(p.first)
 	if e.d.Trace != nil {
-		e.d.Trace("engine: answer slot=%d kind=queue ms=%d", p.slot, took.Milliseconds())
+		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
 	if took > LateAnswer {
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())

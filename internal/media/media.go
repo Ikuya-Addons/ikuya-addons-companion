@@ -25,6 +25,11 @@ type Player interface {
 	// do; nil and 0 when this source has no queue. The slice must not be
 	// modified. It never blocks.
 	Queue() (tracks []protocol.QueueTrack, rev uint8)
+	// List answers one page of the browsable library: Kind, Item and Offset
+	// are echoed, Rev is the library's current revision and Status says why
+	// there are no rows when there are none. A source without a library
+	// answers ListNone. It never blocks.
+	List(req protocol.ListRequest) protocol.List
 	// AppID is the app id of the session this player follows, empty when
 	// there is none. It never blocks.
 	AppID() string

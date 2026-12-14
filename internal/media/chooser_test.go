@@ -11,15 +11,16 @@ import (
 )
 
 type fakeSrc struct {
-	state    protocol.State
-	cover    []byte
-	coverGen uint64
-	queue    []protocol.QueueTrack
-	rev      uint8
-	appID    string
-	cmds     []protocol.Command
-	closed   int
-	ch       chan struct{}
+	state     protocol.State
+	cover     []byte
+	coverGen  uint64
+	queue     []protocol.QueueTrack
+	listTotal uint16
+	rev       uint8
+	appID     string
+	cmds      []protocol.Command
+	closed    int
+	ch        chan struct{}
 }
 
 func newSrc() *fakeSrc { return &fakeSrc{ch: make(chan struct{}, 1)} }
@@ -27,10 +28,13 @@ func newSrc() *fakeSrc { return &fakeSrc{ch: make(chan struct{}, 1)} }
 func (f *fakeSrc) State(time.Time) protocol.State        { return f.state }
 func (f *fakeSrc) Cover() ([]byte, uint64)               { return f.cover, f.coverGen }
 func (f *fakeSrc) Queue() ([]protocol.QueueTrack, uint8) { return f.queue, f.rev }
-func (f *fakeSrc) AppID() string                         { return f.appID }
-func (f *fakeSrc) Changes() <-chan struct{}              { return f.ch }
-func (f *fakeSrc) Close() error                          { f.closed++; return nil }
-func (f *fakeSrc) Do(c protocol.Command) error           { f.cmds = append(f.cmds, c); return nil }
+func (f *fakeSrc) List(req protocol.ListRequest) protocol.List {
+	return protocol.List{Kind: req.Kind, Status: protocol.ListOK, Item: req.Item, Offset: req.Offset, Total: f.listTotal}
+}
+func (f *fakeSrc) AppID() string               { return f.appID }
+func (f *fakeSrc) Changes() <-chan struct{}    { return f.ch }
+func (f *fakeSrc) Close() error                { f.closed++; return nil }
+func (f *fakeSrc) Do(c protocol.Command) error { f.cmds = append(f.cmds, c); return nil }
 func (f *fakeSrc) tick() {
 	select {
 	case f.ch <- struct{}{}:
@@ -240,5 +244,28 @@ func TestSameTrackToleratesClippingAndArtistLists(t *testing.T) {
 		if got := sameTrack(tc.a, tc.b); got != tc.want {
 			t.Errorf("%s: sameTrack = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestChooserListAndPlayList(t *testing.T) {
+	sys, ext := newSrc(), newSrc()
+	sys.listTotal, ext.listTotal = 1, 2
+	on := false
+	c := NewChooser(sys, ext, func() bool { return on })
+	defer c.Close()
+	req := protocol.ListRequest{Kind: protocol.ListIndex}
+	if l := c.List(req); l.Total != 1 {
+		t.Fatalf("list from the system player: %+v", l)
+	}
+	play := protocol.Command{ID: protocol.CmdPlayList, Rev: 1}
+	if err := c.Do(play); err == nil || len(sys.cmds) != 0 {
+		t.Fatalf("play-list on the system source: err=%v cmds=%d", err, len(sys.cmds))
+	}
+	on = true
+	if l := c.List(req); l.Total != 2 {
+		t.Fatalf("list from the extension: %+v", l)
+	}
+	if err := c.Do(play); err != nil || len(ext.cmds) != 1 {
+		t.Fatalf("play-list on ext: err=%v cmds=%d", err, len(ext.cmds))
 	}
 }

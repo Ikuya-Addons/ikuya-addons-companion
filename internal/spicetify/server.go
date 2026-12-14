@@ -433,6 +433,14 @@ func (s *Server) dispatch(sess *session, text string) {
 		if t, err := parseQueue(text); err == nil {
 			s.src.applyQueue(sess, t)
 		}
+	case "library":
+		if items, err := parseLibrary(text); err == nil {
+			s.src.applyLibrary(sess, items)
+		}
+	case "tracks":
+		if id, d, err := parseTracks(text); err == nil {
+			sess.resolveTracks(id, d)
+		}
 	case "ack":
 		if id, ok, reason, err := parseAck(text); err == nil {
 			sess.resolve(id, ok, reason)

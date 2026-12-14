@@ -66,6 +66,8 @@ type fakePlayer struct {
 	coverGen uint64
 	queue    []protocol.QueueTrack
 	queueRev uint8
+	list     protocol.List
+	listReqs []protocol.ListRequest
 	appID    string
 }
 
@@ -101,8 +103,14 @@ func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
 func newFakePlayer() *fakePlayer { return &fakePlayer{ch: make(chan struct{}, 1)} }
 
 func (p *fakePlayer) Queue() ([]protocol.QueueTrack, uint8) { return p.queue, p.queueRev }
-func (p *fakePlayer) AppID() string                         { return p.appID }
-func (p *fakePlayer) Cover() ([]byte, uint64)               { return p.cover, p.coverGen }
+func (p *fakePlayer) List(req protocol.ListRequest) protocol.List {
+	p.listReqs = append(p.listReqs, req)
+	l := p.list
+	l.Kind, l.Item, l.Offset = req.Kind, req.Item, req.Offset
+	return l
+}
+func (p *fakePlayer) AppID() string           { return p.appID }
+func (p *fakePlayer) Cover() ([]byte, uint64) { return p.cover, p.coverGen }
 
 func (p *fakePlayer) State(time.Time) protocol.State { return p.state }
 func (p *fakePlayer) Changes() <-chan struct{}       { return p.ch }
@@ -1712,5 +1720,88 @@ func TestEngineLikeReachesPlayerAndSettlesLikeShuffle(t *testing.T) {
 	r.see(win1, make([]color.RGBA, link.StripCells))
 	if !r.written(1) {
 		t.Fatal("not answered once the player reported")
+	}
+}
+
+func listRequestPx(slot uint32, req protocol.ListRequest) []color.RGBA {
+	p := append(u32(slot), req.Kind, req.Rev, byte(req.Item>>8), byte(req.Item), byte(req.Offset>>8), byte(req.Offset))
+	return stripPx(protocol.MsgListRequest, 1, p)
+}
+
+// listFonts is what the slot files of a list answer must hold.
+func listFonts(slot, nonce uint32, seq byte, l protocol.List) [][]byte {
+	frames := protocol.Encode(protocol.MsgList, seq, protocol.EncodeList(l))
+	out := make([][]byte, len(frames))
+	for k, f := range frames {
+		out[k] = link.BuildFont(protocol.SlotBody(protocol.SlotKindFrame, uint16(slot+uint32(k)), nonce, f))
+	}
+	return out
+}
+
+func TestEngineAnswersListRequestAtOnce(t *testing.T) {
+	r := newRig(t)
+	var tracks []protocol.QueueTrack
+	for range 10 {
+		tracks = append(tracks, protocol.QueueTrack{Title: strings.Repeat("T", 40), Artist: strings.Repeat("A", 30), DurationMs: 1000})
+	}
+	r.player.list = protocol.List{Kind: protocol.ListTracks, Status: protocol.ListOK, Rev: 4, Total: 596, Tracks: tracks}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListTracks, Rev: 4, Item: 2, Offset: 20}
+	r.see(win1, listRequestPx(1, req))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListTracks, Status: protocol.ListOK, Rev: 4, Item: 2, Offset: 20, Total: 596, Tracks: tracks})
+	if len(want) < 2 {
+		t.Fatalf("test list fits in %d chunks", len(want))
+	}
+	for k, w := range want {
+		if !bytes.Equal(r.slotBytes(1+uint32(k)), w) {
+			t.Fatalf("chunk %d is not in slot %d", k, 1+k)
+		}
+	}
+	if len(r.player.listReqs) != 1 || r.player.listReqs[0] != req {
+		t.Fatalf("player asked %+v", r.player.listReqs)
+	}
+	if last := uint32(len(want)); r.e.highest != last || r.e.pending != nil {
+		t.Fatalf("highest %d pending %v, want %d and none", r.e.highest, r.e.pending, last)
+	}
+	if r.logged("slot=1 kind=list") != 1 {
+		t.Fatalf("log: %q", r.logs)
+	}
+	// A slot inside the answer is not reused; the one after it is answered.
+	r.see(win1, requestPx(2))
+	if !bytes.Equal(r.slotBytes(2), want[1]) {
+		t.Fatal("a slot inside the list answer was reused")
+	}
+	r.see(win1, requestPx(uint32(len(want))+1))
+	if r.logged("kind=full") != 1 {
+		t.Fatalf("the slot after the span was not answered: %q", r.logs)
+	}
+}
+
+func TestEngineListAnswerLeavesSenderMemoryAndIgnoresUsedSlot(t *testing.T) {
+	r := newRig(t)
+	r.answeredOnce()
+	req := protocol.ListRequest{Kind: protocol.ListIndex}
+	r.see(win1, listRequestPx(2, req))
+	r.advance(50 * time.Millisecond)
+	r.see(win1, requestPx(3))
+	if r.logged("slot=3 kind=nochange") != 1 {
+		t.Fatalf("a list answer disturbed the state sender: %q", r.logs)
+	}
+	r.clear(2)
+	r.see(win1, listRequestPx(2, req))
+	if r.written(2) {
+		t.Fatal("an answered slot was answered again")
+	}
+}
+
+func TestEngineNoPlayerAnswersListNone(t *testing.T) {
+	r := newRig(t)
+	r.e.d.Player = nil
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListIndex, Rev: 3, Offset: 5}
+	r.see(win1, listRequestPx(1, req))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListIndex, Status: protocol.ListNone, Offset: 5})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("expected a none answer echoing the request")
 	}
 }

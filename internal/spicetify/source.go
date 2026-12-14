@@ -23,7 +23,12 @@ var (
 	errClosed       = errors.New("spicetify: server closed")
 )
 
-type ackResult struct{ err error }
+// ackResult completes a waiting command: the ack's outcome, or for a tracks
+// command the page that came back instead of an ack.
+type ackResult struct {
+	err    error
+	tracks *tracksData
+}
 
 // session is one authenticated extension connection.
 type session struct {
@@ -77,7 +82,19 @@ func (s *session) resolve(id uint64, ok bool, reason string) {
 	if reason == "" {
 		reason = "refused"
 	}
-	ch <- ackResult{fmt.Errorf("spicetify: extension refused the command: %s", reason)}
+	ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %s", reason)}
+}
+
+// resolveTracks completes the command id with a page of songs, if it is still
+// waiting.
+func (s *session) resolveTracks(id uint64, d tracksData) {
+	s.mu.Lock()
+	ch := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	if ch != nil {
+		ch <- ackResult{tracks: &d}
+	}
 }
 
 // failAll fails every waiting command; none can be added afterwards.
@@ -88,7 +105,7 @@ func (s *session) failAll(err error) {
 	s.pending = map[uint64]chan ackResult{}
 	s.mu.Unlock()
 	for _, ch := range pending {
-		ch <- ackResult{err}
+		ch <- ackResult{err: err}
 	}
 }
 
@@ -113,6 +130,8 @@ type Source struct {
 	// heldUntil the commanded value stands in for what the extension says.
 	held      protocol.Command
 	heldUntil time.Time
+
+	lib library // the browsable library, see library.go
 }
 
 // commandHold is how long an acknowledged like, shuffle or repeat overrides
@@ -170,6 +189,7 @@ func (s *Source) attach(sess *session) *session {
 	s.sess = sess
 	s.hasState = false
 	s.hasQueue = false
+	s.lib.drop()
 	s.mu.Unlock()
 	s.tick()
 	return old
@@ -185,6 +205,7 @@ func (s *Source) detach(sess *session) {
 	s.sess = nil
 	s.hasState = false
 	s.hasQueue = false
+	s.lib.drop()
 	s.mu.Unlock()
 	s.tick()
 }
@@ -296,6 +317,9 @@ func (s *Source) State(now time.Time) protocol.State {
 	if s.queueActive() {
 		st.QueueRev = s.qrev
 	}
+	if s.lib.has {
+		st.LibraryRev = s.lib.rev
+	}
 	return st
 }
 
@@ -334,29 +358,50 @@ func commandWire(c protocol.Command) (name string, arg any, err error) {
 // Do sends c to the extension and waits for its ack, at most ackTimeout end
 // to end. A write that would block longer than that closes the connection.
 func (s *Source) Do(c protocol.Command) error {
-	name, arg, err := commandWire(c)
+	var name string
+	var arg any
+	var sess *session
+	var err error
+	if c.ID == protocol.CmdPlayList {
+		name, arg, sess, err = s.playListWire(c)
+	} else {
+		name, arg, err = commandWire(c)
+		sess = s.current()
+		if err == nil && sess == nil {
+			err = errNotConnected
+		}
+	}
 	if err != nil {
 		return err
 	}
-	sess := s.current()
-	if sess == nil {
-		return errNotConnected
+	r, err := s.exchange(sess, name, arg)
+	if err != nil {
+		return err
 	}
+	if r.err == nil {
+		s.commanded(c)
+	}
+	return r.err
+}
+
+// exchange sends one command on sess and waits for its answer, an ack or for
+// a tracks command the page itself, within ackTimeout end to end.
+func (s *Source) exchange(sess *session, name string, arg any) (ackResult, error) {
 	id := s.nextID.Add(1)
 	ch, err := sess.register(id)
 	if err != nil {
-		return err
+		return ackResult{}, err
 	}
 	defer sess.forget(id)
 	msg, err := json.Marshal(cmdMsg{Type: "cmd", ID: id, Name: name, Arg: arg})
 	if err != nil {
-		return err
+		return ackResult{}, err
 	}
 	// The write has its own, longer deadline in the transport; running it
 	// aside keeps this call within ackTimeout whatever the peer does.
 	wrote := make(chan error, 1)
 	if !s.spawn(func() { wrote <- sess.conn.WriteText(string(msg)) }) {
-		return errClosed
+		return ackResult{}, errClosed
 	}
 	timer := time.NewTimer(ackTimeout)
 	defer timer.Stop()
@@ -364,20 +409,17 @@ func (s *Source) Do(c protocol.Command) error {
 		select {
 		case err := <-wrote:
 			if err != nil {
-				return fmt.Errorf("spicetify: send: %w", err)
+				return ackResult{}, fmt.Errorf("spicetify: send: %w", err)
 			}
 			wrote = nil
 		case r := <-ch:
-			if r.err == nil {
-				s.commanded(c)
-			}
-			return r.err
+			return r, nil
 		case <-timer.C:
 			if wrote != nil {
 				_ = sess.conn.Close() // the peer has stopped reading
-				return errors.New("spicetify: command not sent in time")
+				return ackResult{}, errors.New("spicetify: command not sent in time")
 			}
-			return errors.New("spicetify: no answer from the extension in time")
+			return ackResult{}, errors.New("spicetify: no answer from the extension in time")
 		}
 	}
 }

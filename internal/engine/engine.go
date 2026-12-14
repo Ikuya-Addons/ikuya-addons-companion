@@ -120,9 +120,10 @@ type Deps struct {
 // pendingRequest is a request waiting for an answer.
 type pendingRequest struct {
 	slot    uint32
-	queue   bool      // asks for the queue rather than the state
-	first   time.Time // first capture of this request
-	retryAt time.Time // not before this after a failed write
+	queue   bool                  // asks for the queue rather than the state
+	list    *protocol.ListRequest // asks for a page of the library
+	first   time.Time             // first capture of this request
+	retryAt time.Time             // not before this after a failed write
 }
 
 // Engine is the loop. Only Tick, and the helpers it calls, touch anything but

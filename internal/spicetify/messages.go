@@ -254,3 +254,112 @@ func clipText(s string, limit int) string {
 	}
 	return s[:n] + ellipsis
 }
+
+// maxLibraryItems is how many library rows are kept.
+const maxLibraryItems = 300
+
+// libItem is one validated library row. uri never leaves the companion.
+type libItem struct {
+	kind      byte // protocol.Row*
+	name, sub string
+	count     uint16
+	uri       string
+}
+
+type libraryMsg struct {
+	Items *[]struct {
+		Kind  string   `json:"kind"`
+		Name  string   `json:"name"`
+		Sub   string   `json:"sub"`
+		Count *float64 `json:"count"`
+		URI   string   `json:"uri"`
+	} `json:"items"`
+}
+
+// parseLibrary validates a library message: known kinds, at most 300 items,
+// valid UTF-8 and an address on every row. Anything else makes the whole
+// message unusable.
+func parseLibrary(text string) ([]libItem, error) {
+	if !utf8.ValidString(text) {
+		return nil, errBadMessage
+	}
+	var m libraryMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil || m.Items == nil || len(*m.Items) > maxLibraryItems {
+		return nil, errBadMessage
+	}
+	out := make([]libItem, 0, len(*m.Items))
+	for _, it := range *m.Items {
+		var kind byte
+		switch it.Kind {
+		case "recent":
+			kind = protocol.RowRecent
+		case "liked":
+			kind = protocol.RowLiked
+		case "playlist":
+			kind = protocol.RowPlaylist
+		case "album":
+			kind = protocol.RowAlbum
+		default:
+			return nil, errBadMessage
+		}
+		if it.URI == "" || len(it.URI) > maxURIBytes || !strings.HasPrefix(it.URI, "spotify:") {
+			return nil, errBadMessage
+		}
+		n, ok := optMs(it.Count)
+		if !ok {
+			return nil, errBadMessage
+		}
+		out = append(out, libItem{
+			kind:  kind,
+			name:  clipText(cleanText(it.Name), protocol.ListNameBytes),
+			sub:   clipText(cleanText(it.Sub), protocol.ListSubBytes),
+			count: protocol.ClampU16(int(n)),
+			uri:   it.URI,
+		})
+	}
+	return out, nil
+}
+
+// maxURIBytes bounds a Spotify address.
+const maxURIBytes = 200
+
+type tracksMsg struct {
+	ID     *float64 `json:"id"`
+	Total  *float64 `json:"total"`
+	Tracks []struct {
+		Title      string   `json:"title"`
+		Artist     string   `json:"artist"`
+		DurationMs *float64 `json:"durationMs"`
+	} `json:"tracks"`
+}
+
+// tracksData is a validated page of songs from the extension.
+type tracksData struct {
+	total  int
+	tracks []protocol.QueueTrack
+}
+
+// parseTracks returns the command id a tracks reply answers and its page.
+func parseTracks(text string) (uint64, tracksData, error) {
+	var m tracksMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil || m.ID == nil || !isWhole(*m.ID) || *m.ID < 0 {
+		return 0, tracksData{}, errBadMessage
+	}
+	total, ok := optMs(m.Total)
+	if !ok {
+		return 0, tracksData{}, errBadMessage
+	}
+	d := tracksData{total: int(total)}
+	for _, t := range m.Tracks[:min(len(m.Tracks), protocol.MaxListRows)] {
+		ms, ok := optMs(t.DurationMs)
+		if !ok {
+			return 0, tracksData{}, errBadMessage
+		}
+		d.tracks = append(d.tracks, protocol.QueueTrack{
+			Title:      clipText(cleanText(t.Title), protocol.MaxTextBytes),
+			Artist:     clipText(cleanText(t.Artist), protocol.MaxTextBytes),
+			DurationMs: uint32(ms),
+		})
+	}
+	return uint64(*m.ID), d, nil
+}

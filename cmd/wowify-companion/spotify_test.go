@@ -13,13 +13,14 @@ import (
 
 type stubPlayer struct{}
 
-func (stubPlayer) State(time.Time) protocol.State        { return protocol.State{} }
-func (stubPlayer) Cover() ([]byte, uint64)               { return nil, 0 }
-func (stubPlayer) Queue() ([]protocol.QueueTrack, uint8) { return nil, 0 }
-func (stubPlayer) AppID() string                         { return "" }
-func (stubPlayer) Changes() <-chan struct{}              { return nil }
-func (stubPlayer) Do(protocol.Command) error             { return nil }
-func (stubPlayer) Close() error                          { return nil }
+func (stubPlayer) State(time.Time) protocol.State          { return protocol.State{} }
+func (stubPlayer) Cover() ([]byte, uint64)                 { return nil, 0 }
+func (stubPlayer) Queue() ([]protocol.QueueTrack, uint8)   { return nil, 0 }
+func (stubPlayer) List(protocol.ListRequest) protocol.List { return protocol.List{} }
+func (stubPlayer) AppID() string                           { return "" }
+func (stubPlayer) Changes() <-chan struct{}                { return nil }
+func (stubPlayer) Do(protocol.Command) error               { return nil }
+func (stubPlayer) Close() error                            { return nil }
 
 func testLink(t *testing.T) *spotifyLink {
 	t.Helper()

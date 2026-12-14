@@ -121,6 +121,11 @@ func (p *player) Cover() ([]byte, uint64) {
 // Queue has no source here: the system media session carries no queue.
 func (p *player) Queue() ([]protocol.QueueTrack, uint8) { return nil, 0 }
 
+// List has no source here: the system media session has no library.
+func (p *player) List(req protocol.ListRequest) protocol.List {
+	return protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
+}
+
 // AppID is the selected session's app id, published with the snapshot.
 func (p *player) AppID() string {
 	p.mu.Lock()
