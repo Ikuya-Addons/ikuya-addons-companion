@@ -20,14 +20,19 @@
 //   - Reads playlist cover pictures from Spotify's own image servers (hosts
 //     ending in .scdn.co or .spotifycdn.com) and nowhere else, only for
 //     playlists it has listed, and shrinks them to 128 x 128 pixels.
-//   - Runs exactly thirteen commands the companion can ask for: play, pause,
+//   - Sends Spotify's volume (0 to 100) and the address of each upcoming
+//     queued song, so the game can show the volume and name a song to edit.
+//   - Runs exactly fifteen commands the companion can ask for: play, pause,
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
 //     of a listed playlist or album), playList (start a listed playlist
 //     or album), cover (a listed playlist's picture), playTrack (start one
 //     track by address, then seek into it; answered at once, finished in the
-//     background) and queueTrack (add one track to
-//     the queue). The last two happen only in a Listen Along session. Anything
-//     else is refused.
+//     background), queueTrack (add one track to the queue), setVolume (set
+//     Spotify's volume) and queueEdit (remove, play now, move or clear queued
+//     songs). playTrack and queueTrack happen only in a Listen Along session.
+//     The volume changes and the queue is edited only when you ask from the
+//     game; a queue edit is refused unless the song at that position is still
+//     the one the game showed. Anything else is refused.
 //   - Pairs once: you type the code shown in the companion window, and it keeps
 //     the token it gets back in Spicetify.LocalStorage under "wowify:token".
 //
@@ -99,29 +104,68 @@
         queue: !!c.queue,
         playTrack: !!c.playTrack,
         queueTrack: !!c.queueTrack,
+        volume: !!c.volume,
+        queueEdit: !!c.queueEdit,
       },
     };
+    if (c.volume) {
+      const level = volumeLevel(d.volume);
+      if (level !== null) msg.volume = level;
+    }
     if (track) msg.track = track;
     return msg;
   }
 
-  // The first 20 upcoming tracks that have a title, as the companion wants them.
+  // Spotify's volume (0..1) as a whole number 0..100; null when it is not a
+  // usable level.
+  function volumeLevel(v) {
+    if (typeof v !== "number" || !Number.isFinite(v)) return null;
+    return Math.round(Math.min(1, Math.max(0, v)) * 100);
+  }
+
+  // The address of a queue row: a track or episode (22 letters or digits) or a
+  // local file, always a spotify: address. "" for anything else.
+  function queueUri(v) {
+    if (typeof v !== "string") return "";
+    if (/^spotify:(track|episode):[A-Za-z0-9]{22}$/.test(v)) return v;
+    return /^spotify:local:[^\s\u0000-\u001f]{1,300}$/.test(v) ? v : "";
+  }
+
+  // The first 20 upcoming tracks that have a title. Each row also carries the
+  // song's Spotify identity: uri and uid, and whether the user queued it
+  // (provider "queue") or it comes next from the playing context. Only uri is
+  // sent to the companion.
   function trimQueue(nextTracks) {
     const out = [];
     if (!Array.isArray(nextTracks)) return out;
     for (let i = 0; i < nextTracks.length && out.length < MAX_QUEUE; i++) {
       const e = nextTracks[i];
-      const md = e && e.contextTrack && e.contextTrack.metadata;
+      const ct = e && e.contextTrack;
+      const md = ct && ct.metadata;
       if (!md || !text(md.title)) continue;
-      out.push({ title: text(md.title), artist: text(md.artist_name), durationMs: ms(md.duration) });
+      out.push({
+        title: text(md.title),
+        artist: text(md.artist_name),
+        durationMs: ms(md.duration),
+        uri: queueUri(ct.uri),
+        uid: text(ct.uid),
+        queued: e.provider === "queue",
+      });
     }
     return out;
+  }
+
+  // The rows as the companion gets them: no uid, no provider.
+  function queueWire(rows) {
+    return (rows || []).map(function (t) {
+      return { title: t.title, artist: t.artist, durationMs: t.durationMs, uri: t.uri };
+    });
   }
 
   // Equal lists give equal keys; any change or reorder changes the key.
   function queueKey(tracks) {
     return (tracks || [])
-      .map(function (t) { return [t.title, t.artist, t.durationMs].join("\u0001"); })
+      .map(function (t) { return [t.title, t.artist, t.durationMs, t.uri || ""].join("\u0001"); })
       .join("\u0002");
   }
 
@@ -533,6 +577,114 @@
     return { ok: true, uri: arg.uri, positionMs: p };
   }
 
+  const QUEUE_OPS = ["remove", "jump", "move", "clear"];
+  const MAX_EDIT_POS = 9; // the game shows ten upcoming songs
+
+  // Checks a setVolume argument: {level}, a whole number 0..100.
+  function validateVolumeArg(arg) {
+    const l = arg && typeof arg === "object" ? arg.level : undefined;
+    if (typeof l !== "number" || !Number.isInteger(l) || l < 0 || l > 100) return { ok: false, error: "bad argument" };
+    return { ok: true, level: l };
+  }
+
+  // Checks a queueEdit argument: {op, index, to, uri}. index and to are whole
+  // numbers 0..9; uri (the address the companion believes is at index) is
+  // needed for every op but clear and must be a queue row address.
+  function validateQueueEditArg(arg) {
+    const bad = { ok: false, error: "bad argument" };
+    if (!arg || typeof arg !== "object" || QUEUE_OPS.indexOf(arg.op) < 0) return bad;
+    if (arg.op === "clear") return { ok: true, op: "clear", index: 0, to: 0, uri: "" };
+    const index = wholeArg(arg.index, -1);
+    const to = wholeArg(arg.to, arg.op === "move" ? -1 : 0);
+    if (!(index >= 0 && index <= MAX_EDIT_POS) || !(to >= 0 && to <= MAX_EDIT_POS)) return bad;
+    if (!queueUri(arg.uri)) return bad;
+    if (arg.op === "move" && index === to) return bad;
+    return { ok: true, op: arg.op, index: index, to: arg.op === "move" ? to : 0, uri: arg.uri };
+  }
+
+  // The refusal "queue changed" unless the song at v.index (and a row at v.to
+  // for a move) is still what the companion believes; null when it is.
+  function checkQueueEdit(v, rows) {
+    if (v.op === "clear") return null;
+    const row = rows && rows[v.index];
+    if (!row || !row.uri || row.uri !== v.uri) return "queue changed";
+    if (v.op === "move" && !(rows[v.to] && rows[v.to].uri)) return "queue changed";
+    return null;
+  }
+
+  // Edits the queue through Spicetify's calls. S is the Spicetify object,
+  // readRows() the current rows from trimQueue (fresh, or null when they cannot
+  // be read) and call(fn) runs one Spotify call with a time limit. run(v)
+  // resolves to null on success or the refusal text; a call that throws rejects.
+  // UNVERIFIED: every call below. Assumed shapes are noted at each one.
+  function createQueueEditor(S, readRows, call) {
+    function pa() { return (S && S.Platform && S.Platform.PlayerAPI) || null; }
+    function player(name) {
+      const p = pa();
+      return p && typeof p[name] === "function" ? function () { return p[name].apply(p, arguments); } : null;
+    }
+    function ident(r) { return { uri: r.uri, uid: r.uid }; }
+    // UNVERIFIED: Spicetify.removeFromQueue([{uri, uid}]), else the same call
+    // on Platform.PlayerAPI.
+    function remover() {
+      if (S && typeof S.removeFromQueue === "function") return function (items) { return S.removeFromQueue(items); };
+      return player("removeFromQueue");
+    }
+
+    async function run(v) {
+      if (v.op === "clear") {
+        // UNVERIFIED: PlayerAPI.clearQueue() takes no argument and removes the
+        // songs the user queued.
+        const clear = player("clearQueue");
+        if (!clear) return "unavailable";
+        await call(function () { return clear(); });
+        return null;
+      }
+      const rm = remover();
+      if (!rm) return "unavailable";
+      const rows = readRows();
+      if (!rows) return "failed";
+      const refused = checkQueueEdit(v, rows);
+      if (refused) return refused;
+      const row = rows[v.index];
+      if (v.op === "remove") {
+        await call(function () { return rm([ident(row)]); });
+        return null;
+      }
+      if (v.op === "jump") {
+        // UNVERIFIED: PlayerAPI.skipTo({uri, uid}) plays that queue entry now.
+        const skip = player("skipTo");
+        if (skip) {
+          await call(function () { return skip(ident(row)); });
+          return null;
+        }
+        // Without it: remove what comes before, then next. UNVERIFIED: removing
+        // next-from-context entries works and next then plays the entry.
+        if (typeof S.Player !== "object" || !S.Player || typeof S.Player.next !== "function") return "unavailable";
+        if (v.index > 0) await call(function () { return rm(rows.slice(0, v.index).map(ident)); });
+        await call(function () { return S.Player.next(); });
+        return null;
+      }
+      // move: the song goes before the row now at v.to when moving up, after it
+      // when moving down.
+      const where = v.to < v.index ? { before: ident(rows[v.to]) } : { after: ident(rows[v.to]) };
+      // UNVERIFIED: PlayerAPI.reorderQueue([{uri, uid}], {before|after: {uri, uid}}).
+      const reorder = player("reorderQueue");
+      if (reorder) {
+        await call(function () { return reorder([ident(row)], where); });
+        return null;
+      }
+      // UNVERIFIED: PlayerAPI.insertIntoQueue([{uri}], {before|after: {uri, uid}}).
+      const insert = player("insertIntoQueue");
+      if (!insert) return "unavailable";
+      await call(function () { return rm([ident(row)]); });
+      await call(function () { return insert([{ uri: row.uri }], where); });
+      return null;
+    }
+
+    return { available: function () { return remover() !== null; }, run: run };
+  }
+
   // How many asked -> actual address pairs are remembered.
   const MAX_RELINKS = 20;
   // A player already past the wanted position by more than this is moved back.
@@ -617,6 +769,7 @@
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
+    volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
@@ -645,6 +798,10 @@
       // UNVERIFIED: Spicetify.addToQueue([{uri}]) or PlayerAPI.addToQueue([{uri}]).
       queueTrack: typeof Spicetify.addToQueue === "function" ||
         !!(Spicetify.Platform && Spicetify.Platform.PlayerAPI && typeof Spicetify.Platform.PlayerAPI.addToQueue === "function"),
+      // UNVERIFIED: Player.getVolume() reads Spotify's volume as 0..1 and
+      // Player.setVolume(x) sets it from 0..1.
+      volume: typeof Player.getVolume === "function" && typeof Player.setVolume === "function",
+      queueEdit: false, // set below, once the queue editor exists
     };
 
     function guarded(cap, fn, fallback) {
@@ -666,6 +823,7 @@
     function snapshot() {
       const data = Object.assign({}, Player.data);
       data.positionMs = guarded(null, function () { return Player.getProgress(); }, undefined);
+      if (caps.volume) data.volume = guarded("volume", function () { return Player.getVolume(); }, undefined);
       return data;
     }
 
@@ -716,6 +874,7 @@
       const m = buildState(snap, readHeart(), caps);
       const p = last.msg;
       if (m.liked !== p.liked || m.shuffle !== p.shuffle || m.repeat !== p.repeat) return true;
+      if (m.volume !== p.volume || m.can.volume !== p.can.volume) return true;
       if (m.title !== p.title || m.artist !== p.artist || m.playing !== p.playing) return true;
       const expected = p.positionMs + (p.playing ? Date.now() - last.at : 0);
       return Math.abs(m.positionMs - expected) > JUMP_MS;
@@ -727,7 +886,7 @@
       if (!tracks) return;
       const key = queueKey(tracks);
       if (!force && key === lastQueueKey) return;
-      if (send({ type: "queue", tracks: tracks })) lastQueueKey = key;
+      if (send({ type: "queue", tracks: queueWire(tracks) })) lastQueueKey = key;
     }
 
     // ---- Library ----
@@ -973,6 +1132,37 @@
       send({ type: "ack", id: m.id, ok: false, error: err || "failed" });
     }
 
+    // A queue edit names a song by its position and address; the rows are read
+    // afresh here, so the edit is checked against the queue as it is now.
+    const queueEditor = createQueueEditor(Spicetify, function () {
+      return caps.queue ? guarded("queue", function () { return trimQueue(Spicetify.Queue.nextTracks); }, null) : null;
+    }, api);
+    caps.queueEdit = queueEditor.available();
+
+    // queueEdit: always one ack. UNVERIFIED against a live Spotify (see
+    // createQueueEditor); every call is inside api(), so a missing or hanging
+    // one fails only this command.
+    async function onQueueEditCommand(m) {
+      let err = null;
+      try {
+        const v = validateQueueEditArg(m.arg);
+        if (!v.ok) err = v.error;
+        else if (!caps.queueEdit) err = "unavailable";
+        else err = await queueEditor.run(v);
+      } catch (e) {
+        err = "failed";
+      }
+      const ack = { type: "ack", id: m.id, ok: err === null };
+      if (err !== null) ack.error = err;
+      send(ack);
+      if (err === null) {
+        // Spotify applies the change a moment later; say so as soon as it shows.
+        setTimeout(function () { sendQueue(true); }, 300);
+        setTimeout(function () { sendQueue(false); }, 1500);
+        setTimeout(sendState, 400);
+      }
+    }
+
     // ---- Commands ----
     function runCommand(name, arg) {
       switch (name) {
@@ -994,6 +1184,13 @@
           if (arg !== 0 && arg !== 1 && arg !== 2) return "bad argument";
           Player.setRepeat(arg);
           return null;
+        case "setVolume": {
+          if (!caps.volume) return "unavailable";
+          const v = validateVolumeArg(arg);
+          if (!v.ok) return v.error;
+          Player.setVolume(v.level / 100);
+          return null;
+        }
         case "like":
           if (!caps.like) return "like unavailable";
           // Only toggle when the heart differs, so "like" on a liked track is a no-op.
@@ -1006,6 +1203,7 @@
     function onCommand(m) {
       if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
       if (m.name === "cover") { onCoverCommand(m); return; }
+      if (m.name === "queueEdit") { onQueueEditCommand(m); return; }
       if (m.name === "playTrack" || m.name === "queueTrack") { onTrackCommand(m); return; }
       let err;
       try {
@@ -1016,6 +1214,7 @@
         else if (m.name === "seek") caps.seek = false;
         else if (m.name === "shuffle") caps.shuffle = false;
         else if (m.name === "repeat") caps.repeat = false;
+        else if (m.name === "setVolume") caps.volume = false;
       }
       const ack = { type: "ack", id: m.id, ok: err === null };
       if (err !== null) ack.error = err;
@@ -1023,6 +1222,7 @@
       if (err === "failed") { sendState(); return; }
       // Spotify reports a like, shuffle or repeat change a moment after it
       // was asked for; say so as soon as it shows instead of at the next poll.
+      if (err === null && m.name === "setVolume") setTimeout(sendState, 150);
       if (err === null && (m.name === "like" || m.name === "shuffle" || m.name === "repeat")) {
         setTimeout(sendState, 400);
         setTimeout(sendState, 1600);
