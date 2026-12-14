@@ -17,17 +17,24 @@ const (
 	CmdShuffle byte = 0x06 // arg: 0 off, 1 on
 	CmdRepeat  byte = 0x07 // arg: 0 off, 1 all, 2 one
 	CmdLike    byte = 0x08 // arg: 0 unlike, 1 like
+	// CmdPlayList starts a library list or one of its songs: rev u8, item u16
+	// (library row, 0-based), track u16 (0xFFFF, PlayFromTop, = from the top).
+	CmdPlayList byte = 0x09
 )
 
 // Command is a decoded MsgCommand payload. Arg is zero for commands without
-// one.
+// one. Rev, Item and Track are set only for CmdPlayList.
 type Command struct {
-	ID  byte
-	Arg uint32
+	ID    byte
+	Arg   uint32
+	Rev   byte
+	Item  uint16
+	Track uint16
 }
 
 // ParseCommand decodes a MsgCommand payload. Layouts: play/pause/next/prev are
-// [id]; seek is [id, ms u32 BE]; shuffle and like are [id, 0|1]; repeat is [id, 0|1|2].
+// [id]; seek is [id, ms u32 BE]; shuffle and like are [id, 0|1]; repeat is [id, 0|1|2];
+// play-list is [id, rev u8, item u16 BE, track u16 BE].
 // Unknown ids, wrong lengths and out-of-range arguments are errors.
 func ParseCommand(payload []byte) (Command, error) {
 	if len(payload) == 0 {
@@ -41,6 +48,8 @@ func ParseCommand(payload []byte) (Command, error) {
 		want = 4
 	case CmdShuffle, CmdRepeat, CmdLike:
 		want = 1
+	case CmdPlayList:
+		want = 5
 	default:
 		return Command{}, fmt.Errorf("command: unknown id 0x%02x", id)
 	}
@@ -49,6 +58,10 @@ func ParseCommand(payload []byte) (Command, error) {
 	}
 	c := Command{ID: id}
 	switch id {
+	case CmdPlayList:
+		c.Rev = body[0]
+		c.Item = binary.BigEndian.Uint16(body[1:])
+		c.Track = binary.BigEndian.Uint16(body[3:])
 	case CmdSeek:
 		c.Arg = binary.BigEndian.Uint32(body)
 	case CmdShuffle:
@@ -74,6 +87,9 @@ func ParseCommand(payload []byte) (Command, error) {
 // command does not carry are ignored.
 func EncodeCommand(c Command) []byte {
 	switch c.ID {
+	case CmdPlayList:
+		b := binary.BigEndian.AppendUint16([]byte{c.ID, c.Rev}, c.Item)
+		return binary.BigEndian.AppendUint16(b, c.Track)
 	case CmdSeek:
 		return binary.BigEndian.AppendUint32([]byte{c.ID}, c.Arg)
 	case CmdShuffle, CmdRepeat, CmdLike:

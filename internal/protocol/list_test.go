@@ -1,0 +1,248 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+type listGolden struct {
+	List struct {
+		Request struct {
+			Slot   uint32 `json:"slot"`
+			Kind   byte   `json:"kind"`
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Hex    string `json:"hex"`
+		} `json:"request"`
+		RequestRejects []string `json:"requestRejects"`
+		Index          struct {
+			Rev     byte             `json:"rev"`
+			Total   int              `json:"total"`
+			Rows    []goldenIndexRow `json:"rows"`
+			Clipped []goldenIndexRow `json:"clipped"`
+			Bytes   []int            `json:"bytes"`
+		} `json:"index"`
+		Tracks struct {
+			Rev    byte `json:"rev"`
+			Item   int  `json:"item"`
+			Offset int  `json:"offset"`
+			Total  int  `json:"total"`
+			Rows   []struct {
+				Title      string `json:"title"`
+				Artist     string `json:"artist"`
+				DurationMs uint32 `json:"durationMs"`
+			} `json:"rows"`
+			Bytes []int `json:"bytes"`
+		} `json:"tracks"`
+		Statuses []struct {
+			Name   string `json:"name"`
+			Kind   byte   `json:"kind"`
+			Status byte   `json:"status"`
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Total  uint16 `json:"total"`
+			Bytes  []int  `json:"bytes"`
+		} `json:"statuses"`
+		PlayList []struct {
+			Name  string `json:"name"`
+			Rev   byte   `json:"rev"`
+			Item  uint16 `json:"item"`
+			Track uint16 `json:"track"`
+			Hex   string `json:"hex"`
+		} `json:"playList"`
+		PlayListRejects []string `json:"playListRejects"`
+		StateLibrary    struct {
+			LibraryRev byte  `json:"libraryRev"`
+			Bytes      []int `json:"bytes"`
+		} `json:"stateLibrary"`
+	} `json:"list"`
+}
+
+type goldenIndexRow struct {
+	Kind  byte   `json:"kind"`
+	Name  string `json:"name"`
+	Sub   string `json:"sub"`
+	Count uint16 `json:"count"`
+}
+
+func loadListGolden(t *testing.T) listGolden {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g listGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.List.Index.Bytes) == 0 || len(g.List.Statuses) == 0 {
+		t.Fatal("golden.json has no list section")
+	}
+	return g
+}
+
+func toBytes(v []int) []byte {
+	b := make([]byte, len(v))
+	for i, x := range v {
+		b[i] = byte(x)
+	}
+	return b
+}
+
+func TestListConstants(t *testing.T) {
+	if MsgListRequest != 0x07 || MsgList != 0x08 || CmdPlayList != 0x09 {
+		t.Fatalf("ids: %d %d %d", MsgListRequest, MsgList, CmdPlayList)
+	}
+	if ListOK != 0 || ListLoading != 1 || ListStale != 2 || ListFailed != 3 || ListNone != 4 {
+		t.Fatal("list statuses changed")
+	}
+	if RowRecent != 1 || RowLiked != 2 || RowPlaylist != 3 || RowAlbum != 4 {
+		t.Fatal("row kinds changed")
+	}
+}
+
+func TestParseListRequestGolden(t *testing.T) {
+	r := loadListGolden(t).List.Request
+	raw, err := hex.DecodeString(r.Hex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot, req, err := ParseListRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) {
+		t.Fatalf("got slot %d %+v", slot, req)
+	}
+}
+
+func TestParseListRequestRejects(t *testing.T) {
+	for _, h := range loadListGolden(t).List.RequestRejects {
+		raw, _ := hex.DecodeString(h)
+		if _, _, err := ParseListRequest(raw); err == nil {
+			t.Errorf("%q parsed, want an error", h)
+		}
+	}
+}
+
+func TestEncodeListIndexGolden(t *testing.T) {
+	g := loadListGolden(t).List.Index
+	var l List
+	l.Kind, l.Rev, l.Total = ListIndex, g.Rev, ClampU16(g.Total)
+	for _, r := range g.Rows {
+		l.Index = append(l.Index, IndexRow(r))
+	}
+	if got, want := EncodeList(l), toBytes(g.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("got % d\nwant % d", got, want)
+	}
+	if !strings.HasSuffix(g.Clipped[0].Name, "…") || len(g.Clipped[0].Name) > ListNameBytes {
+		t.Fatalf("golden clipped name %q", g.Clipped[0].Name)
+	}
+}
+
+func TestEncodeListTracksGolden(t *testing.T) {
+	g := loadListGolden(t).List.Tracks
+	l := List{Kind: ListTracks, Rev: g.Rev, Item: ClampU16(g.Item), Offset: ClampU16(g.Offset), Total: ClampU16(g.Total)}
+	for _, r := range g.Rows {
+		l.Tracks = append(l.Tracks, QueueTrack{Title: r.Title, Artist: r.Artist, DurationMs: r.DurationMs})
+	}
+	if got, want := EncodeList(l), toBytes(g.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("got % d\nwant % d", got, want)
+	}
+}
+
+func TestEncodeListStatusesGolden(t *testing.T) {
+	for _, c := range loadListGolden(t).List.Statuses {
+		// Rows given with a non-OK status must not be sent.
+		l := List{Kind: c.Kind, Status: c.Status, Rev: c.Rev, Item: c.Item, Offset: c.Offset, Total: c.Total,
+			Index:  []IndexRow{{Kind: RowLiked, Name: "x"}},
+			Tracks: []QueueTrack{{Title: "x"}}}
+		if got, want := EncodeList(l), toBytes(c.Bytes); !bytes.Equal(got, want) {
+			t.Errorf("%s: got % d want % d", c.Name, got, want)
+		}
+	}
+}
+
+func TestEncodeListCutsToTen(t *testing.T) {
+	var rows []IndexRow
+	var tracks []QueueTrack
+	for range 15 {
+		rows = append(rows, IndexRow{Kind: RowPlaylist, Name: "n"})
+		tracks = append(tracks, QueueTrack{Title: "t"})
+	}
+	if got := EncodeList(List{Kind: ListIndex, Index: rows}); got[9] != MaxListRows {
+		t.Fatalf("index count %d", got[9])
+	}
+	if got := EncodeList(List{Kind: ListTracks, Tracks: tracks}); got[9] != MaxListRows {
+		t.Fatalf("tracks count %d", got[9])
+	}
+}
+
+func TestClampU16(t *testing.T) {
+	for in, want := range map[int]uint16{-5: 0, 0: 0, 70: 70, 65535: 65535, 65536: 65535, 1 << 40: 65535} {
+		if got := ClampU16(in); got != want {
+			t.Errorf("ClampU16(%d) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestPlayListCommandGolden(t *testing.T) {
+	g := loadListGolden(t).List
+	for _, c := range g.PlayList {
+		want, _ := hex.DecodeString(c.Hex)
+		cmd := Command{ID: CmdPlayList, Rev: c.Rev, Item: c.Item, Track: c.Track}
+		if got := EncodeCommand(cmd); !bytes.Equal(got, want) {
+			t.Errorf("%s: encode got %x want %x", c.Name, got, want)
+		}
+		back, err := ParseCommand(want)
+		if err != nil || back != cmd {
+			t.Errorf("%s: parse got %+v, %v", c.Name, back, err)
+		}
+	}
+	for _, h := range g.PlayListRejects {
+		raw, _ := hex.DecodeString(h)
+		if c, err := ParseCommand(raw); err == nil {
+			t.Errorf("%q parsed as %+v, want an error", h, c)
+		}
+	}
+}
+
+func TestEncodeStateLibraryRevGolden(t *testing.T) {
+	g := loadListGolden(t).List.StateLibrary
+	base := stateGoldenState(t)
+	base.LibraryRev = g.LibraryRev
+	if got, want := EncodeState(base), toBytes(g.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("got % d\nwant % d", got, want)
+	}
+	base.LibraryRev = 0
+	if got := EncodeState(base); !bytes.Equal(got, toBytes(g.Bytes[:len(g.Bytes)-2])) {
+		t.Fatalf("libraryRev 0 must not be written: % d", got)
+	}
+}
+
+// stateGoldenState rebuilds the State of golden "state".
+func stateGoldenState(t *testing.T) State {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g stateGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	f := g.State.Fields
+	return State{
+		Playing: f.Playing, Title: f.Title, Artist: f.Artist, Album: f.Album,
+		DurationMs: f.DurationMs, PositionMs: f.PositionMs, Shuffle: f.Shuffle, Repeat: f.Repeat,
+		Liked: f.Liked, Volume: f.Volume, CanSeek: f.CanSeek, CanNext: f.CanNext,
+		CanPrev: f.CanPrev, CanLike: f.CanLike, ArtSlot: f.ArtSlot, Source: f.Source,
+		CanShuffle: f.CanShuffle, CanRepeat: f.CanRepeat, QueueRev: f.QueueRev,
+	}
+}

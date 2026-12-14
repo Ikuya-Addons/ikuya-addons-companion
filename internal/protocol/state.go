@@ -30,6 +30,7 @@ type State struct {
 	CanShuffle bool
 	CanRepeat  bool
 	QueueRev   uint8 // changes whenever the upcoming-track list may have changed
+	LibraryRev uint8 // revision of the browsable library, 0 = none; written only when non-zero
 }
 
 const stateVersion = 1
@@ -101,5 +102,8 @@ func EncodeState(s State) []byte {
 	boolean(0x11, s.CanShuffle)
 	boolean(0x12, s.CanRepeat)
 	b = append(b, 0x13, s.QueueRev)
+	if s.LibraryRev != 0 {
+		b = append(b, 0x14, s.LibraryRev)
+	}
 	return b
 }

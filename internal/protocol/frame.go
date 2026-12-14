@@ -57,6 +57,11 @@ const (
 	MsgQueueRequest byte = 0x05
 	// MsgQueue is companion to addon: the upcoming tracks, see EncodeQueue.
 	MsgQueue byte = 0x06
+	// MsgListRequest is addon to companion: "answer with this library list
+	// in slot S", see ParseListRequest.
+	MsgListRequest byte = 0x07
+	// MsgList is companion to addon: a page of the library, see EncodeList.
+	MsgList byte = 0x08
 )
 
 // Frame is one encoded frame, at most FrameBytes long.
