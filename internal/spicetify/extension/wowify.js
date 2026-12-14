@@ -24,7 +24,8 @@
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
 //     of a listed playlist or album), playList (start a listed playlist
 //     or album), cover (a listed playlist's picture), playTrack (start one
-//     track by address, then seek into it) and queueTrack (add one track to
+//     track by address, then seek into it; answered at once, finished in the
+//     background) and queueTrack (add one track to
 //     the queue). The last two happen only in a Listen Along session. Anything
 //     else is refused.
 //   - Pairs once: you type the code shown in the companion window, and it keeps
@@ -369,6 +370,19 @@
       .join("\u0002");
   }
 
+  const ROW_TEXT_CHARS = 120; // a row's title and artist, so a page stays far below the size limit
+
+  // The first n characters of s, cut on a code point so no surrogate pair is split.
+  function clipChars(s, n) {
+    let out = "";
+    let k = 0;
+    for (const ch of text(s)) {
+      if (k++ >= n) break;
+      out += ch;
+    }
+    return out;
+  }
+
   // One raw track of any source shape to {title, artist, durationMs}, or null.
   // Playlist and Liked Songs items: name, artists[{name}], duration.milliseconds.
   // Album query items: {track: {name, artists.items[].profile.name, duration.totalMilliseconds}}.
@@ -377,8 +391,8 @@
     if (!t || !text(t.name)) return null;
     const d = t.duration || {};
     const row = {
-      title: text(t.name),
-      artist: firstArtist(t),
+      title: clipChars(t.name, ROW_TEXT_CHARS),
+      artist: clipChars(firstArtist(t), ROW_TEXT_CHARS),
       durationMs: ms(d.milliseconds !== undefined ? d.milliseconds : d.totalMilliseconds !== undefined ? d.totalMilliseconds : t.duration_ms),
     };
     const uri = trackUri(t.uri);
@@ -475,20 +489,70 @@
     return { ok: true, uri: arg.uri, positionMs: p };
   }
 
-  // Starts one track, then, past the first second and a half, seeks into it
-  // once the player reports it. deps: play(uri) -> promise, current() -> the
-  // playing item's address, seek(ms), sleep(ms) -> promise, now() -> ms.
-  // Resolves null on success or an error text; a rejected play rejects.
-  async function startTrack(deps, v) {
-    await deps.play(v.uri);
-    if (!(v.positionMs > SEEK_MIN_MS)) return null;
-    const end = deps.now() + TRACK_WAIT_MS;
-    while (deps.current() !== v.uri) {
-      if (deps.now() >= end) return "not playing";
-      await deps.sleep(TRACK_POLL_MS);
+  // How many asked -> actual address pairs are remembered.
+  const MAX_RELINKS = 20;
+  // A player already past the wanted position by more than this is moved back.
+  const SEEK_BACK_MS = 3000;
+
+  // Starts one track at a time and keeps what it learns about relinking.
+  // deps: play(uri) -> promise, current() -> the playing item's address,
+  // position() -> ms, paused() -> bool, resume(), seek(ms), sleep(ms) ->
+  // promise, now() -> ms. start(v) returns at once with a promise of the
+  // background sequence; the promise never rejects. A newer start supersedes
+  // an older one still running: the older one stops before its next step.
+  function createStarter(deps) {
+    let generation = 0;
+    const pairs = []; // [asked, actual], oldest first
+
+    function remember(asked, actual) {
+      for (let i = pairs.length - 1; i >= 0; i--) if (pairs[i][0] === asked) pairs.splice(i, 1);
+      pairs.push([asked, actual]);
+      while (pairs.length > MAX_RELINKS) pairs.shift();
     }
-    deps.seek(v.positionMs);
-    return null;
+
+    // The address the game asked for when the player shows actual, else actual.
+    function reported(actual) {
+      for (let i = pairs.length - 1; i >= 0; i--) if (pairs[i][1] === actual) return pairs[i][0];
+      return actual;
+    }
+
+    async function run(v, mine) {
+      const alive = function () { return generation === mine; };
+      const before = deps.current();
+      if (before === v.uri || (before !== "" && reported(before) === v.uri)) {
+        // Already the current track: no play, which would restart it.
+        const behind = v.positionMs > SEEK_MIN_MS;
+        const ahead = deps.position() - v.positionMs > SEEK_BACK_MS;
+        if (behind || ahead) deps.seek(v.positionMs);
+        if (alive() && deps.paused()) deps.resume();
+        return;
+      }
+      await deps.play(v.uri);
+      if (!alive()) return;
+      const end = deps.now() + TRACK_WAIT_MS;
+      let actual = "";
+      for (;;) {
+        const cur = deps.current();
+        if (cur === v.uri) { actual = cur; break; }
+        // UNVERIFIED: Spotify may relink a track to another address in the
+        // player; a different track address that appears after play is taken
+        // for the asked track.
+        if (cur !== before && trackUri(cur)) { actual = cur; break; }
+        if (deps.now() >= end) return;
+        await deps.sleep(TRACK_POLL_MS);
+        if (!alive()) return;
+      }
+      if (actual !== v.uri) remember(v.uri, actual);
+      if (v.positionMs > SEEK_MIN_MS) deps.seek(v.positionMs);
+    }
+
+    return {
+      start: function (v) {
+        generation++;
+        return run(v, generation).catch(function () {});
+      },
+      reported: reported,
+    };
   }
 
   // Rejects after ms milliseconds so a hung Spotify call cannot hold things up.
@@ -507,7 +571,7 @@
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
-    listSource, validateListArg, withTimeout, trackUri, validateTrackArg, startTrack,
+    listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
   };
@@ -598,6 +662,7 @@
       if (!connected) return;
       const snap = snapshot();
       const msg = buildState(snap, readHeart(), caps);
+      if (msg.track) msg.track = starter.reported(msg.track);
       if (send(msg)) last = { msg: msg, at: Date.now() };
     }
 
@@ -765,6 +830,23 @@
       send(ack);
     }
 
+    const starter = createStarter({
+      // UNVERIFIED: a context of the track itself plays just that track.
+      play: function (uri) {
+        return withTimeout(Promise.resolve().then(function () { return platform().PlayerAPI.play({ uri: uri }, {}, {}); }), 2000);
+      },
+      current: function () {
+        const it = Player.data && Player.data.item;
+        return it && typeof it.uri === "string" ? it.uri : "";
+      },
+      position: function () { return Number(Player.getProgress()) || 0; },
+      paused: function () { return !!(Player.data && Player.data.isPaused); },
+      resume: function () { Player.play(); },
+      seek: function (pos) { Player.seek(Math.round(pos)); },
+      sleep: function (t) { return new Promise(function (r) { setTimeout(r, t); }); },
+      now: function () { return Date.now(); },
+    });
+
     // playTrack and queueTrack: always one ack. UNVERIFIED against a live
     // Spotify; every Spicetify call is inside api() or a try, so a missing
     // one fails only this command.
@@ -781,19 +863,8 @@
         } else if (v.positionMs > SEEK_MIN_MS && !caps.seek) {
           err = "seek unavailable";
         } else {
-          err = await startTrack({
-            // UNVERIFIED: a context of the track itself plays just that track.
-            play: function (uri) {
-              return withTimeout(Promise.resolve().then(function () { return platform().PlayerAPI.play({ uri: uri }, {}, {}); }), 2000);
-            },
-            current: function () {
-              const it = Player.data && Player.data.item;
-              return it && typeof it.uri === "string" ? it.uri : "";
-            },
-            seek: function (pos) { Player.seek(Math.round(pos)); },
-            sleep: function (t) { return new Promise(function (r) { setTimeout(r, t); }); },
-            now: function () { return Date.now(); },
-          }, v);
+          // Acked at once; the sequence runs on, and its failures are dropped.
+          starter.start(v);
         }
       } catch (e) {
         err = "failed";

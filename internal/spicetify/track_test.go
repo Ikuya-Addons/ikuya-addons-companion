@@ -78,20 +78,23 @@ func TestDoPlayAndQueueTrack(t *testing.T) {
 	}
 }
 
-func TestPlayTrackIsNotCutAtTheUsualTimeout(t *testing.T) {
+func TestPlayTrackUsesTheUsualTimeout(t *testing.T) {
 	ts := startTest(t)
 	c, _ := ts.pair()
 	p := ts.srv.Player()
 	old := ackTimeout
-	ackTimeout = 20 * time.Millisecond
+	ackTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { ackTimeout = old })
 	errc := make(chan error, 1)
 	go func() { errc <- p.Do(protocol.Command{ID: protocol.CmdPlayTrack, TrackID: idA, PositionMs: 5000}) }()
-	m := recvCmd(t, c, "playTrack")
-	time.Sleep(100 * time.Millisecond)
-	c.sendJSON(map[string]any{"type": "ack", "id": m["id"], "ok": false, "error": "not playing"})
-	if err := <-errc; err == nil || !strings.Contains(err.Error(), "not playing") {
-		t.Fatalf("got %v, want the extension's refusal", err)
+	recvCmd(t, c, "playTrack")
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Fatal("no answer should be an error")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("playTrack waited longer than the usual timeout")
 	}
 }
 

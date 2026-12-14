@@ -410,11 +410,7 @@ func (s *Source) Do(c protocol.Command) error {
 	if err != nil {
 		return err
 	}
-	timeout := ackTimeout
-	if c.ID == protocol.CmdPlayTrack {
-		timeout = playTrackTimeout
-	}
-	r, err := s.exchange(sess, name, arg, timeout)
+	r, err := s.exchange(sess, name, arg, ackTimeout)
 	if err != nil {
 		return err
 	}
@@ -423,10 +419,6 @@ func (s *Source) Do(c protocol.Command) error {
 	}
 	return r.err
 }
-
-// playTrackTimeout is how long starting a track may take: the extension waits
-// up to 3 s for the player to report it before it seeks.
-var playTrackTimeout = 6 * time.Second
 
 // pageTimeout is how long a page of songs may take. Longer than ackTimeout:
 // nothing waits on it, and the extension allows Spotify 8 s to answer.
