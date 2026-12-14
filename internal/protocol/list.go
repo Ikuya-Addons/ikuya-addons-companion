@@ -12,6 +12,9 @@ const (
 	ListIndex  byte = 0
 	ListTracks byte = 1
 	ListCovers byte = 2
+	// ListTrackID asks for the Spotify id of one song: Item is the library row,
+	// Offset the song's index in that list. The answer is one row, a trackId str.
+	ListTrackID byte = 3
 )
 
 // List statuses.
@@ -59,7 +62,7 @@ func ParseListRequest(payload []byte) (slot uint32, req ListRequest, err error) 
 	if len(payload) != listRequestBytes {
 		return 0, ListRequest{}, fmt.Errorf("list request: %d bytes, want %d", len(payload), listRequestBytes)
 	}
-	if payload[4] > ListCovers {
+	if payload[4] > ListTrackID {
 		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", payload[4])
 	}
 	return binary.BigEndian.Uint32(payload), ListRequest{
@@ -86,6 +89,7 @@ type List struct {
 	Index               []IndexRow   // when Kind == ListIndex
 	Tracks              []QueueTrack // when Kind == ListTracks
 	Covers              []byte       // when Kind == ListCovers: one pool file number per row, 0 for none
+	TrackID             string       // when Kind == ListTrackID: the one row, if not empty
 	// IndexCovers is for a player to hand the engine: the prepared cover of each
 	// index row, nil for none, in the order of Index. The engine turns each into
 	// IndexRow.Art; it is never encoded.
@@ -116,8 +120,11 @@ func EncodeList(l List) []byte {
 	var index []IndexRow
 	var tracks []QueueTrack
 	var covers []byte
+	var trackID string
 	if l.Status == ListOK {
 		switch l.Kind {
+		case ListTrackID:
+			trackID = l.TrackID
 		case ListIndex:
 			index = l.Index[:min(len(l.Index), MaxListRows)]
 		case ListCovers:
@@ -130,8 +137,15 @@ func EncodeList(l List) []byte {
 	b = binary.BigEndian.AppendUint16(b, l.Item)
 	b = binary.BigEndian.AppendUint16(b, l.Offset)
 	b = binary.BigEndian.AppendUint16(b, l.Total)
-	b = append(b, byte(len(index)+len(tracks)+len(covers)))
+	rows := len(index) + len(tracks) + len(covers)
+	if trackID != "" {
+		rows++
+	}
+	b = append(b, byte(rows))
 	b = append(b, covers...)
+	if trackID != "" {
+		b = appendString(b, trackID, MaxTrackIDBytes)
+	}
 	for _, r := range index {
 		b = append(b, r.Kind)
 		b = appendString(b, r.Name, ListNameBytes)

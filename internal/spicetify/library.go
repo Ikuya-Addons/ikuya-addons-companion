@@ -97,7 +97,7 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := protocol.List{Kind: req.Kind, Item: req.Item, Offset: req.Offset}
-	if s.sess == nil || !s.lib.has {
+	if req.Kind == protocol.ListTrackID || s.sess == nil || !s.lib.has { // track ids are not served yet
 		out.Status = protocol.ListNone
 		return out
 	}

@@ -31,6 +31,12 @@ type State struct {
 	CanRepeat  bool
 	QueueRev   uint8 // changes whenever the upcoming-track list may have changed
 	LibraryRev uint8 // revision of the browsable library, 0 = none; written only when non-zero
+	// TrackID is the Spotify id of the playing track (22 letters or digits),
+	// empty when there is none; written only when not empty.
+	TrackID string
+	// CanPlayTrack says the player can start a track by id (CmdPlayTrack);
+	// written only when true.
+	CanPlayTrack bool
 }
 
 const stateVersion = 1
@@ -104,6 +110,13 @@ func EncodeState(s State) []byte {
 	b = append(b, 0x13, s.QueueRev)
 	if s.LibraryRev != 0 {
 		b = append(b, 0x14, s.LibraryRev)
+	}
+	if s.TrackID != "" {
+		b = append(b, 0x15)
+		b = appendString(b, s.TrackID, MaxTrackIDBytes)
+	}
+	if s.CanPlayTrack {
+		b = append(b, 0x16, 1)
 	}
 	return b
 }
