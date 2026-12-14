@@ -12,18 +12,21 @@
 //     playlist covers, below.
 //   - Sends the current track (title, artist, album), play state, position,
 //     shuffle, repeat, whether it is liked, and the next 20 queued tracks
-//     (title, artist, length).
+//     (title, artist, length), and the address of the playing track and of
+//     each song in a page of songs.
 //   - Sends the names of your playlists and albums, how many songs the
 //     playlists hold, whether a playlist has a cover picture, and, when asked,
 //     a page of songs of one of them or a small copy of a playlist's cover.
 //   - Reads playlist cover pictures from Spotify's own image servers (hosts
 //     ending in .scdn.co or .spotifycdn.com) and nowhere else, only for
 //     playlists it has listed, and shrinks them to 128 x 128 pixels.
-//   - Runs exactly eleven commands the companion can ask for: play, pause,
+//   - Runs exactly thirteen commands the companion can ask for: play, pause,
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
 //     of a listed playlist or album), playList (start a listed playlist
-//     or album) and cover (a listed playlist's picture). Anything else is
-//     refused.
+//     or album), cover (a listed playlist's picture), playTrack (start one
+//     track by address, then seek into it) and queueTrack (add one track to
+//     the queue). The last two happen only in a Listen Along session. Anything
+//     else is refused.
 //   - Pairs once: you type the code shown in the companion window, and it keeps
 //     the token it gets back in Spicetify.LocalStorage under "wowify:token".
 //
@@ -54,6 +57,13 @@
     return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
   }
 
+  // The address of a Spotify track, when it is one: "spotify:track:" and
+  // exactly 22 ASCII letters or digits. Local files, episodes and adverts have
+  // other addresses and give "". Anything else about a uri is not trusted.
+  function trackUri(v) {
+    return typeof v === "string" && /^spotify:track:[A-Za-z0-9]{22}$/.test(v) ? v : "";
+  }
+
   // Builds the "state" message. Source of truth: Player.data for the track,
   // play state, shuffle and repeat. The position is the one exception: the
   // runtime reads Player.getProgress() and puts it on a copy as positionMs,
@@ -68,7 +78,8 @@
     let position = d.positionMs !== undefined ? ms(d.positionMs) : ms(d.positionAsOfTimestamp);
     if (duration > 0 && position > duration) position = duration;
     const repeat = Number(d.repeat);
-    return {
+    const track = trackUri(item.uri);
+    const msg = {
       type: "state",
       playing: !d.isPaused && !!(item.uri || md.title),
       title: text(md.title),
@@ -85,8 +96,12 @@
         shuffle: !!c.shuffle,
         repeat: !!c.repeat,
         queue: !!c.queue,
+        playTrack: !!c.playTrack,
+        queueTrack: !!c.queueTrack,
       },
     };
+    if (track) msg.track = track;
+    return msg;
   }
 
   // The first 20 upcoming tracks that have a title, as the companion wants them.
@@ -361,11 +376,14 @@
     const t = raw && raw.track && typeof raw.track === "object" ? raw.track : raw;
     if (!t || !text(t.name)) return null;
     const d = t.duration || {};
-    return {
+    const row = {
       title: text(t.name),
       artist: firstArtist(t),
       durationMs: ms(d.milliseconds !== undefined ? d.milliseconds : d.totalMilliseconds !== undefined ? d.totalMilliseconds : t.duration_ms),
     };
+    const uri = trackUri(t.uri);
+    if (uri) row.uri = uri;
+    return row;
   }
 
   function mapTracks(items) {
@@ -441,6 +459,38 @@
     return { ok: true, uri: arg.uri, index: index >= 0 ? index : -1 };
   }
 
+  const MAX_POSITION_MS = 24 * 60 * 60 * 1000;
+  const SEEK_MIN_MS = 1500; // a start this near the top needs no seek
+  const TRACK_WAIT_MS = 3000;
+  const TRACK_POLL_MS = 100;
+
+  // Checks a playTrack or queueTrack argument. playTrack also needs a whole
+  // positionMs from 0 to 24 hours (missing is 0). Returns {ok:true, uri,
+  // positionMs} or {ok:false, error}.
+  function validateTrackArg(name, arg) {
+    if (!arg || typeof arg !== "object" || !trackUri(arg.uri)) return { ok: false, error: "bad argument" };
+    if (name === "queueTrack") return { ok: true, uri: arg.uri };
+    const p = arg.positionMs === undefined ? 0 : arg.positionMs;
+    if (typeof p !== "number" || !Number.isInteger(p) || p < 0 || p > MAX_POSITION_MS) return { ok: false, error: "bad argument" };
+    return { ok: true, uri: arg.uri, positionMs: p };
+  }
+
+  // Starts one track, then, past the first second and a half, seeks into it
+  // once the player reports it. deps: play(uri) -> promise, current() -> the
+  // playing item's address, seek(ms), sleep(ms) -> promise, now() -> ms.
+  // Resolves null on success or an error text; a rejected play rejects.
+  async function startTrack(deps, v) {
+    await deps.play(v.uri);
+    if (!(v.positionMs > SEEK_MIN_MS)) return null;
+    const end = deps.now() + TRACK_WAIT_MS;
+    while (deps.current() !== v.uri) {
+      if (deps.now() >= end) return "not playing";
+      await deps.sleep(TRACK_POLL_MS);
+    }
+    deps.seek(v.positionMs);
+    return null;
+  }
+
   // Rejects after ms milliseconds so a hung Spotify call cannot hold things up.
   function withTimeout(promise, limitMs) {
     let timer;
@@ -457,7 +507,7 @@
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
-    listSource, validateListArg, withTimeout,
+    listSource, validateListArg, withTimeout, trackUri, validateTrackArg, startTrack,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
   };
@@ -481,6 +531,12 @@
       seek: typeof Player.seek === "function",
       shuffle: typeof Player.setShuffle === "function",
       repeat: typeof Player.setRepeat === "function",
+      // UNVERIFIED: PlayerAPI.play({uri}, {}, {}) starts a single track given
+      // as its own context, the way playList starts a playlist.
+      playTrack: !!(Spicetify.Platform && Spicetify.Platform.PlayerAPI && typeof Spicetify.Platform.PlayerAPI.play === "function"),
+      // UNVERIFIED: Spicetify.addToQueue([{uri}]) or PlayerAPI.addToQueue([{uri}]).
+      queueTrack: typeof Spicetify.addToQueue === "function" ||
+        !!(Spicetify.Platform && Spicetify.Platform.PlayerAPI && typeof Spicetify.Platform.PlayerAPI.addToQueue === "function"),
     };
 
     function guarded(cap, fn, fallback) {
@@ -709,6 +765,58 @@
       send(ack);
     }
 
+    // playTrack and queueTrack: always one ack. UNVERIFIED against a live
+    // Spotify; every Spicetify call is inside api() or a try, so a missing
+    // one fails only this command.
+    async function onTrackCommand(m) {
+      let err = null;
+      try {
+        const v = validateTrackArg(m.name, m.arg);
+        if (!v.ok) {
+          err = v.error;
+        } else if (m.name === "queueTrack") {
+          err = await queueTrack(v.uri);
+        } else if (!caps.playTrack) {
+          err = "playTrack unavailable";
+        } else if (v.positionMs > SEEK_MIN_MS && !caps.seek) {
+          err = "seek unavailable";
+        } else {
+          err = await startTrack({
+            // UNVERIFIED: a context of the track itself plays just that track.
+            play: function (uri) {
+              return withTimeout(Promise.resolve().then(function () { return platform().PlayerAPI.play({ uri: uri }, {}, {}); }), 2000);
+            },
+            current: function () {
+              const it = Player.data && Player.data.item;
+              return it && typeof it.uri === "string" ? it.uri : "";
+            },
+            seek: function (pos) { Player.seek(Math.round(pos)); },
+            sleep: function (t) { return new Promise(function (r) { setTimeout(r, t); }); },
+            now: function () { return Date.now(); },
+          }, v);
+        }
+      } catch (e) {
+        err = "failed";
+      }
+      const ack = { type: "ack", id: m.id, ok: err === null };
+      if (err !== null) ack.error = err;
+      send(ack);
+    }
+
+    async function queueTrack(uri) {
+      // UNVERIFIED: both calls take an array of {uri}; the first is the
+      // Spicetify helper, the second the platform's own.
+      let fn = null;
+      if (typeof Spicetify.addToQueue === "function") {
+        fn = function () { return Spicetify.addToQueue([{ uri: uri }]); };
+      } else if (platform().PlayerAPI && typeof platform().PlayerAPI.addToQueue === "function") {
+        fn = function () { return platform().PlayerAPI.addToQueue([{ uri: uri }]); };
+      }
+      if (!fn) return "queue unavailable";
+      await api(fn);
+      return null;
+    }
+
     // A playlist's picture, shrunk to a small square JPEG. Throws a short
     // reason on failure; never touches state, queue, library or tracks.
     async function makeCover(address) {
@@ -788,6 +896,7 @@
     function onCommand(m) {
       if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
       if (m.name === "cover") { onCoverCommand(m); return; }
+      if (m.name === "playTrack" || m.name === "queueTrack") { onTrackCommand(m); return; }
       let err;
       try {
         err = runCommand(m.name, m.arg);
