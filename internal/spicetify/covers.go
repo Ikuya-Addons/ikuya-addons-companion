@@ -8,10 +8,12 @@ import (
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
+// maxCoverEntries is how many addresses keep a cover, or a failure, at once:
+// a whole library's worth. The oldest go first. A variable so a test can
+// shrink it.
+var maxCoverEntries = 300
+
 const (
-	// maxCoverEntries is how many playlist addresses keep a cover, or a
-	// failure, at once. The oldest go first.
-	maxCoverEntries = 150
 	// coverRetry is how long a failed cover is left alone before it is asked
 	// for again.
 	coverRetry = 60 * time.Second
@@ -42,6 +44,58 @@ type coverCache struct {
 	fetching map[string]bool // addresses being fetched now, at most coverWorkers
 	asked    coverAsk        // the range the game asked for last
 	eager    coverEager      // the library the game asked the index of
+	sheets   map[int][]byte  // finished sheets of the current library, by block
+}
+
+// sheetFor returns the sheet that holds library row idx's cover: the covers of
+// rows idx/SheetCells*SheetCells onward, row n in cell n%SheetCells. It is nil
+// while a cover of that block is still to be fetched (pending is then true),
+// and nil when the row has no cover of its own. A sheet is built once and
+// kept until the library changes: the game shows a file's first content for
+// the whole load, so a sheet must not be handed out before it is complete.
+// Callers hold mu.
+func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
+	items := s.lib.items
+	if idx < 0 || idx >= len(items) || !items[idx].art {
+		return nil, false
+	}
+	block := idx / art.SheetCells
+	first := block * art.SheetCells
+	now := s.now()
+	if kept, ok := s.covers.sheets[block]; ok {
+		e, known := s.covers.entries[items[idx].uri]
+		switch {
+		case known && e.cover != nil:
+			return kept, false
+		case known && now.Sub(e.at) < coverRetry:
+			return nil, false // this row's own cover failed: its cell is empty
+		}
+		// The failed cover is due another try: the sheet is built again with
+		// it, as a new picture in a new file.
+		delete(s.covers.sheets, block)
+	}
+	covers := make([][]byte, art.SheetCells)
+	for n, it := range items[first:min(len(items), first+art.SheetCells)] {
+		if !it.art {
+			continue
+		}
+		e, ok := s.covers.entries[it.uri]
+		if !ok || s.covers.fetching[it.uri] || (e.failed && now.Sub(e.at) >= coverRetry) {
+			return nil, true
+		}
+		covers[n] = e.cover
+	}
+	if s.covers.sheets == nil {
+		s.covers.sheets = map[int][]byte{}
+	}
+	s.covers.sheets[block] = art.Sheet(covers)
+	return s.sheetFor(idx)
+}
+
+// dropSheets forgets the finished sheets; the library they were built from is
+// gone or changed. Callers hold mu.
+func (s *Source) dropSheets() {
+	s.covers.sheets = nil
 }
 
 // coverEager says the game has asked for the index of library revision rev:
@@ -104,24 +158,14 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 		out.Status = protocol.ListFailed
 		return out
 	}
-	now := s.now()
 	end := min(len(items), int(req.Offset)+protocol.MaxCoverRows)
 	s.covers.asked = coverAsk{has: true, rev: req.Rev, offset: int(req.Offset), count: end - int(req.Offset)}
-	for _, it := range items[req.Offset:end] {
-		var cover []byte
-		if it.art {
-			e, ok := s.covers.entries[it.uri]
-			if ok && e.failed && now.Sub(e.at) >= coverRetry {
-				ok = false
-			}
-			switch {
-			case !ok:
-				out.Pending++
-			case !e.failed:
-				cover = e.cover
-			}
+	for i := int(req.Offset); i < end; i++ {
+		sheet, pending := s.sheetFor(i)
+		if pending {
+			out.Pending++
 		}
-		out.Covers = append(out.Covers, cover)
+		out.Covers = append(out.Covers, sheet)
 	}
 	if out.Pending > 0 {
 		s.startCoverFetches()

@@ -210,6 +210,7 @@ func (s *Source) attach(sess *session) *session {
 	s.hasQueue = false
 	s.lib.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
+	s.dropSheets()
 	s.mu.Unlock()
 	s.tick()
 	return old
@@ -227,6 +228,7 @@ func (s *Source) detach(sess *session) {
 	s.hasQueue = false
 	s.lib.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
+	s.dropSheets()
 	s.mu.Unlock()
 	s.tick()
 }

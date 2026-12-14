@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"github.com/wowify/wowify/companion/internal/art"
 	"image"
 	"image/jpeg"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -144,21 +144,24 @@ func TestCoversFetchOneAtATimeAndKeep(t *testing.T) {
 		t.Fatalf("second ask: %+v", a)
 	}
 	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 200)))
-	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Covers[0] != nil }, "first cover")
-	a = p.Covers(coversReq(1, 0))
-	if len(a.Covers[0]) != art.FileBytes || a.Covers[1] != nil || a.Pending != 1 {
-		t.Fatalf("after the first: pending %d, %d bytes", a.Pending, len(a.Covers[0]))
-	}
-	// The second goes out by itself, with no further ask.
+	// The second goes out by itself, with no further ask. Until it is back
+	// the rows' sheet is not complete, so no row is given a picture yet.
 	cmd = recvCmd(t, c, "cover")
+	if a = p.Covers(coversReq(1, 0)); a.Covers[0] != nil || a.Pending != 2 {
+		t.Fatalf("a sheet was handed out before it was complete: pending %d", a.Pending)
+	}
 	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:p1" {
 		t.Fatalf("second fetch: %v", arg)
 	}
 	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 10)))
 	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "all fetched")
+	a = p.Covers(coversReq(1, 0))
+	if len(a.Covers[0]) != art.SheetBytes || a.Covers[1] != nil || &a.Covers[0][0] != &a.Covers[2][0] {
+		t.Fatalf("rows 0 and 2 should share one sheet, row 1 has none: %d bytes", len(a.Covers[0]))
+	}
 	a = p.Covers(coversReq(1, 2))
 	if len(a.Covers) != 3 || a.Offset != 2 || a.Covers[0] == nil || a.Covers[1] != nil || a.Covers[2] != nil {
-		t.Fatalf("from row 2: %+v", a)
+		t.Fatalf("from row 2: pending %d", a.Pending)
 	}
 	// Kept: a cover is not fetched again.
 	ts.clk.Advance(10 * time.Minute)
@@ -173,7 +176,11 @@ func TestCoversRefuseAnImageThatIsNotAPicture(t *testing.T) {
 	p.Covers(coversReq(1, 0))
 	cmd := recvCmd(t, c, "cover")
 	c.sendJSON(coverReply(cmd["id"], base64.StdEncoding.EncodeToString([]byte("not a picture"))))
-	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 1 }, "junk marked failed")
+	waitUntil(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.covers.entries[cmd["arg"].(map[string]any)["uri"].(string)].failed
+	}, "junk marked failed")
 }
 
 func TestCoversFailureIsRetriedAfterAMinute(t *testing.T) {
@@ -183,7 +190,6 @@ func TestCoversFailureIsRetriedAfterAMinute(t *testing.T) {
 	p.Covers(coversReq(1, 0))
 	cmd := recvCmd(t, c, "cover")
 	c.sendJSON(map[string]any{"type": "ack", "id": cmd["id"], "ok": false, "error": "no image"})
-	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 1 }, "failure recorded")
 	// Row 0 is failed (final for now), so the next fetch is row 2's.
 	cmd = recvCmd(t, c, "cover")
 	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:p1" {
@@ -196,7 +202,7 @@ func TestCoversFailureIsRetriedAfterAMinute(t *testing.T) {
 		t.Fatalf("retried early: %+v", a)
 	}
 	ts.clk.Advance(2 * time.Second)
-	if a := p.Covers(coversReq(1, 0)); a.Pending != 1 {
+	if a := p.Covers(coversReq(1, 0)); a.Pending == 0 {
 		t.Fatalf("not retried after a minute: %+v", a)
 	}
 	cmd = recvCmd(t, c, "cover")
@@ -470,8 +476,8 @@ func TestEagerCoversGoOnInLibraryOrderAndSkipWhatIsKept(t *testing.T) {
 	p.storeCover("spotify:playlist:a1", []byte("kept"), false)
 	p.mu.Unlock()
 	l := p.List(indexReq(1))
-	if len(l.IndexCovers) != 4 || string(l.IndexCovers[1]) != "kept" || l.IndexCovers[0] != nil {
-		t.Fatalf("index covers %q", l.IndexCovers)
+	if len(l.IndexCovers) != 4 || l.IndexCovers[1] != nil || l.IndexCovers[0] != nil {
+		t.Fatal("a sheet was handed out before its covers were fetched")
 	}
 	for _, want := range []int{0, 2, 3} { // row 1 is kept
 		cmd := recvCmd(t, c, "cover")
@@ -481,13 +487,16 @@ func TestEagerCoversGoOnInLibraryOrderAndSkipWhatIsKept(t *testing.T) {
 		c.sendJSON(coverReply(cmd["id"], jpegB64(t, uint8(want*30))))
 	}
 	waitUntil(t, func() bool { return fetchingNow(p) == 0 }, "chain ended")
-	if l = p.List(indexReq(1)); l.IndexCovers[0] == nil || l.IndexCovers[2] == nil || l.IndexCovers[3] == nil {
+	if l = p.List(indexReq(1)); l.IndexCovers[0] == nil || l.IndexCovers[1] == nil || l.IndexCovers[2] == nil || l.IndexCovers[3] == nil {
 		t.Fatal("fetched covers are not handed out with the index")
 	}
 }
 
 func TestEagerCoversAreAskedRangeFirstAndCappedAtTheCache(t *testing.T) {
 	oneCoverWorker(t)
+	was := maxCoverEntries
+	maxCoverEntries = 150
+	t.Cleanup(func() { maxCoverEntries = was })
 	ts := startTest(t)
 	c, _ := ts.pair()
 	p := ts.srv.Player()

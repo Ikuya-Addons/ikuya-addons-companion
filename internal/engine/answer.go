@@ -168,11 +168,31 @@ func (e *Engine) placeIndexCovers(l *protocol.List) {
 		return
 	}
 	l.Index = slices.Clone(l.Index) // the player's rows are not ours to change
-	for i, c := range l.IndexCovers {
-		if c != nil && i < len(l.Index) {
-			l.Index[i].Art = e.covers.Place(c)
+	for i, n := range e.placeAll(l.IndexCovers) {
+		if i < len(l.Index) {
+			l.Index[i].Art = n
 		}
 	}
+}
+
+// placeAll gives each picture its pool file, 0 for none. Rows next to one
+// another usually share a picture (a sheet of several covers), which is then
+// placed once.
+func (e *Engine) placeAll(pictures [][]byte) []byte {
+	out := make([]byte, len(pictures))
+	var last []byte
+	var lastFile byte
+	for i, c := range pictures {
+		switch {
+		case len(c) == 0:
+		case len(last) == len(c) && &last[0] == &c[0]:
+			out[i] = lastFile
+		default:
+			last, lastFile = c, e.covers.Place(c)
+			out[i] = lastFile
+		}
+	}
+	return out
 }
 
 // coversList asks the player for a run of row covers and gives each its pool
@@ -183,11 +203,7 @@ func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	l := protocol.List{Kind: protocol.ListCovers, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
 	l.Covers = make([]byte, len(a.Covers))
 	if e.covers != nil {
-		for i, c := range a.Covers {
-			if c != nil {
-				l.Covers[i] = e.covers.Place(c)
-			}
-		}
+		l.Covers = e.placeAll(a.Covers)
 	}
 	return l
 }

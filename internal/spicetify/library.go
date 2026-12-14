@@ -82,6 +82,7 @@ func (s *Source) applyLibrary(sess *session, items []libItem) {
 		s.lib.rev = s.lib.rev%255 + 1
 		s.lib.clear()
 		s.covers.eager = coverEager{} // loading ahead waits for the game to ask again
+		s.dropSheets()
 	}
 	s.lib.items = items
 	s.lib.has = true
@@ -112,13 +113,11 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 			out.Status = protocol.ListFailed
 			return out
 		}
-		for _, it := range items[req.Offset:min(len(items), int(req.Offset)+protocol.MaxListRows)] {
+		for i := int(req.Offset); i < min(len(items), int(req.Offset)+protocol.MaxListRows); i++ {
+			it := items[i]
 			out.Index = append(out.Index, protocol.IndexRow{Kind: it.kind, Name: it.name, Sub: it.sub, Count: it.count})
-			var cover []byte
-			if e, ok := s.covers.entries[it.uri]; ok && it.art && !e.failed {
-				cover = e.cover
-			}
-			out.IndexCovers = append(out.IndexCovers, cover)
+			sheet, _ := s.sheetFor(i)
+			out.IndexCovers = append(out.IndexCovers, sheet)
 		}
 		// Asking for the index is what starts loading every cover ahead.
 		s.covers.eager = coverEager{has: true, rev: s.lib.rev}
