@@ -51,6 +51,7 @@ type Store struct {
 	loads []load
 
 	live  bool // a hello arrived since Open: loads[0] is the running load
+	rows  int  // files Place has newly handed out in the running load
 	known map[[sha256.Size]byte]byte
 
 	haveGen bool
@@ -76,6 +77,11 @@ const maxLoads = 16
 const retryAfter = 40
 
 const indexVersion = 2
+
+// RowCoverBudget is how many pool files list-row covers may use in one game
+// load. The rest of the pool stays for the playing track's cover, which is
+// never refused because of row covers.
+const RowCoverBudget = 120
 
 // Open returns the store for dir, the art folder inside the addon's folder.
 // Nothing is written until EnsurePool. A missing or unreadable index is read
@@ -180,6 +186,7 @@ func (s *Store) OnHello(nonce uint32, sawPool bool) {
 			s.loads = s.loads[:maxLoads]
 		}
 		clear(s.known)
+		s.rows = 0
 		changed = true
 	}
 	if !changed {
@@ -259,4 +266,27 @@ func (s *Store) place(cover []byte) (file byte, failed bool) {
 	}
 	s.known[key] = byte(slot)
 	return byte(slot), false
+}
+
+// Place returns the file that holds cover, the bytes Prepare made, for a list
+// row. The same picture gets the same file again at no cost, whether a row or
+// the playing track put it there first. It is 0 when the picture is not a
+// prepared cover, when the running game cannot see the pool, when the pool is
+// used up, when RowCoverBudget new files have gone to rows in this load, or
+// when the file could not be written (the caller asks again later).
+func (s *Store) Place(cover []byte) byte {
+	if !s.live || s.mode != poolSeen || len(cover) != FileBytes {
+		return 0
+	}
+	if slot, ok := s.known[sha256.Sum256(cover)]; ok {
+		return slot
+	}
+	if s.rows >= RowCoverBudget {
+		return 0
+	}
+	file, _ := s.place(cover)
+	if file != 0 {
+		s.rows++
+	}
+	return file
 }

@@ -462,3 +462,73 @@ func TestALoadKnownToHaveSeenThePoolNeedsNoReload(t *testing.T) {
 		t.Fatal("not remembered")
 	}
 }
+
+func TestPlaceGivesTheSameFileForTheSameBytes(t *testing.T) {
+	s, dir := visible(t, 5)
+	a, b := cover(t, 1), cover(t, 2)
+	fa, fb := s.Place(a), s.Place(b)
+	if fa == 0 || fb == 0 || fa == fb {
+		t.Fatalf("files %d %d", fa, fb)
+	}
+	if again := s.Place(append([]byte(nil), a...)); again != fa {
+		t.Fatalf("same bytes got file %d, want %d", again, fa)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "a001.tga"))
+	if err != nil || !bytes.Equal(got, a) {
+		t.Fatalf("file 1 holds the wrong picture: %v", err)
+	}
+}
+
+func TestPlaceRefusesWhatIsNotACoverOrCannotBeSeen(t *testing.T) {
+	s, _ := store(t)
+	if got := s.Place(cover(t, 1)); got != 0 {
+		t.Fatalf("before any hello: %d", got)
+	}
+	s.OnHello(1, false) // the blind load
+	if got := s.Place(cover(t, 1)); got != 0 {
+		t.Fatalf("blind load: %d", got)
+	}
+	v, _ := visible(t, 5)
+	if got := v.Place([]byte("not a prepared cover")); got != 0 {
+		t.Fatalf("junk: %d", got)
+	}
+	if got := v.Place(nil); got != 0 {
+		t.Fatalf("nil: %d", got)
+	}
+}
+
+func TestPlaceStopsAtTheRowBudgetAndTheBudgetResetsWithTheLoad(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		if s.Place(cover(t, byte(i))) == 0 {
+			t.Fatalf("row %d refused inside the budget", i)
+		}
+	}
+	over := cover(t, byte(RowCoverBudget))
+	if got := s.Place(over); got != 0 {
+		t.Fatalf("past the budget: file %d", got)
+	}
+	// A picture that already has a file is still answered.
+	if got := s.Place(cover(t, 0)); got == 0 {
+		t.Fatal("a placed picture was refused after the budget ran out")
+	}
+	s.OnHello(6, true)
+	if got := s.Place(over); got == 0 {
+		t.Fatal("the budget did not reset for a new load")
+	}
+}
+
+func TestPlaceNeverTakesTheTrackCoverAway(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		s.Place(cover(t, byte(i)))
+	}
+	track := cover(t, 200)
+	if got := s.Slot(track, 1); got == 0 {
+		t.Fatal("the playing cover was refused after the row budget ran out")
+	}
+	// A picture placed for the track is reused by a row at no cost.
+	if s.Place(track) == 0 {
+		t.Fatal("a row could not reuse the track's file")
+	}
+}
