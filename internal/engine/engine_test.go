@@ -1993,3 +1993,21 @@ func TestEngineTracksRequestWaitsBrieflyForALoadingPage(t *testing.T) {
 		t.Fatal("expected a loading answer after the wait")
 	}
 }
+
+func TestEngineTrackIDRequestWaitsBrieflyForALoadingPage(t *testing.T) {
+	r := newRig(t)
+	r.player.list = protocol.List{Kind: protocol.ListTrackID, Status: protocol.ListLoading, Rev: 4}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListTrackID, Rev: 4, Item: 1, Offset: 7}
+	r.see(win1, listRequestPx(1, req))
+	if r.written(1) || r.e.pending == nil {
+		t.Fatal("answered loading at once")
+	}
+	r.advance(100 * time.Millisecond)
+	r.player.list = protocol.List{Kind: protocol.ListTrackID, Status: protocol.ListOK, Rev: 4, Total: 9, TrackID: "4uLU6hMCjMI75M1A2tKUQC"}
+	r.e.Tick()
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListTrackID, Status: protocol.ListOK, Rev: 4, Item: 1, Offset: 7, Total: 9, TrackID: "4uLU6hMCjMI75M1A2tKUQC"})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the id that arrived in time was not sent")
+	}
+}

@@ -281,3 +281,20 @@ func TestChooserListAndPlayList(t *testing.T) {
 		t.Fatalf("play-list on ext: err=%v cmds=%d", err, len(ext.cmds))
 	}
 }
+
+func TestChooserTrackCommandsGoOnlyToTheExtension(t *testing.T) {
+	for _, id := range []byte{protocol.CmdPlayTrack, protocol.CmdQueueTrack} {
+		sys, ext := newSrc(), newSrc()
+		connected := true
+		c := NewChooser(sys, ext, func() bool { return connected })
+		defer c.Close()
+		cmd := protocol.Command{ID: id, TrackID: "4uLU6hMCjMI75M1A2tKUQC"}
+		if err := c.Do(cmd); err != nil || len(ext.cmds) != 1 || len(sys.cmds) != 0 {
+			t.Fatalf("command %#x with the extension: %v ext=%d sys=%d", id, err, len(ext.cmds), len(sys.cmds))
+		}
+		connected = false
+		if err := c.Do(cmd); err == nil || len(sys.cmds) != 0 || len(ext.cmds) != 1 {
+			t.Fatalf("command %#x on the system source: err=%v sys=%d", id, err, len(sys.cmds))
+		}
+	}
+}

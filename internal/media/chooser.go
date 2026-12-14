@@ -10,6 +10,7 @@ import (
 )
 
 var errLikeUnsupported = errors.New("media: the system session cannot like a track")
+var errTrackUnsupported = errors.New("media: only the Spotify extension can start or queue a track")
 var errPlayListUnsupported = errors.New("media: the system session cannot start a library list")
 
 // chooser answers from the extension while it is connected, unless another
@@ -129,6 +130,9 @@ func (c *chooser) Do(cmd protocol.Command) error {
 	}
 	if cmd.ID == protocol.CmdPlayList && !c.extActive() {
 		return errPlayListUnsupported
+	}
+	if (cmd.ID == protocol.CmdPlayTrack || cmd.ID == protocol.CmdQueueTrack) && !c.extActive() {
+		return errTrackUnsupported
 	}
 	return c.active().Do(cmd)
 }

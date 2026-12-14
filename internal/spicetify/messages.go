@@ -68,12 +68,15 @@ type stateMsg struct {
 	Shuffle    bool     `json:"shuffle"`
 	Repeat     *float64 `json:"repeat"`
 	Liked      bool     `json:"liked"`
+	Track      string   `json:"track"`
 	Can        struct {
 		Seek    bool `json:"seek"`
 		Like    bool `json:"like"`
 		Shuffle bool `json:"shuffle"`
 		Repeat  bool `json:"repeat"`
 		Queue   bool `json:"queue"`
+		// PlayTrack is absent from an extension that predates Listen Along.
+		PlayTrack bool `json:"playTrack"`
 	} `json:"can"`
 }
 
@@ -109,6 +112,19 @@ type stateData struct {
 	liked                        bool
 	canSeek, canLike, canShuffle bool
 	canRepeat, canQueue          bool
+	canPlayTrack                 bool
+	trackID                      string // the playing track's 22-character id, "" when it has none
+}
+
+const trackURIPrefix = "spotify:track:"
+
+// trackIDOf returns the id in a "spotify:track:<id>" address, or "".
+func trackIDOf(uri string) string {
+	id, ok := strings.CutPrefix(uri, trackURIPrefix)
+	if !ok || !protocol.ValidTrackID(id) {
+		return ""
+	}
+	return id
 }
 
 // messageType returns the "type" of a JSON object message.
@@ -156,6 +172,9 @@ func parseState(text string) (stateData, error) {
 		canShuffle: m.Can.Shuffle,
 		canRepeat:  m.Can.Repeat,
 		canQueue:   m.Can.Queue,
+
+		canPlayTrack: m.Can.PlayTrack,
+		trackID:      trackIDOf(m.Track),
 	}
 	var ok bool
 	if d.durationMs, ok = optMs(m.DurationMs); !ok {
@@ -334,13 +353,16 @@ type tracksMsg struct {
 		Title      string   `json:"title"`
 		Artist     string   `json:"artist"`
 		DurationMs *float64 `json:"durationMs"`
+		URI        string   `json:"uri"`
 	} `json:"tracks"`
 }
 
-// tracksData is a validated page of songs from the extension.
+// tracksData is a validated page of songs from the extension. ids holds each
+// row's track id, "" for a row with none (a local file, an episode).
 type tracksData struct {
 	total  int
 	tracks []protocol.QueueTrack
+	ids    []string
 }
 
 // parseTracks returns the command id a tracks reply answers and its page.
@@ -364,6 +386,7 @@ func parseTracks(text string) (uint64, tracksData, error) {
 			Artist:     clipText(cleanText(t.Artist), protocol.MaxTextBytes),
 			DurationMs: uint32(ms),
 		})
+		d.ids = append(d.ids, trackIDOf(t.URI))
 	}
 	return uint64(*m.ID), d, nil
 }

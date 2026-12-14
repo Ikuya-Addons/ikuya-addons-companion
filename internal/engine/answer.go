@@ -146,7 +146,7 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		l = e.coversList(req)
 	default:
 		l = e.player.List(req)
-		if req.Kind == protocol.ListTracks && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
+		if (req.Kind == protocol.ListTracks || req.Kind == protocol.ListTrackID) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
 			return // the page may arrive within a tick or two: ask again then
 		}
 		e.placeIndexCovers(&l)

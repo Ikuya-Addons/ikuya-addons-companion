@@ -33,7 +33,17 @@ type pageEntry struct {
 	at     time.Time
 	total  int
 	tracks []protocol.QueueTrack
+	ids    []string // each row's track id, "" for a row with none
 	failed bool
+}
+
+// live reports whether e is still within its keep time at now.
+func (e pageEntry) live(now time.Time) bool {
+	ttl := pageTTL
+	if e.failed {
+		ttl = pageFailTTL
+	}
+	return now.Sub(e.at) < ttl
 }
 
 // library is the browsable library and what was fetched for it. Source.mu
@@ -97,7 +107,7 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := protocol.List{Kind: req.Kind, Item: req.Item, Offset: req.Offset}
-	if req.Kind == protocol.ListTrackID || s.sess == nil || !s.lib.has { // track ids are not served yet
+	if s.sess == nil || !s.lib.has {
 		out.Status = protocol.ListNone
 		return out
 	}
@@ -128,6 +138,9 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 		out.Status = protocol.ListFailed
 		return out
 	}
+	if req.Kind == protocol.ListTrackID {
+		return s.listTrackID(out, items[req.Item].uri, int(req.Offset))
+	}
 	key := pageKey{items[req.Item].uri, int(req.Offset)}
 	e, ok := s.lib.pages[key]
 	if ok {
@@ -152,6 +165,39 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 		out.Total = protocol.ClampU16(e.total)
 		out.Tracks = e.tracks
 		s.readAhead(items[req.Item].uri, key.offset+protocol.MaxListRows, e.total)
+	}
+	return out
+}
+
+// listTrackID answers the id of the song at index idx of the list uri from
+// the pages kept. A song whose page is not kept starts a fetch of the page
+// beginning at idx and answers "loading". A song with no track address (a
+// local file, an episode) is answered ok with no id. Callers hold mu.
+func (s *Source) listTrackID(out protocol.List, uri string, idx int) protocol.List {
+	now := s.now()
+	for k, e := range s.lib.pages {
+		if k.uri != uri || e.failed || !e.live(now) || k.offset > idx {
+			continue
+		}
+		if idx >= e.total {
+			out.Status = protocol.ListFailed
+			return out
+		}
+		if i := idx - k.offset; i < len(e.tracks) && i < len(e.ids) {
+			out.Total = protocol.ClampU16(e.total)
+			out.TrackID = e.ids[i]
+			return out
+		}
+	}
+	key := pageKey{uri, idx}
+	// A kept page at idx that did not hold the song (or a failed one) ends it.
+	if e, ok := s.lib.pages[key]; ok && e.live(now) {
+		out.Status = protocol.ListFailed
+		return out
+	}
+	out.Status = protocol.ListLoading
+	if !s.startFetch(key) {
+		out.Status = protocol.ListFailed
 	}
 	return out
 }
@@ -199,7 +245,7 @@ func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 	e := pageEntry{failed: true}
 	arg := map[string]any{"uri": key.uri, "offset": key.offset, "limit": protocol.MaxListRows}
 	if r, err := s.exchange(sess, "tracks", arg, pageTimeout); err == nil && r.err == nil && r.tracks != nil {
-		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks}
+		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks, ids: r.tracks.ids}
 	}
 	s.mu.Lock()
 	if s.lib.inflight[key] == gen {
