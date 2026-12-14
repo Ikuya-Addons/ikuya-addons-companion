@@ -246,3 +246,78 @@ func stateGoldenState(t *testing.T) State {
 		CanShuffle: f.CanShuffle, CanRepeat: f.CanRepeat, QueueRev: f.QueueRev,
 	}
 }
+
+type coversGolden struct {
+	List struct {
+		CoversRequest struct {
+			Slot   uint32 `json:"slot"`
+			Kind   byte   `json:"kind"`
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Hex    string `json:"hex"`
+		} `json:"coversRequest"`
+		Covers struct {
+			Rev         byte  `json:"rev"`
+			Offset      int   `json:"offset"`
+			Total       int   `json:"total"`
+			Covers      []int `json:"covers"`
+			Bytes       []int `json:"bytes"`
+			CappedBytes []int `json:"cappedBytes"`
+		} `json:"covers"`
+	} `json:"list"`
+}
+
+func loadCoversGolden(t *testing.T) coversGolden {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g coversGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.List.Covers.Bytes) == 0 {
+		t.Fatal("golden.json has no covers section")
+	}
+	return g
+}
+
+func TestListCoversConstants(t *testing.T) {
+	if ListCovers != 2 || MaxCoverRows != 30 {
+		t.Fatalf("covers constants: %d %d", ListCovers, MaxCoverRows)
+	}
+}
+
+func TestParseListRequestCoversGolden(t *testing.T) {
+	r := loadCoversGolden(t).List.CoversRequest
+	raw, _ := hex.DecodeString(r.Hex)
+	slot, req, err := ParseListRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) {
+		t.Fatalf("got slot %d %+v", slot, req)
+	}
+}
+
+func TestEncodeListCoversGolden(t *testing.T) {
+	g := loadCoversGolden(t).List.Covers
+	l := List{Kind: ListCovers, Rev: g.Rev, Offset: ClampU16(g.Offset), Total: ClampU16(g.Total), Covers: toBytes(g.Covers)}
+	if got, want := EncodeList(l), toBytes(g.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("got % d\nwant % d", got, want)
+	}
+	var many []byte
+	for i := 1; i <= 40; i++ {
+		many = append(many, byte(i))
+	}
+	got := EncodeList(List{Kind: ListCovers, Rev: g.Rev, Covers: many})
+	if want := toBytes(g.CappedBytes); !bytes.Equal(got, want) {
+		t.Fatalf("capped: got % d\nwant % d", got, want)
+	}
+	// A status other than OK sends no covers.
+	if got := EncodeList(List{Kind: ListCovers, Status: ListStale, Covers: many}); got[9] != 0 || len(got) != 10 {
+		t.Fatalf("stale covers sent rows: % d", got)
+	}
+}

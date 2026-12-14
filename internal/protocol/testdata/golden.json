@@ -42,7 +42,24 @@
    "offset": 20,
    "hex": "12345678010701020014"
   },
-  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678020701020014"],
+  "coversRequest": {
+   "slot": 305419896,
+   "kind": 2,
+   "rev": 7,
+   "item": 0,
+   "offset": 40,
+   "hex": "12345678020700000028"
+  },
+  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678030701020014"],
+  "covers": {
+   "_doc": "MsgList kind 2: the usual 10-byte header, then one byte per row, the pool file number (0 for none). total is the number of rows still being fetched.",
+   "rev": 3,
+   "offset": 40,
+   "total": 2,
+   "covers": [5, 0, 17, 0, 255, 9],
+   "bytes": [2, 0, 3, 0, 0, 0, 40, 0, 2, 6, 5, 0, 17, 0, 255, 9],
+   "cappedBytes": [2, 0, 3, 0, 0, 0, 0, 0, 0, 30, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+  },
   "index": {
    "rev": 3,
    "total": 300,

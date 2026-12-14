@@ -8,9 +8,10 @@ import (
 // Library list messages. Mirrored by Protocol.* in addon/WoWify/Link/Protocol.lua.
 const (
 	// ListIndex asks for / carries the library index; ListTracks the songs of
-	// one library row.
+	// one library row; ListCovers the cover-file numbers of a run of index rows.
 	ListIndex  byte = 0
 	ListTracks byte = 1
+	ListCovers byte = 2
 )
 
 // List statuses.
@@ -33,6 +34,8 @@ const (
 const (
 	// MaxListRows is the most rows one MsgList carries.
 	MaxListRows = 10
+	// MaxCoverRows is the most cover bytes one MsgList of kind ListCovers carries.
+	MaxCoverRows = 30
 	// ListNameBytes and ListSubBytes are the clip limits, in bytes, for an
 	// index row's text.
 	ListNameBytes = 40
@@ -55,7 +58,7 @@ func ParseListRequest(payload []byte) (slot uint32, req ListRequest, err error) 
 	if len(payload) != listRequestBytes {
 		return 0, ListRequest{}, fmt.Errorf("list request: %d bytes, want %d", len(payload), listRequestBytes)
 	}
-	if payload[4] > ListTracks {
+	if payload[4] > ListCovers {
 		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", payload[4])
 	}
 	return binary.BigEndian.Uint32(payload), ListRequest{
@@ -80,6 +83,17 @@ type List struct {
 	Item, Offset, Total uint16
 	Index               []IndexRow   // when Kind == ListIndex
 	Tracks              []QueueTrack // when Kind == ListTracks
+	Covers              []byte       // when Kind == ListCovers: one pool file number per row, 0 for none
+}
+
+// CoverAnswer is what a player says to a covers request: the rows' prepared
+// cover images, not yet turned into pool file numbers.
+type CoverAnswer struct {
+	Status  byte
+	Rev     byte
+	Offset  uint16
+	Pending uint16   // rows in the range whose cover is still being fetched
+	Covers  [][]byte // one entry per row answered; nil for none
 }
 
 // ClampU16 converts n to a uint16, sending anything above 65535 as 65535 and
@@ -89,15 +103,20 @@ func ClampU16(n int) uint16 {
 }
 
 // EncodeList serializes a MsgList body: kind, status, rev, item u16, offset
-// u16, total u16, count, then the rows. Rows beyond MaxListRows are dropped;
+// u16, total u16, count, then the rows (one byte each for covers). Rows beyond
+// MaxListRows (MaxCoverRows for covers) are dropped;
 // a status other than ListOK sends no rows.
 func EncodeList(l List) []byte {
 	var index []IndexRow
 	var tracks []QueueTrack
+	var covers []byte
 	if l.Status == ListOK {
-		if l.Kind == ListIndex {
+		switch l.Kind {
+		case ListIndex:
 			index = l.Index[:min(len(l.Index), MaxListRows)]
-		} else {
+		case ListCovers:
+			covers = l.Covers[:min(len(l.Covers), MaxCoverRows)]
+		default:
 			tracks = l.Tracks[:min(len(l.Tracks), MaxListRows)]
 		}
 	}
@@ -105,7 +124,8 @@ func EncodeList(l List) []byte {
 	b = binary.BigEndian.AppendUint16(b, l.Item)
 	b = binary.BigEndian.AppendUint16(b, l.Offset)
 	b = binary.BigEndian.AppendUint16(b, l.Total)
-	b = append(b, byte(len(index)+len(tracks)))
+	b = append(b, byte(len(index)+len(tracks)+len(covers)))
+	b = append(b, covers...)
 	for _, r := range index {
 		b = append(b, r.Kind)
 		b = appendString(b, r.Name, ListNameBytes)
