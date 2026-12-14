@@ -1,6 +1,7 @@
 package spicetify
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -264,6 +265,7 @@ type libItem struct {
 	name, sub string
 	count     uint16
 	uri       string
+	art       bool // a cover can be fetched for it
 }
 
 type libraryMsg struct {
@@ -273,6 +275,7 @@ type libraryMsg struct {
 		Sub   string   `json:"sub"`
 		Count *float64 `json:"count"`
 		URI   string   `json:"uri"`
+		Art   bool     `json:"art"`
 	} `json:"items"`
 }
 
@@ -315,6 +318,7 @@ func parseLibrary(text string) ([]libItem, error) {
 			sub:   clipText(cleanText(it.Sub), protocol.ListSubBytes),
 			count: protocol.ClampU16(int(n)),
 			uri:   it.URI,
+			art:   it.Art,
 		})
 	}
 	return out, nil
@@ -362,4 +366,32 @@ func parseTracks(text string) (uint64, tracksData, error) {
 		})
 	}
 	return uint64(*m.ID), d, nil
+}
+
+// maxCoverBytes bounds a playlist picture from the extension once decoded; the
+// base64 text is checked first, so an oversize one is never decoded.
+const maxCoverBytes = 48 << 10
+
+type coverMsg struct {
+	ID    *float64 `json:"id"`
+	Image string   `json:"image"`
+}
+
+// parseCover returns the command id a cover reply answers and its image. An
+// image that is too large or not base64 comes back as nil with no error, so
+// the waiting command still ends at once; only a reply without a usable id is
+// an error.
+func parseCover(text string) (uint64, []byte, error) {
+	var m coverMsg
+	if err := json.Unmarshal([]byte(text), &m); err != nil || m.ID == nil || !isWhole(*m.ID) || *m.ID < 0 {
+		return 0, nil, errBadMessage
+	}
+	if len(m.Image) > base64.StdEncoding.EncodedLen(maxCoverBytes) {
+		return uint64(*m.ID), nil, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(m.Image)
+	if err != nil {
+		return uint64(*m.ID), nil, nil
+	}
+	return uint64(*m.ID), raw, nil
 }

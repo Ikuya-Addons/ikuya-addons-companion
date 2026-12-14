@@ -1,0 +1,265 @@
+package spicetify
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/jpeg"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/art"
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+func artRow(kind, name, uri string) map[string]any {
+	r := libRow(kind, name, uri)
+	r["art"] = true
+	return r
+}
+
+// coverLibrary has two playlists with art (rows 0 and 2), a liked row and an
+// album, and one playlist without art.
+func coverLibrary() map[string]any {
+	return libMsg(
+		artRow("recent", "Recent One", "spotify:playlist:r1"),
+		libRow("liked", "Liked Songs", "spotify:user:me:collection"),
+		artRow("playlist", "Mix", "spotify:playlist:p1"),
+		libRow("album", "Record", "spotify:album:a1"),
+		libRow("playlist", "Bare", "spotify:playlist:p2"),
+	)
+}
+
+func jpegB64(t *testing.T, shade uint8) string {
+	t.Helper()
+	m := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for i := 0; i < len(m.Pix); i += 4 {
+		m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = shade, 40, 90, 255
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(b.Bytes())
+}
+
+func coverReply(id any, image string) map[string]any {
+	return map[string]any{"type": "cover", "id": id, "image": image}
+}
+
+func coversReq(rev byte, offset uint16) protocol.ListRequest {
+	return protocol.ListRequest{Kind: protocol.ListCovers, Rev: rev, Offset: offset}
+}
+
+func coversUp(t *testing.T, ts *testServer) (*client, *Source) {
+	t.Helper()
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(coverLibrary())
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	return c, p
+}
+
+func TestParseLibraryArtFlag(t *testing.T) {
+	items, err := parseLibrary(mustJSON(t, coverLibrary()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []bool{true, false, true, false, false}
+	for i, it := range items {
+		if it.art != want[i] {
+			t.Errorf("row %d: art %v", i, it.art)
+		}
+	}
+	// Only a real true counts.
+	items, err = parseLibrary(`{"items":[{"kind":"playlist","name":"x","uri":"spotify:playlist:1","art":"yes"}]}`)
+	if err == nil && items[0].art {
+		t.Error("a text art flag counted")
+	}
+}
+
+func TestParseCover(t *testing.T) {
+	good := base64.StdEncoding.EncodeToString([]byte("jpeg bytes"))
+	id, raw, err := parseCover(mustJSON(t, coverReply(7, good)))
+	if err != nil || id != 7 || string(raw) != "jpeg bytes" {
+		t.Fatalf("good: %d %q %v", id, raw, err)
+	}
+	huge := strings.Repeat("A", base64.StdEncoding.EncodedLen(maxCoverBytes)+4)
+	if id, raw, err = parseCover(mustJSON(t, coverReply(8, huge))); err != nil || id != 8 || raw != nil {
+		t.Fatalf("oversize must answer its id with no image: %d %v %v", id, len(raw), err)
+	}
+	if _, raw, err = parseCover(mustJSON(t, coverReply(9, "!!not base64!!"))); err != nil || raw != nil {
+		t.Fatalf("bad base64: %v %v", raw, err)
+	}
+	for _, bad := range []string{`{"type":"cover","image":"AAAA"}`, `{"type":"cover","id":-1}`, `[`} {
+		if _, _, err := parseCover(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
+func TestCoversStatuses(t *testing.T) {
+	src, sess := newUnit(t)
+	if a := src.Covers(coversReq(0, 0)); a.Status != protocol.ListNone {
+		t.Fatalf("no library: %+v", a)
+	}
+	src.applyLibrary(sess, rows(3, "u"))
+	if a := src.Covers(coversReq(9, 4)); a.Status != protocol.ListStale || a.Rev != 1 || len(a.Covers) != 0 || a.Offset != 4 {
+		t.Fatalf("wrong revision: %+v", a)
+	}
+	a := src.Covers(coversReq(1, 0))
+	if a.Status != protocol.ListOK || len(a.Covers) != 3 || a.Pending != 0 {
+		t.Fatalf("rows without art: %+v", a)
+	}
+	if a = src.Covers(coversReq(1, 3)); a.Status != protocol.ListOK || len(a.Covers) != 0 {
+		t.Fatalf("exactly at the end: %+v", a)
+	}
+	if a = src.Covers(coversReq(1, 9)); a.Status != protocol.ListFailed {
+		t.Fatalf("past the end: %+v", a)
+	}
+	src.detach(sess)
+	if a = src.Covers(coversReq(1, 0)); a.Status != protocol.ListNone {
+		t.Fatalf("no session: %+v", a)
+	}
+}
+
+func TestCoversFetchOneAtATimeAndKeep(t *testing.T) {
+	ts := startTest(t)
+	c, p := coversUp(t, ts)
+	a := p.Covers(coversReq(1, 0))
+	if a.Status != protocol.ListOK || len(a.Covers) != 5 || a.Pending != 2 {
+		t.Fatalf("first ask: %+v", a)
+	}
+	cmd := recvCmd(t, c, "cover")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:r1" {
+		t.Fatalf("first fetch: %v", arg)
+	}
+	// Asking again while that fetch is out sends nothing more.
+	if a = p.Covers(coversReq(1, 0)); a.Pending != 2 {
+		t.Fatalf("second ask: %+v", a)
+	}
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 200)))
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Covers[0] != nil }, "first cover")
+	a = p.Covers(coversReq(1, 0))
+	if len(a.Covers[0]) != art.FileBytes || a.Covers[1] != nil || a.Pending != 1 {
+		t.Fatalf("after the first: pending %d, %d bytes", a.Pending, len(a.Covers[0]))
+	}
+	// Only now does the second fetch go out, because only now was asked again.
+	cmd = recvCmd(t, c, "cover")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:p1" {
+		t.Fatalf("second fetch: %v", arg)
+	}
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 10)))
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "all fetched")
+	a = p.Covers(coversReq(1, 2))
+	if len(a.Covers) != 3 || a.Offset != 2 || a.Covers[0] == nil || a.Covers[1] != nil || a.Covers[2] != nil {
+		t.Fatalf("from row 2: %+v", a)
+	}
+	// Kept: a cover is not fetched again.
+	ts.clk.Advance(10 * time.Minute)
+	if a = p.Covers(coversReq(1, 0)); a.Pending != 0 || a.Covers[0] == nil {
+		t.Fatalf("a kept cover was dropped: %+v", a)
+	}
+}
+
+func TestCoversRefuseAnImageThatIsNotAPicture(t *testing.T) {
+	ts := startTest(t)
+	c, p := coversUp(t, ts)
+	p.Covers(coversReq(1, 0))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(coverReply(cmd["id"], base64.StdEncoding.EncodeToString([]byte("not a picture"))))
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 1 }, "junk marked failed")
+}
+
+func TestCoversFailureIsRetriedAfterAMinute(t *testing.T) {
+	ts := startTest(t)
+	c, p := coversUp(t, ts)
+	p.Covers(coversReq(1, 0))
+	cmd := recvCmd(t, c, "cover")
+	c.sendJSON(map[string]any{"type": "ack", "id": cmd["id"], "ok": false, "error": "no image"})
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 1 }, "failure recorded")
+	// Row 0 is failed (final for now), so the next fetch is row 2's.
+	cmd = recvCmd(t, c, "cover")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:p1" {
+		t.Fatalf("after a failure: %v", arg)
+	}
+	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 1)))
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "second cover")
+	ts.clk.Advance(59 * time.Second)
+	if a := p.Covers(coversReq(1, 0)); a.Pending != 0 {
+		t.Fatalf("retried early: %+v", a)
+	}
+	ts.clk.Advance(2 * time.Second)
+	if a := p.Covers(coversReq(1, 0)); a.Pending != 1 {
+		t.Fatalf("not retried after a minute: %+v", a)
+	}
+	cmd = recvCmd(t, c, "cover")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:r1" {
+		t.Fatalf("retry: %v", arg)
+	}
+}
+
+func TestCoversNeverFetchesAnItemWithoutArt(t *testing.T) {
+	var spawned atomic.Int32
+	src := newSource(time.Now, func(f func()) bool { spawned.Add(1); go f(); return true })
+	sess := newSession(nil, hello{})
+	src.attach(sess)
+	src.applyState(sess, stateData{})
+	src.applyLibrary(sess, rows(5, "u")) // none carries art
+	for range 3 {
+		if a := src.Covers(coversReq(1, 0)); a.Pending != 0 {
+			t.Fatalf("pending without art: %+v", a)
+		}
+	}
+	if spawned.Load() != 0 {
+		t.Fatalf("%d fetches for items without art", spawned.Load())
+	}
+}
+
+func TestCoverCacheHoldsAtMostAHundredFiftyAndDropsTheOldest(t *testing.T) {
+	src, _ := newUnit(t)
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	for i := range maxCoverEntries + 10 {
+		src.storeCover(fmt.Sprint("spotify:playlist:", i), []byte{byte(i)}, false)
+	}
+	if n := len(src.covers.entries); n != maxCoverEntries {
+		t.Fatalf("%d entries", n)
+	}
+	if _, ok := src.covers.entries["spotify:playlist:0"]; ok {
+		t.Fatal("the oldest entry was kept")
+	}
+	if _, ok := src.covers.entries[fmt.Sprint("spotify:playlist:", maxCoverEntries+9)]; !ok {
+		t.Fatal("the newest entry was dropped")
+	}
+	// Storing an address again replaces it without growing the cache.
+	src.storeCover("spotify:playlist:50", nil, true)
+	if len(src.covers.entries) != maxCoverEntries || len(src.covers.order) != maxCoverEntries {
+		t.Fatalf("%d entries, %d in order", len(src.covers.entries), len(src.covers.order))
+	}
+}
+
+func TestCoversStopWhenTheSessionEnds(t *testing.T) {
+	ts := startTest(t)
+	c, p := coversUp(t, ts)
+	p.Covers(coversReq(1, 0))
+	recvCmd(t, c, "cover")
+	_ = c.nc.Close()
+	waitUntil(t, func() bool { return !ts.srv.Status().Connected }, "disconnected")
+	waitUntil(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return !p.covers.fetching
+	}, "fetch ended")
+	// The session going away is not the picture's fault: nothing is marked failed.
+	p.mu.Lock()
+	n := len(p.covers.entries)
+	p.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d entries recorded after a disconnect", n)
+	}
+}

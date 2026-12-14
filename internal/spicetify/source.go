@@ -28,6 +28,7 @@ var (
 type ackResult struct {
 	err    error
 	tracks *tracksData
+	image  []byte // for a cover command, the picture that came back
 }
 
 // session is one authenticated extension connection.
@@ -97,6 +98,23 @@ func (s *session) resolveTracks(id uint64, d tracksData) {
 	}
 }
 
+// resolveCover completes the command id with a picture, if it is still waiting.
+// A nil image is an answer too: the extension replied, but with nothing usable.
+func (s *session) resolveCover(id uint64, image []byte) {
+	s.mu.Lock()
+	ch := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	if image == nil {
+		ch <- ackResult{err: errors.New("spicetify: no usable cover image")}
+		return
+	}
+	ch <- ackResult{image: image}
+}
+
 // failAll fails every waiting command; none can be added afterwards.
 func (s *session) failAll(err error) {
 	s.mu.Lock()
@@ -131,7 +149,8 @@ type Source struct {
 	held      protocol.Command
 	heldUntil time.Time
 
-	lib library // the browsable library, see library.go
+	lib    library    // the browsable library, see library.go
+	covers coverCache // playlist covers, see covers.go
 }
 
 // commandHold is how long an acknowledged like, shuffle or repeat overrides

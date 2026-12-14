@@ -441,6 +441,10 @@ func (s *Server) dispatch(sess *session, text string) {
 		if id, d, err := parseTracks(text); err == nil {
 			sess.resolveTracks(id, d)
 		}
+	case "cover":
+		if id, image, err := parseCover(text); err == nil {
+			sess.resolveCover(id, image)
+		}
 	case "ack":
 		if id, ok, reason, err := parseAck(text); err == nil {
 			sess.resolve(id, ok, reason)
