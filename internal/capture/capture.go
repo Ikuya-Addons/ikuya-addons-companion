@@ -29,8 +29,9 @@ const (
 
 // Capture method names accepted by New (and by config.Config.CaptureMethod).
 const (
-	// MethodScreen BitBlts the strip rectangle from the screen DC. It reads
-	// what is composed on screen, so the strip must be visible (not covered).
+	// MethodScreen BitBlts the strip rectangle from the screen DC, which is
+	// the cheapest read. While another window covers the strip it reads the
+	// game window with PrintWindow instead, at a lower rate.
 	MethodScreen = "screen"
 	// MethodPrintWindow asks the window to render itself into a bitmap, so it
 	// works while the window is covered, but may return black for some

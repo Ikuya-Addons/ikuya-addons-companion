@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"slices"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -17,7 +19,8 @@ import (
 )
 
 // Account safety: this file only copies pixels (screen BitBlt, or PrintWindow
-// of the game window's client area) and reads the window's client rectangle.
+// of the game window's client area), reads the window's client rectangle, and
+// asks the desktop which window is on top at the strip's two ends.
 // It never opens a handle to the game process, reads its memory, or sends the
 // window any input or message. Captured pixels are only returned to the caller.
 
@@ -30,6 +33,8 @@ var (
 	procGetDC                         = user32.NewProc("GetDC")
 	procReleaseDC                     = user32.NewProc("ReleaseDC")
 	procPrintWindow                   = user32.NewProc("PrintWindow")
+	procWindowFromPoint               = user32.NewProc("WindowFromPoint")
+	procGetAncestor                   = user32.NewProc("GetAncestor")
 
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
@@ -49,6 +54,7 @@ const (
 	pwClientOnly        = 1
 	pwRenderFullContent = 2
 	srcCopy             = 0x00CC0020
+	gaRoot              = 2
 )
 
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -99,6 +105,12 @@ func EnablePerMonitorDPI() error {
 // StripWidth x StripHeight memory bitmap and, for printwindow, a reusable
 // client-sized bitmap that is re-created only when the client size changes.
 //
+// The screen method reads the screen only while the game is the top window at
+// both ends of the strip. While another window covers it, the screen would
+// show that window's pixels, so the strip is read with PrintWindow instead, at
+// most once per coveredInterval, and the client-sized bitmap is freed again
+// when the strip is back on screen.
+//
 // The screen DC is acquired and released inside every call rather than held:
 // a held DC could go stale after a display-mode change or a monitor
 // hot-plug, and GetDC/ReleaseDC are cheap at 20 Hz. The memory DCs are
@@ -116,9 +128,40 @@ type gdiCapturer struct {
 	winDC, winBmp, winOld uintptr
 	winW, winH            int
 
+	covered coveredCache
+
 	buf [StripWidth * StripHeight * 4]byte
 	img *image.RGBA
 }
+
+// coveredInterval is the least time between two PrintWindow reads of a covered
+// strip. PrintWindow renders the whole client area, so it costs far more than
+// the screen read; the addon holds every frame for a second, so ten reads a
+// second still see each one.
+const coveredInterval = 100 * time.Millisecond
+
+// coveredCache remembers the last covered read, so that a capture asked for
+// sooner than coveredInterval after it is answered without another PrintWindow.
+type coveredCache struct {
+	hwnd  uintptr
+	at    time.Time
+	cells []color.RGBA
+}
+
+// get returns a copy of the remembered cells if they are for hwnd and younger
+// than coveredInterval.
+func (cc *coveredCache) get(hwnd uintptr, now time.Time) ([]color.RGBA, bool) {
+	if cc.cells == nil || cc.hwnd != hwnd || now.Sub(cc.at) >= coveredInterval {
+		return nil, false
+	}
+	return slices.Clone(cc.cells), true
+}
+
+func (cc *coveredCache) put(hwnd uintptr, now time.Time, cells []color.RGBA) {
+	cc.hwnd, cc.at, cc.cells = hwnd, now, slices.Clone(cells)
+}
+
+func (cc *coveredCache) clear() { *cc = coveredCache{} }
 
 // New returns a Capturer for the named method: MethodScreen (also chosen for
 // "") or MethodPrintWindow. Any other name is an error. The result also
@@ -221,22 +264,72 @@ func (c *gdiCapturer) Capture(w wow.Window) ([]color.RGBA, error) {
 	if w.Strip.Dx() != StripWidth || w.Strip.Dy() != StripHeight {
 		return nil, fmt.Errorf("capture: strip rectangle is %dx%d, want %dx%d", w.Strip.Dx(), w.Strip.Dy(), StripWidth, StripHeight)
 	}
-	var err error
 	switch c.method {
 	case MethodScreen:
-		err = c.blitScreen(w.Strip)
+		if !stripOnScreen(w) {
+			return c.captureCovered(w.HWND)
+		}
+		if c.winDC != 0 {
+			c.freeWindowBitmap()
+			c.covered.clear()
+		}
+		return c.finish(c.blitScreen(w.Strip))
 	case MethodPrintWindow:
-		err = c.blitPrintWindow(w.HWND)
+		return c.finish(c.blitPrintWindow(w.HWND))
 	default:
-		err = fmt.Errorf("capture: unknown method %q", c.method)
+		return nil, fmt.Errorf("capture: unknown method %q", c.method)
 	}
-	if err != nil {
-		return nil, err
+}
+
+// finish turns the strip bitmap into cells, unless the blit before it failed.
+func (c *gdiCapturer) finish(blitErr error) ([]color.RGBA, error) {
+	if blitErr != nil {
+		return nil, blitErr
 	}
 	if err := c.readStrip(); err != nil {
 		return nil, err
 	}
 	return Cells(c.img)
+}
+
+// captureCovered reads a strip that is not on screen, with PrintWindow, no more
+// often than coveredInterval; in between it repeats the last read. The engine
+// acts on a frame once, so a repeated frame does nothing.
+func (c *gdiCapturer) captureCovered(hwnd uintptr) ([]color.RGBA, error) {
+	now := time.Now()
+	if cells, ok := c.covered.get(hwnd, now); ok {
+		return cells, nil
+	}
+	cells, err := c.finish(c.blitPrintWindow(hwnd))
+	if err != nil {
+		c.covered.clear()
+		return nil, err
+	}
+	c.covered.put(hwnd, now, cells)
+	return cells, nil
+}
+
+// stripOnScreen reports whether the game window is the top window at both ends
+// of its strip, which is when the screen shows the strip itself.
+func stripOnScreen(w wow.Window) bool {
+	if w.HWND == 0 {
+		return true // no window to ask about: read the rectangle as given
+	}
+	return topWindowAt(w.Strip.Min.X, w.Strip.Min.Y) == w.HWND &&
+		topWindowAt(w.Strip.Max.X-1, w.Strip.Max.Y-1) == w.HWND
+}
+
+// topWindowAt returns the top-level window shown at a screen point, or 0.
+func topWindowAt(x, y int) uintptr {
+	// WindowFromPoint takes a POINT by value: two 32-bit fields in one
+	// 64-bit argument.
+	pt := uintptr(uint32(int32(x))) | uintptr(uint32(int32(y)))<<32
+	h, _, _ := procWindowFromPoint.Call(pt)
+	if h == 0 {
+		return 0
+	}
+	root, _, _ := procGetAncestor.Call(h, gaRoot)
+	return root
 }
 
 // blitScreen copies only the strip rectangle from the screen DC.
