@@ -1,6 +1,7 @@
 package media
 
 import (
+	"errors"
 	"math/rand"
 	"runtime"
 	"strings"
@@ -293,7 +294,7 @@ func TestChooserTrackCommandsGoOnlyToTheExtension(t *testing.T) {
 			t.Fatalf("command %#x with the extension: %v ext=%d sys=%d", id, err, len(ext.cmds), len(sys.cmds))
 		}
 		connected = false
-		if err := c.Do(cmd); err == nil || len(sys.cmds) != 0 || len(ext.cmds) != 1 {
+		if err := c.Do(cmd); !errors.Is(err, ErrUnsupported) || len(sys.cmds) != 0 || len(ext.cmds) != 1 {
 			t.Fatalf("command %#x on the system source: err=%v sys=%d", id, err, len(sys.cmds))
 		}
 	}

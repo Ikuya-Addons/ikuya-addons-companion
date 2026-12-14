@@ -963,6 +963,24 @@ func (r *rig) answeredOnce() {
 	r.advance(50 * time.Millisecond)
 }
 
+func TestEngineUnsupportedCommandLoggedOnlyUnderTrace(t *testing.T) {
+	r := newRig(t)
+	r.answeredOnce()
+	r.player.doErr = fmt.Errorf("%w: test", media.ErrUnsupported)
+	r.e.d.Trace = nil
+	r.see(win1, commandPx(1, protocol.Command{ID: protocol.CmdPlay}))
+	r.advance(50 * time.Millisecond)
+	if r.logged("unsupported by this source") != 0 {
+		t.Fatalf("refusal logged without trace: %q", r.logs)
+	}
+	r.e.d.Trace = r.e.d.Log
+	r.see(win1, commandPx(2, protocol.Command{ID: protocol.CmdPlay}))
+	r.advance(50 * time.Millisecond)
+	if r.logged("unsupported by this source") != 1 {
+		t.Fatalf("refusal not traced: %q", r.logs)
+	}
+}
+
 func TestEngineAnswersAfterRefusedCommand(t *testing.T) {
 	r := newRig(t)
 	r.answeredOnce()

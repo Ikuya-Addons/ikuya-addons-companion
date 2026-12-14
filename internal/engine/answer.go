@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/link"
+	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -256,7 +258,11 @@ func (e *Engine) onCommand(m link.StripMessage, now time.Time) {
 		e.d.Log("engine: command %#x took %v", c.ID, d)
 	}
 	if err != nil {
-		e.d.Log("engine: command %#x: %v", c.ID, err)
+		if !errors.Is(err, media.ErrUnsupported) {
+			e.d.Log("engine: command %#x: %v", c.ID, err)
+		} else if e.d.Trace != nil {
+			e.d.Trace("engine: command %#x: %v", c.ID, err)
+		}
 		e.sender.Forget() // the app refused: put the true state back on the addon's screen
 		return
 	}

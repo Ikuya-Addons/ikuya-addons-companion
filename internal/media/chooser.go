@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -9,9 +10,13 @@ import (
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
-var errLikeUnsupported = errors.New("media: the system session cannot like a track")
-var errTrackUnsupported = errors.New("media: only the Spotify extension can start or queue a track")
-var errPlayListUnsupported = errors.New("media: the system session cannot start a library list")
+// ErrUnsupported is wrapped by every refusal that only says the active source
+// cannot do what was asked. It is not a failure worth the default log.
+var ErrUnsupported = errors.New("media: unsupported by this source")
+
+var errLikeUnsupported = fmt.Errorf("%w: the system session cannot like a track", ErrUnsupported)
+var errTrackUnsupported = fmt.Errorf("%w: only the Spotify extension can start or queue a track", ErrUnsupported)
+var errPlayListUnsupported = fmt.Errorf("%w: the system session cannot start a library list", ErrUnsupported)
 
 // chooser answers from the extension while it is connected, unless another
 // app is the system session, is playing, and Spotify is not. Another app that
