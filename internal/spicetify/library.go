@@ -169,7 +169,7 @@ func (s *Source) startFetch(key pageKey) bool {
 func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 	e := pageEntry{failed: true}
 	arg := map[string]any{"uri": key.uri, "offset": key.offset, "limit": protocol.MaxListRows}
-	if r, err := s.exchange(sess, "tracks", arg); err == nil && r.err == nil && r.tracks != nil {
+	if r, err := s.exchange(sess, "tracks", arg, pageTimeout); err == nil && r.err == nil && r.tracks != nil {
 		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks}
 	}
 	s.mu.Lock()
@@ -190,7 +190,8 @@ func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 		s.lib.pages[key] = e
 	}
 	s.mu.Unlock()
-	s.tick()
+	// No change is signalled: the game asks again by itself, and the engine
+	// reads a change as "the last command took effect".
 }
 
 // playListWire resolves a CmdPlayList to the extension's playList command,

@@ -270,8 +270,9 @@
   function mapTracks(items) {
     const out = [];
     for (const it of Array.isArray(items) ? items : []) {
-      const t = mapTrack(it);
-      if (t) out.push(t);
+      // A row is kept even when it cannot be read: the game addresses songs
+      // by their position, so dropping one would shift every later song.
+      out.push(mapTrack(it) || { title: "Unknown", artist: "", durationMs: 0 });
     }
     return out;
   }

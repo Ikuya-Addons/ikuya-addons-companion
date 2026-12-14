@@ -232,8 +232,8 @@ func TestListTracksFetchCacheAndExpiry(t *testing.T) {
 	}
 	select {
 	case <-p.Changes():
-	case <-time.After(time.Second):
-		t.Fatal("no change signalled when the page arrived")
+		t.Fatal("a page arriving must not look like a change in what is playing")
+	default:
 	}
 	// Cached: no new command until it expires.
 	ts.clk.Advance(59 * time.Second)

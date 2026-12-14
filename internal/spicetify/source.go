@@ -374,7 +374,7 @@ func (s *Source) Do(c protocol.Command) error {
 	if err != nil {
 		return err
 	}
-	r, err := s.exchange(sess, name, arg)
+	r, err := s.exchange(sess, name, arg, ackTimeout)
 	if err != nil {
 		return err
 	}
@@ -384,9 +384,13 @@ func (s *Source) Do(c protocol.Command) error {
 	return r.err
 }
 
+// pageTimeout is how long a page of songs may take. Longer than ackTimeout:
+// nothing waits on it, and the extension allows Spotify 8 s to answer.
+var pageTimeout = 9 * time.Second
+
 // exchange sends one command on sess and waits for its answer, an ack or for
-// a tracks command the page itself, within ackTimeout end to end.
-func (s *Source) exchange(sess *session, name string, arg any) (ackResult, error) {
+// a tracks command the page itself, within timeout end to end.
+func (s *Source) exchange(sess *session, name string, arg any, timeout time.Duration) (ackResult, error) {
 	id := s.nextID.Add(1)
 	ch, err := sess.register(id)
 	if err != nil {
@@ -398,12 +402,12 @@ func (s *Source) exchange(sess *session, name string, arg any) (ackResult, error
 		return ackResult{}, err
 	}
 	// The write has its own, longer deadline in the transport; running it
-	// aside keeps this call within ackTimeout whatever the peer does.
+	// aside keeps this call within timeout whatever the peer does.
 	wrote := make(chan error, 1)
 	if !s.spawn(func() { wrote <- sess.conn.WriteText(string(msg)) }) {
 		return ackResult{}, errClosed
 	}
-	timer := time.NewTimer(ackTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	for {
 		select {
