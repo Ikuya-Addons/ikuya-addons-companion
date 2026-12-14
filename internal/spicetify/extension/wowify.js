@@ -164,7 +164,7 @@
 
   const IMAGE_HOSTS = [".scdn.co", ".spotifycdn.com"];
   const COVER_SIZE = 128;
-  const COVER_MAX_BYTES = 48 * 1024;
+  const COVER_MAX_BYTES = 40 * 1024;
   const COVER_QUALITY = 0.85;
   const ID_RE = /^[A-Za-z0-9]+$/;
 
@@ -203,6 +203,16 @@
     const withUrl = images.filter(function (im) { return im && typeof im.url === "string" && im.url !== ""; });
     const pick = withUrl.find(function (im) { return im.label === "standard"; }) || withUrl[0];
     return pick ? imageUrl(pick.url) : null;
+  }
+
+  // Fetches a cover picture and returns its response. The fetch follows
+  // redirects, so the address it ended at must again be an https address on an
+  // allowed image host; anything else is a failure.
+  async function fetchCoverResponse(fetchFn, address, signal) {
+    const resp = await fetchFn(address, { signal: signal, credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!resp || !resp.ok) throw new Error("fetch failed");
+    if (typeof resp.url !== "string" || imageUrl(resp.url) === null) throw new Error("fetch failed");
+    return resp;
   }
 
   // The side of the centred square of a w x h image, and where it starts.
@@ -445,7 +455,7 @@
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout,
-    imageUrl, coverUrl, centreSquare, toBase64, coverMap,
+    imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
@@ -704,8 +714,7 @@
       const ctl = typeof AbortController === "function" ? new AbortController() : null;
       try {
         return await withTimeout((async function () {
-          const resp = await fetch(address, { signal: ctl ? ctl.signal : undefined, credentials: "omit", referrerPolicy: "no-referrer" });
-          if (!resp.ok) throw new Error("fetch failed");
+          const resp = await fetchCoverResponse(fetch, address, ctl ? ctl.signal : undefined);
           const bmp = await createImageBitmap(await resp.blob());
           try {
             const sq = centreSquare(bmp.width, bmp.height);
