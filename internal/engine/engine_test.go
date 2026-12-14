@@ -68,6 +68,8 @@ type fakePlayer struct {
 	queueRev uint8
 	list     protocol.List
 	listReqs []protocol.ListRequest
+	covers   protocol.CoverAnswer
+	coverReq []protocol.ListRequest
 	appID    string
 }
 
@@ -83,6 +85,8 @@ type fakeCovers struct {
 	slotCalls int
 	lastCover []byte
 	lastGen   uint64
+	placed    [][]byte
+	placeMap  map[string]byte // file per picture for Place; a missing picture gets 0
 }
 
 func (c *fakeCovers) EnsurePool() (int, error) { return c.created, c.poolErr }
@@ -91,6 +95,10 @@ func (c *fakeCovers) OnHello(nonce uint32, sawPool bool) {
 }
 func (c *fakeCovers) NeedsReload() bool { return c.reload }
 func (c *fakeCovers) Err() error        { err := c.err; c.err = nil; return err }
+func (c *fakeCovers) Place(cover []byte) byte {
+	c.placed = append(c.placed, cover)
+	return c.placeMap[string(cover)]
+}
 func (c *fakeCovers) Slot(cover []byte, gen uint64) byte {
 	c.slotCalls++
 	c.lastCover, c.lastGen = cover, gen
@@ -108,6 +116,12 @@ func (p *fakePlayer) List(req protocol.ListRequest) protocol.List {
 	l := p.list
 	l.Kind, l.Item, l.Offset = req.Kind, req.Item, req.Offset
 	return l
+}
+func (p *fakePlayer) Covers(req protocol.ListRequest) protocol.CoverAnswer {
+	p.coverReq = append(p.coverReq, req)
+	a := p.covers
+	a.Offset = req.Offset
+	return a
 }
 func (p *fakePlayer) AppID() string           { return p.appID }
 func (p *fakePlayer) Cover() ([]byte, uint64) { return p.cover, p.coverGen }
@@ -1803,5 +1817,68 @@ func TestEngineNoPlayerAnswersListNone(t *testing.T) {
 	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListIndex, Status: protocol.ListNone, Offset: 5})
 	if !bytes.Equal(r.slotBytes(1), want[0]) {
 		t.Fatal("expected a none answer echoing the request")
+	}
+}
+
+func TestEngineAnswersACoversRequestWithPoolFiles(t *testing.T) {
+	r := newRig(t)
+	r.covers.placeMap = map[string]byte{"one": 7, "two": 9}
+	r.player.covers = protocol.CoverAnswer{Status: protocol.ListOK, Rev: 4, Pending: 3,
+		Covers: [][]byte{[]byte("one"), nil, []byte("two"), []byte("unplaceable")}}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Offset: 40}
+	r.see(win1, listRequestPx(1, req))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListOK, Rev: 4,
+		Offset: 40, Total: 3, Covers: []byte{7, 0, 9, 0}})
+	if len(want) != 1 || !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the covers answer is not in slot 1")
+	}
+	if len(r.player.coverReq) != 1 || r.player.coverReq[0] != req || len(r.player.listReqs) != 0 {
+		t.Fatalf("player asked %+v (lists %+v)", r.player.coverReq, r.player.listReqs)
+	}
+	if r.logged("slot=1 kind=list") != 1 {
+		t.Fatalf("log: %q", r.logs)
+	}
+	if r.e.highest != 1 || r.e.pending != nil {
+		t.Fatalf("highest %d pending %v", r.e.highest, r.e.pending)
+	}
+}
+
+func TestEngineCoversAreZeroWhenTheStoreIsOff(t *testing.T) {
+	r := newRig(t)
+	r.covers.poolErr = errors.New("disk full") // covers are off for this link
+	r.player.covers = protocol.CoverAnswer{Status: protocol.ListOK, Rev: 4, Pending: 1,
+		Covers: [][]byte{[]byte("one"), []byte("two")}}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4}))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListOK, Rev: 4,
+		Total: 1, Covers: []byte{0, 0}})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("expected two zero bytes with the pending count")
+	}
+	if len(r.covers.placed) != 0 {
+		t.Fatal("a cover was placed with covers off")
+	}
+}
+
+func TestEngineCoversStale(t *testing.T) {
+	r := newRig(t)
+	r.player.covers = protocol.CoverAnswer{Status: protocol.ListStale, Rev: 5}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Offset: 2}))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListStale, Rev: 5, Offset: 2})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("expected a stale answer with no rows")
+	}
+}
+
+func TestEngineCoversWithoutAPlayerAnswerNone(t *testing.T) {
+	r := newRig(t)
+	r.e.d.Player = nil
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Offset: 2}))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListNone, Offset: 2})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("expected a none answer without a player")
 	}
 }

@@ -126,6 +126,11 @@ func (p *player) List(req protocol.ListRequest) protocol.List {
 	return protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
 }
 
+// Covers has no source here either: the system media session has no library.
+func (p *player) Covers(req protocol.ListRequest) protocol.CoverAnswer {
+	return protocol.CoverAnswer{Status: protocol.ListNone, Offset: req.Offset}
+}
+
 // AppID is the selected session's app id, published with the snapshot.
 func (p *player) AppID() string {
 	p.mu.Lock()

@@ -30,6 +30,12 @@ type Player interface {
 	// there are no rows when there are none. A source without a library
 	// answers ListNone. It never blocks.
 	List(req protocol.ListRequest) protocol.List
+	// Covers answers a run of library rows' covers: for each row from
+	// req.Offset on, the prepared cover (the bytes art.Prepare makes), or nil
+	// when there is none yet or never. Pending counts the rows still being
+	// fetched. Status and Rev follow List's rules. A source without a library
+	// answers ListNone. It never blocks.
+	Covers(req protocol.ListRequest) protocol.CoverAnswer
 	// AppID is the app id of the session this player follows, empty when
 	// there is none. It never blocks.
 	AppID() string

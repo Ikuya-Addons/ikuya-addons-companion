@@ -93,6 +93,8 @@ type Covers interface {
 	NeedsReload() bool
 	// Slot takes the cover as the player hands it out: see art.Prepare.
 	Slot(cover []byte, gen uint64) byte
+	// Place takes a prepared cover for a library row: see art.Store.Place.
+	Place(cover []byte) byte
 	Err() error
 }
 

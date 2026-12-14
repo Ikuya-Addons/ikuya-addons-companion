@@ -131,14 +131,19 @@ func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
 
 // serveList answers a library request at once with whatever the player makes
 // of it; without a player the answer is "none". Like the queue it leaves the
-// state sender alone.
+// state sender alone. A covers request is answered the same way, with each
+// returned picture turned into a pool file number.
 func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	if now.Before(p.retryAt) {
 		return
 	}
 	req := *p.list
 	l := protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
-	if e.player != nil {
+	switch {
+	case e.player == nil:
+	case req.Kind == protocol.ListCovers:
+		l = e.coversList(req)
+	default:
 		l = e.player.List(req)
 	}
 	body := protocol.EncodeList(l)
@@ -148,6 +153,23 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		return
 	}
 	e.sideAnswered(p, protocol.MsgList, body, "list")
+}
+
+// coversList asks the player for a run of row covers and gives each its pool
+// file. Without a cover store (or when the game cannot see the pool, which
+// Place answers with 0) every byte is 0, and the pending count is still sent.
+func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
+	a := e.player.Covers(req)
+	l := protocol.List{Kind: protocol.ListCovers, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
+	l.Covers = make([]byte, len(a.Covers))
+	if e.covers != nil {
+		for i, c := range a.Covers {
+			if c != nil {
+				l.Covers[i] = e.covers.Place(c)
+			}
+		}
+	}
+	return l
 }
 
 // sideAnswered closes a request answered beside the state: every slot the

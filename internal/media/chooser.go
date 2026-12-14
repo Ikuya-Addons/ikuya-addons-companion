@@ -83,8 +83,11 @@ func (c *chooser) active() Player {
 func (c *chooser) State(now time.Time) protocol.State          { return c.active().State(now) }
 func (c *chooser) Queue() ([]protocol.QueueTrack, uint8)       { return c.active().Queue() }
 func (c *chooser) List(req protocol.ListRequest) protocol.List { return c.active().List(req) }
-func (c *chooser) AppID() string                               { return c.active().AppID() }
-func (c *chooser) Changes() <-chan struct{}                    { return c.changes }
+func (c *chooser) Covers(req protocol.ListRequest) protocol.CoverAnswer {
+	return c.active().Covers(req)
+}
+func (c *chooser) AppID() string            { return c.active().AppID() }
+func (c *chooser) Changes() <-chan struct{} { return c.changes }
 
 func (c *chooser) Do(cmd protocol.Command) error {
 	if cmd.ID == protocol.CmdLike && !c.extActive() {

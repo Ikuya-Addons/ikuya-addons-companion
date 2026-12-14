@@ -31,6 +31,9 @@ func (f *fakeSrc) Queue() ([]protocol.QueueTrack, uint8) { return f.queue, f.rev
 func (f *fakeSrc) List(req protocol.ListRequest) protocol.List {
 	return protocol.List{Kind: req.Kind, Status: protocol.ListOK, Item: req.Item, Offset: req.Offset, Total: f.listTotal}
 }
+func (f *fakeSrc) Covers(req protocol.ListRequest) protocol.CoverAnswer {
+	return protocol.CoverAnswer{Status: protocol.ListOK, Offset: req.Offset, Pending: f.listTotal}
+}
 func (f *fakeSrc) AppID() string               { return f.appID }
 func (f *fakeSrc) Changes() <-chan struct{}    { return f.ch }
 func (f *fakeSrc) Close() error                { f.closed++; return nil }
@@ -264,6 +267,9 @@ func TestChooserListAndPlayList(t *testing.T) {
 	on = true
 	if l := c.List(req); l.Total != 2 {
 		t.Fatalf("list from the extension: %+v", l)
+	}
+	if a := c.Covers(protocol.ListRequest{Kind: protocol.ListCovers, Offset: 3}); a.Pending != 2 || a.Offset != 3 {
+		t.Fatalf("covers from the extension: %+v", a)
 	}
 	if err := c.Do(play); err != nil || len(ext.cmds) != 1 {
 		t.Fatalf("play-list on ext: err=%v cmds=%d", err, len(ext.cmds))
