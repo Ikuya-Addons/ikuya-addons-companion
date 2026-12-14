@@ -943,3 +943,33 @@ func TestCloseStopsEverything(t *testing.T) {
 		t.Fatalf("goroutines: %d before, %d after\n%s", before, after, buf[:runtime.Stack(buf, true)])
 	}
 }
+
+// A connected extension that has nothing to say (Spotify slows a hidden
+// window's timers) is kept as long as its pongs come back, and dropped once
+// they stop.
+func TestSilentPeerIsKeptWhileItAnswersPings(t *testing.T) {
+	wasIdle, wasPing := idleTimeout, pingEvery
+	idleTimeout, pingEvery = 300*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { idleTimeout, pingEvery = wasIdle, wasPing })
+
+	ts := startTest(t)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	waitUntil(t, p.Connected, "connected")
+	pings := 0
+	for end := time.Now().Add(time.Second); time.Now().Before(end); {
+		b0, payload, err := c.read()
+		if err != nil {
+			t.Fatalf("dropped after %d pings: %v", pings, err)
+		}
+		if b0 == 0x80|opPing {
+			pings++
+			c.send(frame(0x80|opPong, true, payload))
+		}
+	}
+	if pings < 5 || !p.Connected() {
+		t.Fatalf("after a silent second: %d pings, connected %v", pings, p.Connected())
+	}
+	// No more pongs: the silence limit ends it.
+	waitUntil(t, func() bool { return !p.Connected() }, "dropped once the pongs stop")
+}

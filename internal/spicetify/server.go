@@ -29,9 +29,15 @@ const (
 // so tests can shorten it.
 var helloTimeout = 5 * time.Second
 
-// idleTimeout is how long a paired connection may stay silent. The extension
-// sends its state at least every five seconds, playing or not.
+// idleTimeout is how long a paired connection may stay silent. The companion
+// pings every pingEvery and the peer's pong counts, so only a dead peer is
+// silent this long. The extension's own messages cannot be relied on for
+// this: a Spotify window that is minimised or covered has its timers slowed
+// to about one a minute, which once dropped a healthy connection every time.
 var idleTimeout = 30 * time.Second
+
+// pingEvery is how often a paired connection is pinged.
+var pingEvery = 10 * time.Second
 
 // Options configures Start.
 type Options struct {
@@ -313,11 +319,27 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.src.detach(sess)
 		sess.failAll(errDisconnected)
 	}()
+	s.logf("spicetify: extension connected")
+	stopPings := make(chan struct{})
+	defer close(stopPings)
+	go func() {
+		t := time.NewTicker(pingEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-stopPings:
+				return
+			case <-t.C:
+				if conn.Ping() != nil {
+					return
+				}
+			}
+		}
+	}()
 	for {
-		// The extension resends its state every few seconds, so a long
-		// silence means a dead peer, which is dropped rather than kept.
-		text, err := conn.ReadText(time.Now().Add(idleTimeout))
+		text, err := conn.ReadTextIdle(idleTimeout)
 		if err != nil {
+			s.logf("spicetify: extension disconnected: %v", err)
 			return
 		}
 		s.dispatch(sess, text)
@@ -449,5 +471,12 @@ func (s *Server) dispatch(sess *session, text string) {
 		if id, ok, reason, err := parseAck(text); err == nil {
 			sess.resolve(id, ok, reason)
 		}
+	}
+}
+
+// logf writes a rare event to the log, when there is one.
+func (s *Server) logf(format string, args ...any) {
+	if s.o.Log != nil {
+		s.o.Log(format, args...)
 	}
 }

@@ -155,6 +155,23 @@ func hasToken(h http.Header, name, token string) bool {
 // answered and pongs dropped on the way. A close frame is echoed and reported
 // as io.EOF. Any error, including a timeout, closes the connection.
 func (c *Conn) ReadText(deadline time.Time) (string, error) {
+	return c.readText(deadline, 0)
+}
+
+// ReadTextIdle is ReadText with a limit on silence instead of on the whole
+// message: every frame that arrives, a pong included, allows idle more. With
+// Ping sent now and then, a peer that is alive but has nothing to say is kept.
+func (c *Conn) ReadTextIdle(idle time.Duration) (string, error) {
+	return c.readText(time.Now().Add(idle), idle)
+}
+
+// Ping sends a ping frame. The peer's WebSocket layer answers with a pong by
+// itself, whatever its script is doing.
+func (c *Conn) Ping() error {
+	return c.writeFrame(opPing, "")
+}
+
+func (c *Conn) readText(deadline time.Time, idle time.Duration) (string, error) {
 	if err := c.nc.SetReadDeadline(deadline); err != nil {
 		_ = c.Close()
 		return "", err
@@ -163,6 +180,9 @@ func (c *Conn) ReadText(deadline time.Time) (string, error) {
 	inMessage := false
 	for {
 		fin, op, payload, err := c.readFrame(MaxMessage - len(msg))
+		if err == nil && idle > 0 {
+			err = c.nc.SetReadDeadline(time.Now().Add(idle))
+		}
 		if err != nil {
 			return "", c.fail(err)
 		}
