@@ -3,8 +3,8 @@
 // WoWify shows your music inside World of Warcraft: Forever. For Spotify the
 // companion app can read the Windows media session, which works without this
 // file. This extension adds what Windows does not expose: liking the current
-// track, listing the upcoming queue, and browsing and starting your playlists
-// and albums.
+// track, listing the upcoming queue and editing it, setting Spotify's volume,
+// and browsing and starting your playlists and albums.
 //
 // What it does
 //   - Connects to the WoWify companion on this PC, only to ws://127.0.0.1:<port>
@@ -29,7 +29,7 @@
 //     track by address, then seek into it; answered at once, finished in the
 //     background), queueTrack (add one track to the queue), setVolume (set
 //     Spotify's volume) and queueEdit (remove, play now, move or clear queued
-//     songs). playTrack and queueTrack happen only in a Listen Along session.
+//     songs; clear removes only the songs you queued yourself). playTrack and queueTrack happen only in a Listen Along session.
 //     The volume changes and the queue is edited only when you ask from the
 //     game; a queue edit is refused unless the song at that position is still
 //     the one the game showed. Anything else is refused.
@@ -104,13 +104,18 @@
         queue: !!c.queue,
         playTrack: !!c.playTrack,
         queueTrack: !!c.queueTrack,
-        volume: !!c.volume,
+        volume: false,
         queueEdit: !!c.queueEdit,
       },
     };
+    // The volume is offered only together with a level: a state that says
+    // the volume can be set without saying what it is would show 0.
     if (c.volume) {
       const level = volumeLevel(d.volume);
-      if (level !== null) msg.volume = level;
+      if (level !== null) {
+        msg.volume = level;
+        msg.can.volume = true;
+      }
     }
     if (track) msg.track = track;
     return msg;
@@ -612,12 +617,28 @@
     return null;
   }
 
+  const QUEUE_SETTLE_MS = 300; // Spotify applies an edit a moment later
+
+  // True when two row lists name the same songs in the same order, from the
+  // same source (user queue or context).
+  function sameRows(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].uri !== b[i].uri || a[i].uid !== b[i].uid || a[i].queued !== b[i].queued) return false;
+    }
+    return true;
+  }
+
   // Edits the queue through Spicetify's calls. S is the Spicetify object,
   // readRows() the current rows from trimQueue (fresh, or null when they cannot
-  // be read) and call(fn) runs one Spotify call with a time limit. run(v)
-  // resolves to null on success or the refusal text; a call that throws rejects.
+  // be read), call(fn) runs one Spotify call with a time limit and sleep(ms)
+  // waits (defaults to a timer). run(v) resolves to null on success or the
+  // refusal text; a call that throws rejects. "unchanged" means Spotify took
+  // the call but the queue read again after a moment is the one before;
+  // "lost" means a song taken out for a move could not be put back.
   // UNVERIFIED: every call below. Assumed shapes are noted at each one.
-  function createQueueEditor(S, readRows, call) {
+  function createQueueEditor(S, readRows, call, sleep) {
+    const wait = sleep || function (n) { return new Promise(function (r) { setTimeout(r, n); }); };
     function pa() { return (S && S.Platform && S.Platform.PlayerAPI) || null; }
     function player(name) {
       const p = pa();
@@ -629,6 +650,14 @@
     function remover() {
       if (S && typeof S.removeFromQueue === "function") return function (items) { return S.removeFromQueue(items); };
       return player("removeFromQueue");
+    }
+
+    // null when the queue read again differs from before (or cannot be read,
+    // which is not evidence of a refusal), else "unchanged".
+    async function settled(before) {
+      await wait(QUEUE_SETTLE_MS);
+      const now = readRows();
+      return now && sameRows(before, now) ? "unchanged" : null;
     }
 
     async function run(v) {
@@ -649,21 +678,16 @@
       const row = rows[v.index];
       if (v.op === "remove") {
         await call(function () { return rm([ident(row)]); });
-        return null;
+        return settled(rows);
       }
       if (v.op === "jump") {
         // UNVERIFIED: PlayerAPI.skipTo({uri, uid}) plays that queue entry now.
+        // There is no fallback: removing the rows before it would also remove
+        // songs that come from the playing context.
         const skip = player("skipTo");
-        if (skip) {
-          await call(function () { return skip(ident(row)); });
-          return null;
-        }
-        // Without it: remove what comes before, then next. UNVERIFIED: removing
-        // next-from-context entries works and next then plays the entry.
-        if (typeof S.Player !== "object" || !S.Player || typeof S.Player.next !== "function") return "unavailable";
-        if (v.index > 0) await call(function () { return rm(rows.slice(0, v.index).map(ident)); });
-        await call(function () { return S.Player.next(); });
-        return null;
+        if (!skip) return "unavailable";
+        await call(function () { return skip(ident(row)); });
+        return settled(rows);
       }
       // move: the song goes before the row now at v.to when moving up, after it
       // when moving down.
@@ -672,14 +696,27 @@
       const reorder = player("reorderQueue");
       if (reorder) {
         await call(function () { return reorder([ident(row)], where); });
-        return null;
+        return settled(rows);
       }
       // UNVERIFIED: PlayerAPI.insertIntoQueue([{uri}], {before|after: {uri, uid}}).
       const insert = player("insertIntoQueue");
       if (!insert) return "unavailable";
       await call(function () { return rm([ident(row)]); });
-      await call(function () { return insert([{ uri: row.uri }], where); });
-      return null;
+      try {
+        await call(function () { return insert([{ uri: row.uri }], where); });
+      } catch (e) {
+        // Put the song back where it was: after the row above it, else before
+        // the row below it. One retry; if that fails too, it is gone.
+        const back = v.index > 0 ? { after: ident(rows[v.index - 1]) } : { before: ident(rows[v.index + 1]) };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            await call(function () { return insert([{ uri: row.uri }], back); });
+            return "failed";
+          } catch (e2) { /* try once more */ }
+        }
+        return "lost";
+      }
+      return settled(rows);
     }
 
     return { available: function () { return remover() !== null; }, run: run };
