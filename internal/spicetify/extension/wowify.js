@@ -8,16 +8,22 @@
 //
 // What it does
 //   - Connects to the WoWify companion on this PC, only to ws://127.0.0.1:<port>
-//     (ports 47611 to 47615). It makes no other network request.
+//     (ports 47611 to 47615). Its only other network request is reading
+//     playlist covers, below.
 //   - Sends the current track (title, artist, album), play state, position,
 //     shuffle, repeat, whether it is liked, and the next 20 queued tracks
 //     (title, artist, length).
 //   - Sends the names of your playlists and albums, how many songs the
-//     playlists hold, and, when asked, a page of songs of one of them.
-//   - Runs exactly ten commands the companion can ask for: play, pause,
+//     playlists hold, whether a playlist has a cover picture, and, when asked,
+//     a page of songs of one of them or a small copy of a playlist's cover.
+//   - Reads playlist cover pictures from Spotify's own image servers (hosts
+//     ending in .scdn.co or .spotifycdn.com) and nowhere else, only for
+//     playlists it has listed, and shrinks them to 128 x 128 pixels.
+//   - Runs exactly eleven commands the companion can ask for: play, pause,
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
-//     of a listed playlist or album) and playList (start a listed playlist
-//     or album). Anything else is refused.
+//     of a listed playlist or album), playList (start a listed playlist
+//     or album) and cover (a listed playlist's picture). Anything else is
+//     refused.
 //   - Pairs once: you type the code shown in the companion window, and it keeps
 //     the token it gets back in Spicetify.LocalStorage under "wowify:token".
 //
@@ -153,6 +159,80 @@
     return text(first.name || (first.profile && first.profile.name));
   }
 
+  // ---- Cover helpers ----
+  // Playlist covers are read only from Spotify's own image servers.
+
+  const SCHEME = "https" + ":" + "//";
+  const IMAGE_HOSTS = [".scdn.co", ".spotifycdn.com"];
+  const COVER_SIZE = 128;
+  const COVER_MAX_BYTES = 48 * 1024;
+  const COVER_QUALITY = 0.85;
+  const ID_RE = /^[A-Za-z0-9]+$/;
+
+  // An image address as an https address on a Spotify image host, or null.
+  // Accepted: spotify:image:<id>, spotify:mosaic:<a>:<b>:<c>:<d>, and an
+  // https address whose host ends in .scdn.co or .spotifycdn.com.
+  function imageUrl(addr) {
+    const a = text(addr);
+    let built = null;
+    if (a.indexOf("spotify:image:") === 0) {
+      const id = a.slice("spotify:image:".length);
+      if (!ID_RE.test(id)) return null;
+      built = SCHEME + "i.scdn.co/image/" + id;
+    } else if (a.indexOf("spotify:mosaic:") === 0) {
+      const parts = a.slice("spotify:mosaic:".length).split(":");
+      if (parts.length !== 4 || !parts.every(function (p) { return ID_RE.test(p); })) return null;
+      built = SCHEME + "mosaic.scdn.co/300/" + parts.join("");
+    } else if (a.slice(0, 6).toLowerCase() === "https:") {
+      built = a;
+    } else {
+      return null;
+    }
+    let u;
+    try { u = new URL(built); } catch (e) { return null; }
+    if (u.protocol !== "https:" || u.username || u.password) return null;
+    const host = u.hostname.toLowerCase();
+    if (!IMAGE_HOSTS.some(function (s) { return host.length > s.length && host.endsWith(s); })) return null;
+    return u.href;
+  }
+
+  // The https address of a playlist's picture from its images array: the entry
+  // labelled "standard" when it has one, else the first entry with an address.
+  // Null when there is none the extension may fetch.
+  function coverUrl(images) {
+    if (!Array.isArray(images)) return null;
+    const withUrl = images.filter(function (im) { return im && typeof im.url === "string" && im.url !== ""; });
+    const pick = withUrl.find(function (im) { return im.label === "standard"; }) || withUrl[0];
+    return pick ? imageUrl(pick.url) : null;
+  }
+
+  // The side of the centred square of a w x h image, and where it starts.
+  function centreSquare(w, h) {
+    const size = Math.min(w, h);
+    return { sx: Math.floor((w - size) / 2), sy: Math.floor((h - size) / 2), size: size };
+  }
+
+  // Base64 of bytes, built in chunks so a large array cannot overflow the stack.
+  function toBase64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray ? bytes.subarray(i, i + 0x8000) : bytes.slice(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  // The cover addresses of the items that were sent with art: {uri: address}.
+  // Items here are the builders' output; sent is what assembleLibrary kept.
+  function coverMap(candidates, sent) {
+    const keep = {};
+    for (const it of sent || []) if (it.art) keep[it.uri] = true;
+    const out = {};
+    for (const it of candidates || []) {
+      if (it && it.cover && keep[it.uri]) out[it.uri] = it.cover;
+    }
+    return out;
+  }
+
   // The rootlist flattened depth first: only playlists, folders walked through.
   function flattenRootlist(items, depth) {
     const out = [];
@@ -162,7 +242,10 @@
       if (it.type === "folder") {
         for (const p of flattenRootlist(it.items, (depth || 0) + 1)) out.push(p);
       } else if (it.type === "playlist" && text(it.uri)) {
-        out.push({ name: text(it.name), uri: text(it.uri), count: ms(it.totalLength) });
+        const p = { name: text(it.name), uri: text(it.uri), count: ms(it.totalLength) };
+        const cover = coverUrl(it.images);
+        if (cover) p.cover = cover;
+        out.push(p);
       }
     }
     return out;
@@ -179,13 +262,16 @@
     }
     list.sort(function (a, b) { return b.t - a.t; });
     return list.slice(0, n === undefined ? 5 : n).map(function (e) {
-      return {
+      const r = {
         kind: "recent",
         name: text(e.it.name),
         sub: e.it.type === "album" ? firstArtist(e.it) : "",
         count: e.it.type === "playlist" ? ms(e.it.totalLength) : 0,
         uri: text(e.it.uri),
       };
+      const cover = e.it.type === "playlist" ? coverUrl(e.it.images) : null;
+      if (cover) r.cover = cover;
+      return r;
     });
   }
 
@@ -200,7 +286,9 @@
 
   function playlistItems(rootItems) {
     return flattenRootlist(rootItems).map(function (p) {
-      return { kind: "playlist", name: p.name, sub: "", count: p.count, uri: p.uri };
+      const r = { kind: "playlist", name: p.name, sub: "", count: p.count, uri: p.uri };
+      if (p.cover) r.cover = p.cover;
+      return r;
     });
   }
 
@@ -236,6 +324,7 @@
         count: ms(it.count),
         uri: text(it.uri),
       };
+      if (it.cover) clipped.art = true;
       const add = byteLen(JSON.stringify(clipped)) + (items.length ? 1 : 0);
       if (size + add >= MAX_LIBRARY_BYTES) break;
       size += add;
@@ -324,6 +413,11 @@
     if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
     const known = (libraryItems || []).some(function (it) { return it.uri === arg.uri; });
     if (!known) return { ok: false, error: "unknown list" };
+    if (name === "cover") {
+      const item = (libraryItems || []).find(function (it) { return it.uri === arg.uri; });
+      if (!item.art) return { ok: false, error: "no cover" };
+      return { ok: true, uri: arg.uri };
+    }
     if (name === "tracks") {
       const offset = wholeArg(arg.offset, 0);
       const limit = wholeArg(arg.limit, 10);
@@ -352,7 +446,8 @@
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, playlistItems, likedItem,
     assembleLibrary, libraryKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout,
-    MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES,
+    imageUrl, coverUrl, centreSquare, toBase64, coverMap,
+    MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
   if (typeof Spicetify === "undefined") return;
@@ -468,6 +563,7 @@
     const MAX_PAGES = 5;
     let libItems = null; // the items of the last library message sent on this connection
     let libKey = null;
+    let libCovers = {}; // uri -> https image address of the items sent with art; never sent anywhere
     let libGen = 0; // bumps on connect and disconnect, so a stale read is dropped
     let libRunning = -1;
     const lastSections = {}; // last good read of each section, kept for when a read fails
@@ -524,16 +620,22 @@
           if (!r) throw new Error("no tracks");
           return ms(r.totalLength);
         }) : null;
+        const recent = recentItems(contents);
+        const lists = rootlist ? playlistItems(rootlist) : null;
         const items = assembleLibrary(
-          recentItems(contents),
+          recent,
           likedTotal === null ? null : likedItem(likedTotal, user),
-          rootlist ? playlistItems(rootlist) : null,
+          lists,
           contents ? albumItems(contents) : null
         );
         if (gen !== libGen || !connected || items.length === 0) return;
         const key = libraryKey(items);
         if (!force && key === libKey) return;
-        if (send({ type: "library", items: items })) { libItems = items; libKey = key; }
+        if (send({ type: "library", items: items })) {
+          libItems = items;
+          libKey = key;
+          libCovers = coverMap([].concat(recent, lists || []), items);
+        }
       } catch (e) {
         /* a failed read is retried at the next interval */
       } finally {
@@ -594,6 +696,53 @@
       send(ack);
     }
 
+    // A playlist's picture, shrunk to a small square JPEG. Throws a short
+    // reason on failure; never touches state, queue, library or tracks.
+    async function makeCover(address) {
+      if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") {
+        throw new Error("images unavailable");
+      }
+      const ctl = typeof AbortController === "function" ? new AbortController() : null;
+      try {
+        return await withTimeout((async function () {
+          const resp = await fetch(address, { signal: ctl ? ctl.signal : undefined, credentials: "omit", referrerPolicy: "no-referrer" });
+          if (!resp.ok) throw new Error("fetch failed");
+          const bmp = await createImageBitmap(await resp.blob());
+          try {
+            const sq = centreSquare(bmp.width, bmp.height);
+            if (!(sq.size > 0)) throw new Error("empty image");
+            const canvas = new OffscreenCanvas(COVER_SIZE, COVER_SIZE);
+            const g = canvas.getContext("2d");
+            if (!g) throw new Error("no canvas");
+            g.drawImage(bmp, sq.sx, sq.sy, sq.size, sq.size, 0, 0, COVER_SIZE, COVER_SIZE);
+            const out = await canvas.convertToBlob({ type: "image/jpeg", quality: COVER_QUALITY });
+            if (out.size > COVER_MAX_BYTES) throw new Error("cover too large");
+            return toBase64(new Uint8Array(await out.arrayBuffer()));
+          } finally {
+            if (typeof bmp.close === "function") bmp.close();
+          }
+        })(), API_TIMEOUT_MS);
+      } catch (e) {
+        if (ctl) { try { ctl.abort(); } catch (e2) { /* nothing to abort */ } }
+        throw e;
+      }
+    }
+
+    async function onCoverCommand(m) {
+      let err = null;
+      let image = null;
+      try {
+        const v = validateListArg("cover", m.arg, libItems);
+        if (!v.ok) err = v.error;
+        else if (!libCovers[v.uri]) err = "no cover";
+        else image = await makeCover(libCovers[v.uri]);
+      } catch (e) {
+        err = e && /^(images unavailable|cover too large|fetch failed|empty image|no canvas|timeout)$/.test(e.message) ? e.message : "failed";
+      }
+      if (image !== null && send({ type: "cover", id: m.id, image: image })) return;
+      send({ type: "ack", id: m.id, ok: false, error: err || "failed" });
+    }
+
     // ---- Commands ----
     function runCommand(name, arg) {
       switch (name) {
@@ -626,6 +775,7 @@
 
     function onCommand(m) {
       if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
+      if (m.name === "cover") { onCoverCommand(m); return; }
       let err;
       try {
         err = runCommand(m.name, m.arg);
