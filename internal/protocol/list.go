@@ -23,6 +23,11 @@ const (
 	ListSearch       byte = 4
 	ListSearchTracks byte = 5
 	ListSearchCovers byte = 6
+
+	// SearchWithCovers, as the item of a ListSearch request, says the game
+	// wants the rows' covers with them: the answer then names the cover files
+	// that are ready, and no separate covers request is needed for those.
+	SearchWithCovers uint16 = 1
 )
 
 // List statuses.
@@ -107,6 +112,10 @@ type List struct {
 	// index row, nil for none, in the order of Index. The engine turns each into
 	// IndexRow.Art; it is never encoded.
 	IndexCovers [][]byte
+	// CoversPending is for a player to hand the engine with IndexCovers: how
+	// many of the rows' covers are wanted and still being fetched. It is never
+	// encoded.
+	CoversPending uint16
 }
 
 // CoverAnswer is what a player says to a covers request: the rows' prepared

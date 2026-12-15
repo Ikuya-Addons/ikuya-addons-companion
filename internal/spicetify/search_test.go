@@ -603,6 +603,25 @@ func searchCoversReq(rev byte, offset uint16) protocol.ListRequest {
 	return protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: rev, Offset: offset}
 }
 
+func TestSearchRowsAskedWithCoversCarryThemOnceFetched(t *testing.T) {
+	ts, c, p := searchUp(t)
+	rev := resultsFor(t, ts, c, p, "covers", artResults()...)
+	with := searchReq(protocol.ListSearch, rev, protocol.SearchWithCovers, 0)
+	l := p.List(with)
+	if l.Item != protocol.SearchWithCovers || l.CoversPending != 6 || slices.ContainsFunc(l.IndexCovers, func(b []byte) bool { return b != nil }) {
+		t.Fatalf("first rows: item %d, %d covers pending", l.Item, l.CoversPending)
+	}
+	for n := range 6 {
+		m := recvCmd(t, c, "cover")
+		c.sendJSON(coverReply(m["id"], jpegB64(t, uint8(20+n))))
+	}
+	waitUntil(t, func() bool { return p.List(with).CoversPending == 0 }, "covers with the rows")
+	l = p.List(with)
+	if len(l.IndexCovers[0]) != art.SheetBytes || l.IndexCovers[1] != nil || len(l.IndexCovers[19]) != art.SheetBytes {
+		t.Fatal("the rows do not carry their sheets")
+	}
+}
+
 func TestSearchCoversAreFetchedWhenResultsArriveAndHaveTheirOwnSheets(t *testing.T) {
 	ts, c, p := searchUp(t)
 	// A library with covers, all fetched, first.

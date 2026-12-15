@@ -313,6 +313,9 @@ func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protoco
 	switch req.Kind {
 	case protocol.ListSearch:
 		out.Total = protocol.ClampU16(len(set.items))
+		if req.Item == protocol.SearchWithCovers {
+			set.asked = true // the game wants the covers with the rows
+		}
 		if int(req.Offset) > len(set.items) {
 			out.Status = protocol.ListFailed
 			return out
@@ -322,9 +325,15 @@ func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protoco
 			out.Index = append(out.Index, protocol.IndexRow{Kind: it.kind, Name: it.name, Sub: it.sub, Count: it.count})
 			var sheet []byte
 			if set.asked {
-				sheet, _ = s.searchSheetFor(set, i)
+				var pending bool
+				if sheet, pending = s.searchSheetFor(set, i); pending {
+					out.CoversPending++
+				}
 			}
 			out.IndexCovers = append(out.IndexCovers, sheet)
+		}
+		if out.CoversPending > 0 {
+			s.startSearchCovers(s.sess, set)
 		}
 	case protocol.ListSearchTracks:
 		if int(req.Item) >= len(set.items) {

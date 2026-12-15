@@ -132,8 +132,11 @@ func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
 	e.sideAnswered(p, protocol.MsgQueue, body, "queue")
 }
 
-// serveList answers a library request at once with whatever the player makes
-// of it; without a player the answer is "none". Like the queue it leaves the
+// serveList answers a library request with whatever the player makes of it;
+// without a player the answer is "none". An answer that would say "loading",
+// or whose covers are still being fetched, is held for up to ListWait first:
+// the game reads the answer at a fixed moment after asking, so the wait costs
+// it nothing and saves it a second request. Like the queue it leaves the
 // state sender alone. A covers request is answered the same way, with each
 // returned picture turned into a pool file number.
 func (e *Engine) serveList(p *pendingRequest, now time.Time) {
@@ -146,10 +149,16 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	case e.player == nil:
 	case req.Kind == protocol.ListCovers || req.Kind == protocol.ListSearchCovers:
 		l = e.coversList(req)
+		if l.Status == protocol.ListOK && l.Total > 0 && now.Sub(p.first) < ListWait {
+			return // covers still being fetched may be here within a tick or two
+		}
 	default:
 		l = e.player.List(req)
 		if waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
 			return // the page may arrive within a tick or two: ask again then
+		}
+		if l.Status == protocol.ListOK && l.CoversPending > 0 && now.Sub(p.first) < ListWait {
+			return // so may the rows' covers, when the game asked for them with the rows
 		}
 		e.placeIndexCovers(&l)
 	}

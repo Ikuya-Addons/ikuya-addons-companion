@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1850,12 +1851,18 @@ func TestEngineAnswersACoversRequestWithPoolFiles(t *testing.T) {
 	r.link(nonceA)
 	req := protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Offset: 40}
 	r.see(win1, listRequestPx(1, req))
+	// Covers are still being fetched: the answer is held for them, then sent.
+	if r.written(1) {
+		t.Fatal("answered before the wait for pending covers was over")
+	}
+	r.advance(ListWait)
+	r.e.Tick()
 	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListOK, Rev: 4,
 		Offset: 40, Total: 3, Covers: []byte{7, 0, 9, 0}})
 	if len(want) != 1 || !bytes.Equal(r.slotBytes(1), want[0]) {
 		t.Fatal("the covers answer is not in slot 1")
 	}
-	if len(r.player.coverReq) != 1 || r.player.coverReq[0] != req || len(r.player.listReqs) != 0 {
+	if len(r.player.coverReq) == 0 || slices.ContainsFunc(r.player.coverReq, func(q protocol.ListRequest) bool { return q != req }) || len(r.player.listReqs) != 0 {
 		t.Fatalf("player asked %+v (lists %+v)", r.player.coverReq, r.player.listReqs)
 	}
 	if r.logged("slot=1 kind=list") != 1 {
@@ -1873,6 +1880,8 @@ func TestEngineCoversAreZeroWhenTheStoreIsOff(t *testing.T) {
 		Covers: [][]byte{[]byte("one"), []byte("two")}}
 	r.link(nonceA)
 	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4}))
+	r.advance(ListWait)
+	r.e.Tick()
 	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListOK, Rev: 4,
 		Total: 1, Covers: []byte{0, 0}})
 	if !bytes.Equal(r.slotBytes(1), want[0]) {
@@ -1912,12 +1921,14 @@ func TestEngineAnswersASearchCoversRequestWithPoolFilesAndItsOwnKind(t *testing.
 	r.link(nonceA)
 	req := protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: 4}
 	r.see(win1, listRequestPx(1, req))
+	r.advance(ListWait)
+	r.e.Tick()
 	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListSearchCovers, Status: protocol.ListOK, Rev: 4,
 		Total: 1, Covers: []byte{7, 0}})
 	if len(want) != 1 || !bytes.Equal(r.slotBytes(1), want[0]) {
 		t.Fatal("the search covers answer is not in slot 1")
 	}
-	if len(r.player.coverReq) != 1 || r.player.coverReq[0] != req || len(r.player.listReqs) != 0 {
+	if len(r.player.coverReq) == 0 || slices.ContainsFunc(r.player.coverReq, func(q protocol.ListRequest) bool { return q != req }) || len(r.player.listReqs) != 0 {
 		t.Fatalf("player asked %+v (lists %+v)", r.player.coverReq, r.player.listReqs)
 	}
 }
@@ -1935,6 +1946,40 @@ func TestEngineSearchRowsCarryArt(t *testing.T) {
 	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListSearch, Status: protocol.ListOK, Rev: 4, Total: 2, Index: withArt})
 	if !bytes.Equal(r.slotBytes(1), want[0]) {
 		t.Fatal("the search rows do not carry their art")
+	}
+}
+
+func TestEngineSearchRowsWaitBrieflyForCoversAskedWithThem(t *testing.T) {
+	r := newRig(t)
+	r.covers.placeMap = map[string]byte{"sheet": 5}
+	rows := []protocol.IndexRow{{Kind: protocol.RowSong, Name: "A", Sub: "B", Count: 60}}
+	r.player.list = protocol.List{Kind: protocol.ListSearch, Status: protocol.ListOK, Rev: 4, Total: 1, Index: rows,
+		IndexCovers: [][]byte{nil}, CoversPending: 1}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListSearch, Rev: 4, Item: protocol.SearchWithCovers}
+	r.see(win1, listRequestPx(1, req))
+	if r.written(1) || r.e.pending == nil {
+		t.Fatal("answered while the covers asked with the rows were still coming")
+	}
+	// The covers arrive within the wait: the rows go out with them.
+	r.advance(100 * time.Millisecond)
+	r.player.list.IndexCovers, r.player.list.CoversPending = [][]byte{[]byte("sheet")}, 0
+	r.e.Tick()
+	withArt := []protocol.IndexRow{rows[0]}
+	withArt[0].Art = 5
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListSearch, Status: protocol.ListOK, Rev: 4,
+		Item: protocol.SearchWithCovers, Total: 1, Index: withArt})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the rows did not go out with the covers that arrived in time")
+	}
+	// Covers that do not arrive do not hold the rows past the wait.
+	r.player.list.IndexCovers, r.player.list.CoversPending = [][]byte{nil}, 1
+	r.advance(time.Second)
+	r.see(win1, listRequestPx(2, req))
+	r.advance(ListWait)
+	r.e.Tick()
+	if !r.written(2) {
+		t.Fatal("the rows were held past the wait")
 	}
 }
 
