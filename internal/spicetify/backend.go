@@ -92,19 +92,27 @@ type PlayState struct {
 	TrackID                      string // the playing track's 22-character id, "" when it has none
 }
 
-// wsBackend is the extension's websocket session as a Backend.
+// asker is what a session talks to. The extension's websocket is one; any
+// other Backend is wrapped in an extBackend.
+type asker interface {
+	ask(name string, arg any, timeout time.Duration) (ackResult, error)
+}
+
+// extBackend adapts a Backend to asker, once per Attach.
+type extBackend struct{ b Backend }
+
+func (e *extBackend) ask(name string, arg any, timeout time.Duration) (ackResult, error) {
+	r, err := e.b.Ask(name, arg, timeout)
+	if err != nil {
+		return ackResult{}, err
+	}
+	return resultOf(r), nil
+}
+
+// wsBackend is the extension's websocket session.
 type wsBackend struct {
 	src  *Source
 	sess *session
-}
-
-// Ask sends the command over the websocket and waits for its answer.
-func (w *wsBackend) Ask(name string, arg any, timeout time.Duration) (Reply, error) {
-	r, err := w.ask(name, arg, timeout)
-	if err != nil {
-		return Reply{}, err
-	}
-	return replyOf(r), nil
 }
 
 // ask sends one command on the session and waits for its answer, an ack or for
@@ -151,23 +159,13 @@ func (w *wsBackend) ask(name string, arg any, timeout time.Duration) (ackResult,
 // exchange sends one command on sess and waits for its answer, an ack or for
 // a tracks command the page itself, within timeout end to end.
 func (s *Source) exchange(sess *session, name string, arg any, timeout time.Duration) (ackResult, error) {
-	switch b := sess.backend.(type) {
-	case nil:
-		return (&wsBackend{src: s, sess: sess}).ask(name, arg, timeout)
-	case *wsBackend:
-		return b.ask(name, arg, timeout)
-	default:
-		r, err := b.Ask(name, arg, timeout)
-		if err != nil {
-			return ackResult{}, err
-		}
-		return resultOf(r), nil
-	}
+	return sess.backend.ask(name, arg, timeout)
 }
 
 // NewSource returns a Source that is fed by Attach and the Push methods rather
 // than by a Server. It runs its background work on goroutines of its own; Close
-// stops accepting new work and waits for what is running. logf, if not nil, gets
+// stops accepting new work and waits for what is running, which can take as
+// long as the longest Ask timeout. logf, if not nil, gets
 // the rare events (a library that changed).
 func NewSource(now func() time.Time, logf func(string, ...any)) *Source {
 	var (
@@ -200,7 +198,8 @@ func sameBackend(a, b Backend) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if !reflect.TypeOf(a).Comparable() || !reflect.TypeOf(b).Comparable() {
+	// Value.Comparable looks inside interface fields; Type.Comparable does not.
+	if !reflect.ValueOf(a).Comparable() || !reflect.ValueOf(b).Comparable() {
 		return false
 	}
 	return a == b
@@ -208,10 +207,15 @@ func sameBackend(a, b Backend) bool {
 
 // Attach makes b the Source's player, replacing any other, and returns a
 // function that detaches it again (a no-op once b was replaced). Until b pushes
-// a state the Source reports nothing.
+// a state the Source reports nothing. Detaching does not interrupt an Ask
+// already in progress; its answer is simply not acted on. A nil b attaches
+// nothing and returns a no-op detach.
 func (s *Source) Attach(b Backend) (detach func()) {
+	if b == nil {
+		return func() {}
+	}
 	sess := newSession(nil, hello{})
-	sess.backend = b
+	sess.backend = &extBackend{b: b}
 	if old := s.attach(sess); old != nil && old.conn != nil {
 		_ = old.conn.Close()
 	}
@@ -225,7 +229,10 @@ func (s *Source) Attach(b Backend) (detach func()) {
 // backend: a push from one that was replaced is ignored.
 func (s *Source) pushed(b Backend) *session {
 	sess := s.current()
-	if sess == nil || !sameBackend(sess.backend, b) {
+	if sess == nil {
+		return nil
+	}
+	if e, ok := sess.backend.(*extBackend); !ok || !sameBackend(e.b, b) {
 		return nil
 	}
 	return sess
@@ -362,6 +369,7 @@ func resultOf(r Reply) ackResult {
 		d := lyricsData{}
 		for _, l := range r.Lyrics.Lines[:min(len(r.Lyrics.Lines), protocol.MaxLyricLines)] {
 			l.Text = cleanClip(l.Text, maxLyricTextBytes)
+			l.TimeMs = min(l.TimeMs, uint32(maxMs))
 			d.lines = append(d.lines, l)
 		}
 		out.lyrics = &d
@@ -385,30 +393,4 @@ func searchItems(rows []Row) []libItem {
 		}
 	}
 	return items
-}
-
-// replyOf is resultOf's inverse, for the websocket backend's exported Ask.
-func replyOf(r ackResult) Reply {
-	out := Reply{Err: r.err, Image: r.image}
-	if r.tracks != nil {
-		page := &TrackPage{Total: r.tracks.total}
-		for i, t := range r.tracks.tracks {
-			row := TrackRow{Title: t.Title, Artist: t.Artist, DurationMs: int64(t.DurationMs)}
-			if i < len(r.tracks.ids) {
-				row.TrackID = r.tracks.ids[i]
-			}
-			page.Rows = append(page.Rows, row)
-		}
-		out.Tracks = page
-	}
-	if r.search != nil {
-		out.Rows = make([]Row, 0, len(r.search))
-		for _, it := range r.search {
-			out.Rows = append(out.Rows, Row{Kind: it.kind, Name: it.name, Sub: it.sub, Count: int(it.count), URI: it.uri, Art: it.art, CoverKey: it.ck})
-		}
-	}
-	if r.lyrics != nil {
-		out.Lyrics = &LyricsData{Lines: r.lyrics.lines}
-	}
-	return out
 }

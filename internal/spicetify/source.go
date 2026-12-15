@@ -36,7 +36,7 @@ type ackResult struct {
 // websocket, or whatever Attach was given.
 type session struct {
 	conn                       *Conn
-	backend                    Backend // answers the commands; nil for an extension session, which is a wsBackend
+	backend                    asker // answers the commands; set when the session is attached
 	extVersion, spotifyVersion string
 
 	mu      sync.Mutex
@@ -265,6 +265,9 @@ func (s *Source) tick() {
 // attach makes sess the current connection (nil for none) and returns the one
 // it replaced.
 func (s *Source) attach(sess *session) *session {
+	if sess != nil && sess.backend == nil {
+		sess.backend = &wsBackend{src: s, sess: sess}
+	}
 	s.mu.Lock()
 	old := s.sess
 	s.sess = sess
@@ -355,8 +358,8 @@ func (s *Source) Cover() ([]byte, uint64) { return nil, 0 }
 func (s *Source) Changes() <-chan struct{} { return s.changes }
 
 // Close stops the background work of a Source made by NewSource and waits for
-// it; for a Source a Server owns it is a no-op, as the server owns the
-// connection.
+// it, which can take as long as the longest Ask timeout; for a Source a Server
+// owns it is a no-op, as the server owns the connection.
 func (s *Source) Close() error {
 	if s.closer != nil {
 		s.closer()
@@ -558,7 +561,9 @@ func (s *Source) Do(c protocol.Command) error {
 	if err != nil {
 		return err
 	}
-	if r.err == nil {
+	// An answer that comes after the backend was detached or replaced is not
+	// acted on.
+	if r.err == nil && s.current() == sess {
 		s.commanded(c)
 	}
 	return r.err

@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
@@ -149,5 +150,94 @@ func TestBackendInputIsValidated(t *testing.T) {
 	l := src.List(protocol.ListRequest{Kind: protocol.ListIndex, Rev: 1})
 	if len(l.Index) != 1 || l.Index[0].Name != "ok" {
 		t.Fatalf("library rows %+v", l.Index)
+	}
+}
+
+func TestAttachNilBackendAttachesNothing(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	detach := src.Attach(nil)
+	if detach == nil {
+		t.Fatal("nil detach")
+	}
+	detach()
+	if src.Connected() {
+		t.Fatal("connected after Attach(nil)")
+	}
+}
+
+func TestBackendRowsAreValidUTF8(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	fb := &fakeBackend{}
+	src.Attach(fb)
+	src.PushLibrary(fb, []Row{
+		{Kind: protocol.RowPlaylist, Name: "bad\xffname", Sub: "s\xfe", URI: "spotify:playlist:a"},
+		{Kind: protocol.RowPlaylist, Name: "uri", URI: "spotify:playlist:\xff"},
+	})
+	l := src.List(protocol.ListRequest{Kind: protocol.ListIndex, Rev: 1})
+	if len(l.Index) != 1 || !utf8.ValidString(l.Index[0].Name) || !utf8.ValidString(l.Index[0].Sub) {
+		t.Fatalf("library rows %+v", l.Index)
+	}
+	items := searchItems([]Row{{Kind: protocol.RowSong, Name: "x\xff", Sub: "\xc3", URI: "spotify:track:" + goodID}})
+	if len(items) != 1 || !utf8.ValidString(items[0].name) || !utf8.ValidString(items[0].sub) {
+		t.Fatalf("search rows %+v", items)
+	}
+}
+
+func TestBackendLyricsTimeIsClamped(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	fb := &fakeBackend{reply: func(string, any) (Reply, error) {
+		return Reply{Lyrics: &LyricsData{Lines: []protocol.LyricLine{{TimeMs: 1<<32 - 1, Text: "a"}}}}, nil
+	}}
+	src.Attach(fb)
+	src.PushState(fb, PlayState{CanLyrics: true})
+	lines, err := src.Lyrics(goodID)
+	if err != nil || len(lines) != 1 || int64(lines[0].TimeMs) != maxMs {
+		t.Fatalf("lines %+v, err %v", lines, err)
+	}
+}
+
+func TestLateReplyAfterReplacementIsNotHeld(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	slow := &fakeBackend{reply: func(string, any) (Reply, error) {
+		close(entered)
+		<-release
+		return Reply{}, nil
+	}}
+	src.Attach(slow)
+	src.PushState(slow, PlayState{Title: "old"})
+	done := make(chan error, 1)
+	go func() { done <- src.Do(protocol.Command{ID: protocol.CmdLike, Arg: 1}) }()
+	<-entered
+	next := &fakeBackend{}
+	src.Attach(next)
+	src.PushState(next, PlayState{Title: "new"})
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if st := src.State(time.Now()); st.Liked || st.Title != "new" {
+		t.Fatalf("late reply leaked into the new backend's state: %+v", st)
+	}
+}
+
+// loose holds an interface field whose value cannot be compared.
+type loose struct{ x any }
+
+func (loose) Ask(string, any, time.Duration) (Reply, error) { return Reply{}, nil }
+
+func TestUncomparableBackendDoesNotPanic(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	b := loose{x: []int{1}}
+	src.Attach(b)
+	src.PushState(b, PlayState{Title: "x"}) // must not panic
+	if src.State(time.Now()).Title == "x" {
+		t.Fatal("push from an uncomparable backend was kept")
 	}
 }

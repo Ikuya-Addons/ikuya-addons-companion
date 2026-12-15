@@ -389,13 +389,13 @@ func parseLibrary(text string) ([]libItem, error) {
 // newLibItem builds a library row from raw fields: the address must be
 // present, bounded and a Spotify one; the texts are cleaned and clipped.
 func newLibItem(kind byte, name, sub string, count int64, uri string, art bool, ck string) (libItem, bool) {
-	if uri == "" || len(uri) > maxURIBytes || !strings.HasPrefix(uri, "spotify:") {
+	if uri == "" || len(uri) > maxURIBytes || !strings.HasPrefix(uri, "spotify:") || !utf8.ValidString(uri) {
 		return libItem{}, false
 	}
 	return libItem{
 		kind:  kind,
-		name:  clipText(cleanText(name), protocol.ListNameBytes),
-		sub:   clipText(cleanText(sub), protocol.ListSubBytes),
+		name:  cleanClip(name, protocol.ListNameBytes),
+		sub:   cleanClip(sub, protocol.ListSubBytes),
 		count: protocol.ClampU16(int(count)),
 		uri:   uri,
 		art:   art,
@@ -543,14 +543,14 @@ func searchURI(typ, u string) bool {
 // newSearchItem builds a search result row from raw fields. A row without a
 // name, or with an address that does not fit its kind (typ), is refused.
 func newSearchItem(kind byte, typ, name, sub string, count int64, uri string, art bool, ck string) (libItem, bool) {
-	name = clipText(cleanText(name), protocol.ListNameBytes)
+	name = cleanClip(name, protocol.ListNameBytes)
 	if name == "" || !searchURI(typ, uri) {
 		return libItem{}, false
 	}
 	return libItem{
 		kind:  kind,
 		name:  name,
-		sub:   clipText(cleanText(sub), protocol.ListSubBytes),
+		sub:   cleanClip(sub, protocol.ListSubBytes),
 		count: protocol.ClampU16(int(count)),
 		uri:   uri,
 		art:   art,
