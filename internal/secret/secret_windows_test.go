@@ -58,3 +58,22 @@ func TestSystemLongValue(t *testing.T) {
 		t.Fatalf("Get returned %d bytes, err %v; want the 2000 written", len(got), err)
 	}
 }
+
+func TestSystemRefusesAValueOverTheLimit(t *testing.T) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	name := "test-" + hex.EncodeToString(b)
+	s := System()
+	t.Cleanup(func() { _ = s.Delete(name) })
+	if err := s.Set(name, strings.Repeat("x", MaxBytes)); err != nil {
+		t.Fatalf("a value of exactly MaxBytes: %v", err)
+	}
+	if err := s.Set(name, strings.Repeat("x", MaxBytes+1)); !errors.Is(err, ErrTooLong) {
+		t.Fatalf("a value over MaxBytes: err = %v", err)
+	}
+	if v, err := s.Get(name); err != nil || len(v) != MaxBytes {
+		t.Fatalf("the earlier value should stand: len %d, err %v", len(v), err)
+	}
+}

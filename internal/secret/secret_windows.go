@@ -75,6 +75,9 @@ func (system) Set(name, value string) error {
 	if err != nil {
 		return fmt.Errorf("secret: target: %w", err)
 	}
+	if len(value) > MaxBytes {
+		return ErrTooLong
+	}
 	blob := []byte(value)
 	c := credential{
 		Type:               credTypeGeneric,
