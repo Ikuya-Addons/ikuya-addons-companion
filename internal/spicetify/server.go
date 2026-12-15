@@ -484,6 +484,10 @@ func (s *Server) dispatch(sess *session, text string) {
 				sess.resolveSearch(id, items)
 			}
 		}
+	case "lyrics":
+		if id, d, err := parseLyrics(text); err == nil {
+			sess.resolveLyrics(id, d)
+		}
 	case "cover":
 		if id, image, err := parseCover(text); err == nil {
 			sess.resolveCover(id, image)

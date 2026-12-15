@@ -4,6 +4,7 @@
 package media
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -47,6 +48,22 @@ type Player interface {
 	Do(c protocol.Command) error
 	// Close releases the session. It is safe to call twice.
 	Close() error
+}
+
+// ErrNoLyrics is wrapped by the error of a lyrics request the source answered
+// with "this song has no lyrics", as opposed to one that failed.
+var ErrNoLyrics = errors.New("media: the song has no lyrics")
+
+// LyricsSource is implemented by a player that can read a song's lyrics from
+// the app it follows. It is optional: a player without it has none.
+type LyricsSource interface {
+	// CanLyrics reports whether Lyrics can be asked right now. It never blocks.
+	CanLyrics() bool
+	// Lyrics returns the lines of the track with the given Spotify id, with
+	// times when the source knows them and 0 otherwise. It blocks until the
+	// source answers or gives up, so it must not be called where that matters.
+	// A song the source says has no lyrics yields an error wrapping ErrNoLyrics.
+	Lyrics(trackID string) ([]protocol.LyricLine, error)
 }
 
 // SessionInfo is what Select needs to know about one media session.

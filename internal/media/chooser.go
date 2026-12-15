@@ -24,6 +24,7 @@ var errTrackUnsupported = fmt.Errorf("%w: only the Spotify extension can start o
 var errPlayListUnsupported = fmt.Errorf("%w: the system session cannot start a library list", ErrUnsupported)
 var errVolumeUnsupported = fmt.Errorf("%w: only the Spotify extension can set the volume", ErrUnsupported)
 var errQueueEditUnsupported = fmt.Errorf("%w: only the Spotify extension can edit the queue", ErrUnsupported)
+var errLyricsUnsupported = fmt.Errorf("%w: only the Spotify extension can read lyrics", ErrUnsupported)
 var errSearchUnsupported = fmt.Errorf("%w: only the Spotify extension can search", ErrUnsupported)
 
 // chooser answers from the extension while it is connected, unless another
@@ -134,6 +135,23 @@ func (c *chooser) List(req protocol.ListRequest) protocol.List { return c.active
 func (c *chooser) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	return c.active().Covers(req)
 }
+
+// CanLyrics reports whether the extension is the active source and can read
+// lyrics; the system session cannot.
+func (c *chooser) CanLyrics() bool {
+	ls, ok := c.ext.(LyricsSource)
+	return ok && c.extActive() && ls.CanLyrics()
+}
+
+// Lyrics asks the extension for a song's lyrics while it is the active source.
+func (c *chooser) Lyrics(trackID string) ([]protocol.LyricLine, error) {
+	ls, ok := c.ext.(LyricsSource)
+	if !ok || !c.extActive() {
+		return nil, errLyricsUnsupported
+	}
+	return ls.Lyrics(trackID)
+}
+
 func (c *chooser) AppID() string            { return c.active().AppID() }
 func (c *chooser) Changes() <-chan struct{} { return c.changes }
 

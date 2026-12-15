@@ -84,6 +84,8 @@ type stateMsg struct {
 		QueueEdit bool `json:"queueEdit"`
 		// Search is absent from an extension that predates searching.
 		Search bool `json:"search"`
+		// Lyrics is absent from an extension that predates lyrics.
+		Lyrics bool `json:"lyrics"`
 	} `json:"can"`
 }
 
@@ -123,7 +125,7 @@ type stateData struct {
 	canRepeat, canQueue          bool
 	canPlayTrack                 bool
 	canVolume, canQueueEdit      bool
-	canSearch                    bool
+	canSearch, canLyrics         bool
 	hasVolume                    bool   // the message carried a level
 	volume                       byte   // Spotify's level, 0..100; 0 when not reported
 	trackID                      string // the playing track's 22-character id, "" when it has none
@@ -191,6 +193,7 @@ func parseState(text string) (stateData, error) {
 		canVolume:    m.Can.Volume,
 		canQueueEdit: m.Can.QueueEdit,
 		canSearch:    m.Can.Search,
+		canLyrics:    m.Can.Lyrics,
 	}
 	if m.Volume != nil && !math.IsNaN(*m.Volume) {
 		d.hasVolume = true

@@ -28,8 +28,9 @@ var (
 type ackResult struct {
 	err    error
 	tracks *tracksData
-	image  []byte    // for a cover command, the picture that came back
-	search []libItem // for a search or artist command, the rows that came back
+	image  []byte      // for a cover command, the picture that came back
+	search []libItem   // for a search or artist command, the rows that came back
+	lyrics *lyricsData // for a lyrics command, the lines that came back
 }
 
 // session is one authenticated extension connection.
@@ -94,6 +95,9 @@ func (s *session) resolve(id uint64, ok bool, reason string) {
 		return
 	case "unchanged":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: the queue did not change", media.ErrQueueChanged)}
+		return
+	case "no lyrics":
+		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w", media.ErrNoLyrics)}
 		return
 	case "unavailable":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: unavailable", media.ErrUnsupported)}
@@ -594,4 +598,7 @@ func (s *Source) exchange(sess *session, name string, arg any, timeout time.Dura
 	}
 }
 
-var _ media.Player = (*Source)(nil)
+var (
+	_ media.Player       = (*Source)(nil)
+	_ media.LyricsSource = (*Source)(nil)
+)
