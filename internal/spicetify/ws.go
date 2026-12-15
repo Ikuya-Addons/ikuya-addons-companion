@@ -195,7 +195,7 @@ func (c *Conn) readText(deadline time.Time, idle time.Duration) (string, error) 
 		case opClose:
 			code := uint16(closeNormal)
 			if len(payload) >= 2 {
-				code = binary.BigEndian.Uint16(payload)
+				code = echoCloseCode(binary.BigEndian.Uint16(payload))
 			}
 			c.sendClose(code)
 			_ = c.Close()
@@ -370,4 +370,15 @@ func (c *Conn) Close() error {
 		c.closeErr = c.nc.Close()
 	})
 	return c.closeErr
+}
+
+// echoCloseCode is the close code sent back for the one the peer sent: the
+// same code when it may appear in a frame (RFC 6455 section 7.4), else a
+// normal closure.
+func echoCloseCode(code uint16) uint16 {
+	switch {
+	case code >= 1000 && code <= 1003, code >= 1007 && code <= 1011, code >= 3000 && code <= 4999:
+		return code
+	}
+	return closeNormal
 }

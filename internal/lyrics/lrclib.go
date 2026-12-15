@@ -50,7 +50,10 @@ type Client struct {
 // companion; tests give the address of a local server).
 func NewClient(base string) *Client {
 	c := &Client{base: base}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr := &http.Transport{}
+	if def, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = def.Clone()
+	}
 	c.hc = &http.Client{
 		Timeout:   webTimeout,
 		Transport: tr,

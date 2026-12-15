@@ -1,6 +1,6 @@
 // Package update looks up the latest published release on GitHub and downloads
-// it with SHA-256 verification. It is the companion's only network code: every
-// request is a plain GET that carries a fixed User-Agent and Accept header and
+// it with SHA-256 verification. It is the only code that talks to GitHub (the
+// one other network client is lyrics.Client, for lrclib.net): every request is a plain GET that carries a fixed User-Agent and Accept header and
 // nothing else (no query string, no version, no identifiers).
 package update
 

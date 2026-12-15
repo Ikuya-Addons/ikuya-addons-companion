@@ -210,6 +210,11 @@ func (l *Layer) List(req protocol.ListRequest) protocol.List {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e := l.cur
+	if e == nil || l.curRev != rev {
+		// The track changed between the refresh above and here.
+		ans.Status = protocol.ListStale
+		return ans
+	}
 	if e.status == idle || (e.status == done && !e.final && now.Sub(e.failedAt) >= retryAfter) {
 		l.startLocked(e)
 	}

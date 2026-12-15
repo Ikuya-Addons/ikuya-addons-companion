@@ -416,11 +416,19 @@ func runner(eng *engine.Engine, logf func(string, ...any), quit <-chan struct{},
 	}
 }
 
+// tickPanicLogged is set once an engine panic has been logged: a panic that
+// repeats on every tick would otherwise fill the log with the same stack.
+var tickPanicLogged atomic.Bool
+
 func tick(eng *engine.Engine, logf func(string, ...any)) (wait time.Duration) {
 	defer func() {
-		if r := recover(); r != nil {
+		r := recover()
+		if r == nil {
+			return
+		}
+		wait = time.Second
+		if tickPanicLogged.CompareAndSwap(false, true) {
 			logf("main: engine panic: %v\n%s", r, debug.Stack())
-			wait = time.Second
 		}
 	}()
 	eng.Tick()

@@ -82,7 +82,7 @@ func (l *Logger) Printf(format string, args ...any) {
 		_ = l.f.Close()
 		l.f = nil
 		_ = os.Remove(filepath.Join(l.dir, oldName))
-		if err := os.Rename(l.path, l.dir+string(os.PathSeparator)+oldName); err != nil {
+		if err := os.Rename(l.path, filepath.Join(l.dir, oldName)); err != nil {
 			l.fail(err)
 			_ = os.Remove(l.path)
 		}

@@ -106,7 +106,9 @@ func (e *Engine) servePending(now time.Time) {
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
-		e.d.Log("engine: sweep: %v", err)
+		e.logChanged("sweep", "engine: sweep: %v", err)
+	} else {
+		e.clearLogged("sweep")
 	}
 }
 
@@ -244,7 +246,9 @@ func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
-		e.d.Log("engine: sweep: %v", err)
+		e.logChanged("sweep", "engine: sweep: %v", err)
+	} else {
+		e.clearLogged("sweep")
 	}
 }
 

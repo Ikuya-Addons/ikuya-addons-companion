@@ -201,6 +201,8 @@ type Engine struct {
 	seekAt    time.Time // when that seek was accepted
 
 	logAt map[string]time.Time
+	// logLast is the last message logChanged wrote for each key.
+	logLast map[string]string
 }
 
 // New returns an engine. Nil Now and Log are replaced by time.Now and a no-op.
@@ -275,6 +277,23 @@ func (e *Engine) logLimited(now time.Time, key, format string, args ...any) {
 	e.logAt[key] = now
 	e.d.Log(format, args...)
 }
+
+// logChanged logs a failure that is retried for as long as it lasts: once, and
+// again only when its text changes. clearLogged forgets it once the step
+// works, so a later failure of the same kind is logged again.
+func (e *Engine) logChanged(key, format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if e.logLast[key] == msg {
+		return
+	}
+	if e.logLast == nil {
+		e.logLast = map[string]string{}
+	}
+	e.logLast[key] = msg
+	e.d.Log("%s", msg)
+}
+
+func (e *Engine) clearLogged(key string) { delete(e.logLast, key) }
 
 // Tick performs one step. The runner calls it every Interval().
 func (e *Engine) Tick() {
@@ -399,9 +418,10 @@ func (e *Engine) setup(now time.Time, dir string) {
 	created, err := w.EnsurePool()
 	if err != nil {
 		e.setupRetry = now.Add(retryEvery)
-		e.d.Log("engine: link files: %v", err)
+		e.logChanged("pool", "engine: link files: %v", err)
 		return
 	}
+	e.clearLogged("pool")
 	if created > 0 {
 		e.reload = true
 		e.d.Log("engine: reload needed: created %d link files in %s; type /reload in game", created, dir)
@@ -411,9 +431,10 @@ func (e *Engine) setup(now time.Time, dir string) {
 	}
 	if _, err := w.StartSession(); err != nil {
 		e.setupRetry = now.Add(retryEvery)
-		e.d.Log("engine: session: %v", err)
+		e.logChanged("session", "engine: session: %v", err)
 		return
 	}
+	e.clearLogged("session")
 	e.dir, e.w = dir, w
 }
 
@@ -429,9 +450,10 @@ func (e *Engine) setupCovers(dir string) {
 	created, err := c.EnsurePool()
 	if err != nil {
 		e.covers = nil
-		e.d.Log("engine: cover files: %v; covers are off", err)
+		e.logChanged("covers", "engine: cover files: %v; covers are off", err)
 		return
 	}
+	e.clearLogged("covers")
 	if created > 0 {
 		e.d.Log("engine: created %d cover files; type /reload in game to see covers", created)
 	}
@@ -460,10 +482,11 @@ func (e *Engine) ensurePlayer(now time.Time) {
 	if err != nil || p == nil {
 		e.playerRetry = now.Add(retryEvery)
 		if err != nil {
-			e.d.Log("engine: no media player: %v", err)
+			e.logChanged("player", "engine: no media player: %v", err)
 		}
 		return
 	}
+	e.clearLogged("player")
 	e.player = p
 }
 

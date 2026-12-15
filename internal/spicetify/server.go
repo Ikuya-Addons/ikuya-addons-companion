@@ -335,7 +335,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	s.logf("spicetify: extension connected")
 	stopPings := make(chan struct{})
 	defer close(stopPings)
-	go func() {
+	s.spawn(func() {
 		t := time.NewTicker(pingEvery)
 		defer t.Stop()
 		for {
@@ -348,7 +348,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-	}()
+	})
 	for {
 		text, err := conn.ReadTextIdle(idleTimeout)
 		if err != nil {

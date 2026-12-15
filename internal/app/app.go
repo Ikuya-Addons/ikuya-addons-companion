@@ -416,7 +416,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 	case "setFolder":
 		var p string
 		if err := json.Unmarshal(arg, &p); err != nil {
-			return fmt.Errorf("setFolder needs a folder path")
+			return errors.New("setFolder needs a folder path")
 		}
 		return a.setFolder(p)
 	case "pickFolder":
