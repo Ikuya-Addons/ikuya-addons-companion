@@ -173,10 +173,11 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 
 // waitsForPage reports whether a request of this kind is held for ListWait
 // while its answer is "loading": a page of songs, a song's id, the rows of a
-// search and the songs of a search result may arrive within a tick or two.
+// search, the songs of a search result and a song's lyrics may arrive within a
+// tick or two.
 func waitsForPage(kind byte) bool {
 	switch kind {
-	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearch, protocol.ListSearchTracks:
+	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearch, protocol.ListSearchTracks, protocol.ListLyrics:
 		return true
 	}
 	return false

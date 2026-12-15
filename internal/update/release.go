@@ -29,9 +29,12 @@ var (
 	ErrNoRelease = errors.New("no published release yet")
 )
 
+// UserAgent is the User-Agent every request the companion makes carries.
+const UserAgent = "WoWify-companion"
+
 const (
 	defaultBaseURL   = "https://api.github.com"
-	defaultUserAgent = "WoWify-companion"
+	defaultUserAgent = UserAgent
 	companionAsset   = "wowify-companion.exe"
 	checksumsAsset   = "checksums.txt"
 

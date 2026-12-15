@@ -1993,6 +1993,26 @@ func TestEngineSearchSongsWaitBrieflyWhileLoading(t *testing.T) {
 	}
 }
 
+func TestEngineLyricsWaitBrieflyWhileLoadingAndThenSendTheLines(t *testing.T) {
+	r := newRig(t)
+	r.player.list = protocol.List{Kind: protocol.ListLyrics, Status: protocol.ListLoading, Rev: 4}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListLyrics, Rev: 4}
+	r.see(win1, listRequestPx(1, req))
+	if r.written(1) || r.e.pending == nil {
+		t.Fatal("answered loading at once")
+	}
+	r.advance(100 * time.Millisecond)
+	ans := protocol.List{Kind: protocol.ListLyrics, Status: protocol.ListOK, Rev: 4, Total: 2,
+		Lines: []protocol.LyricLine{{TimeMs: 1500, Text: "Hello"}, {TimeMs: 3000, Text: "Zażółć ♪"}}}
+	r.player.list = ans
+	r.e.Tick()
+	want := listFonts(1, nonceA, 0, ans)
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the lines that arrived in time were not sent")
+	}
+}
+
 func maxIndexRows(n int) ([]protocol.IndexRow, [][]byte) {
 	var rows []protocol.IndexRow
 	var covers [][]byte
