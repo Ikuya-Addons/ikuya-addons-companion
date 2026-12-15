@@ -67,6 +67,7 @@ type rig struct {
 	cur    wait
 	linked atomic.Bool
 	follow atomic.Int32
+	idle   atomic.Bool
 	logs   *recLog
 
 	mu     sync.Mutex
@@ -123,6 +124,7 @@ func (r *rig) begin() {
 		Client: r.client, Source: r.src, Hostname: hostName, Now: r.clk.now, Logf: r.logs.logf,
 		Follow: func() Follow { return Follow(r.follow.Load()) },
 		Linked: r.linked.Load,
+		Idle:   r.idle.Load,
 	}, r.tm.after)
 	r.t.Cleanup(r.feed.Close)
 }

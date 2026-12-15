@@ -11,10 +11,14 @@ import (
 
 // FeedOptions configures a Feed.
 type FeedOptions struct {
-	Client   *Client
-	Source   *spicetify.Source
-	Follow   func() Follow
-	Linked   func() bool // the game is linked; false stops all requests
+	Client *Client
+	Source *spicetify.Source
+	Follow func() Follow
+	Linked func() bool // the game is linked; false stops all requests
+	// Idle, when not nil and true, says that something else answers for the
+	// player (the Spotify extension is connected): the feed then reads the state
+	// only now and then, and nothing else on a timer. Nil means never idle.
+	Idle     func() bool
 	Hostname string
 	Now      func() time.Time
 	Logf     func(string, ...any)
@@ -35,6 +39,8 @@ const (
 	libraryRetry    = time.Minute
 	unlinkedPoll    = time.Second
 	idleWait        = time.Hour
+	idleInterval    = 30 * time.Second // state reads while idle
+	idleCheck       = 2 * time.Second  // how often Idle is looked at while idle
 	failWindow      = 10 * time.Second
 	failLimit       = 3
 	goodNeeded      = 2
@@ -92,21 +98,22 @@ type Feed struct {
 	coverForKey  string
 
 	// Only the polling goroutine touches the rest.
-	wasLinked    bool
-	fails, goods int
-	firstFail    time.Time // when the run of failed reads began
-	lastGood     time.Time
-	blockCounted time.Time
-	detach       func()
-	lastState    spicetify.PlayState
-	hasState     bool
-	hasContent   bool
-	lastQueue    []spicetify.QueueRow
-	hasQueue     bool
-	lib          []spicetify.Row
-	hasLib       bool
-	loggedSignIn bool
-	profileID    string
+	idle, wasIdle bool // Idle() as of this round and the one before
+	wasLinked     bool
+	fails, goods  int
+	firstFail     time.Time // when the run of failed reads began
+	lastGood      time.Time
+	blockCounted  time.Time
+	detach        func()
+	lastState     spicetify.PlayState
+	hasState      bool
+	hasContent    bool
+	lastQueue     []spicetify.QueueRow
+	hasQueue      bool
+	lib           []spicetify.Row
+	hasLib        bool
+	loggedSignIn  bool
+	profileID     string
 }
 
 var errNotLinked = errors.New("spotify: the game is not linked")
@@ -301,6 +308,7 @@ func (f *Feed) round() time.Duration {
 		f.stateDue, f.extrasDue, f.libDue = now, now, now
 		f.mu.Unlock()
 	}
+	f.noteIdle(now)
 	if until := f.o.Client.Blocked(); !until.IsZero() {
 		if !until.Equal(f.blockCounted) {
 			f.blockCounted = until
@@ -324,6 +332,14 @@ func (f *Feed) round() time.Duration {
 	if f.ctx.Err() != nil || f.NeedsSignIn() {
 		return idleWait
 	}
+	if f.idle {
+		// Only the state is read, and the wait is short so that the end of the
+		// idleness is seen soon, without a request.
+		f.mu.Lock()
+		d := f.stateDue.Sub(now)
+		f.mu.Unlock()
+		return min(d, idleCheck)
+	}
 	if !now.Before(extrasDue) {
 		f.readExtras(now)
 	}
@@ -331,6 +347,18 @@ func (f *Feed) round() time.Duration {
 		f.readLibrary(now)
 	}
 	return f.untilNext()
+}
+
+// noteIdle looks at Idle. When the idleness has just ended everything is read
+// at once.
+func (f *Feed) noteIdle(now time.Time) {
+	f.idle = f.o.Idle != nil && f.o.Idle()
+	if f.wasIdle && !f.idle {
+		f.mu.Lock()
+		f.stateDue, f.extrasDue, f.libDue = now, now, now
+		f.mu.Unlock()
+	}
+	f.wasIdle = f.idle
 }
 
 // untilNext is the time to the earliest of the due times.
@@ -462,6 +490,8 @@ func (f *Feed) stateInterval(playing bool) time.Duration {
 	switch {
 	case f.fails > 0:
 		return retryInterval
+	case f.idle:
+		return idleInterval
 	case !f.Healthy():
 		return warmupInterval
 	case f.o.Follow() == FollowAny:

@@ -31,13 +31,16 @@ const nameWait = 15 * time.Second
 
 // accountOptions are what a spotifyAccount needs from the program around it.
 type accountOptions struct {
-	store    *config.Store
-	secrets  secret.Store
-	ep       spotifyapi.Endpoints
-	logf     func(string, ...any)
-	linked   func() bool // the game is linked; false means no request at all
-	hostname string
-	now      func() time.Time
+	store   *config.Store
+	secrets secret.Store
+	ep      spotifyapi.Endpoints
+	logf    func(string, ...any)
+	linked  func() bool // the game is linked; false means no request at all
+	// extConnected says that the Spotify extension is connected and so answers
+	// for the player; the feed then only keeps a slow watch. Nil means never.
+	extConnected func() bool
+	hostname     string
+	now          func() time.Time
 	// open starts the browser on the sign-in page and returns at once.
 	open func(url string) error
 	// restart rebuilds the engine, so its player gains the connection the
@@ -155,6 +158,7 @@ func (a *spotifyAccount) startFeedLocked(st *stack) {
 		Source:   a.source,
 		Follow:   a.follow,
 		Linked:   a.o.linked,
+		Idle:     a.o.extConnected,
 		Hostname: a.o.hostname,
 		Now:      a.o.now,
 		Logf:     a.feedLog,

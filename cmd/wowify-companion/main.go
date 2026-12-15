@@ -134,6 +134,11 @@ func run() int {
 		},
 		open:    openSpotifyPage,
 		restart: func() { host.Restart() },
+		// The signal the player chooser acts on: the extension answers first.
+		extConnected: func() bool {
+			srv := spot.server()
+			return srv != nil && srv.Player().Connected()
+		},
 	})
 	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, logger) }, logger)
 	// Before the first engine, so its player already has the connection.
