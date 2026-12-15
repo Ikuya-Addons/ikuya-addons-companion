@@ -145,7 +145,7 @@ func TestDirectSnapshotFollowsTheSwitchAndTheLink(t *testing.T) {
 		{"needs reopen", true, "needsReopen", "", "needsReopen", ""},
 		{"failed", true, "failed", "Spotify could not be started.", "failed", "Spotify could not be started."},
 		{"unsupported", true, "unsupported", "Spotify was not found on this PC. Install it from spotify.com.", "unsupported", "Spotify was not found on this PC. Install it from spotify.com."},
-		{"a reason is shown only for failed and unsupported", true, "starting", "leftover", "starting", ""},
+		{"a starting state carries its reason (the sign-in sentence)", true, "starting", "Sign in to Spotify to finish connecting.", "starting", "Sign in to Spotify to finish connecting."},
 	} {
 		r := newDirectApp(t, config.Config{SpotifyDirect: tc.on}, tc.state)
 		r.d.set(tc.state, tc.reason)

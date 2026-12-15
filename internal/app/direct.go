@@ -66,6 +66,9 @@ func directView(cfg config.Config, link DirectLink) DirectView {
 		v.State = directStarting
 	case directFailed, "unsupported":
 		v.State, v.Error = state, reason
+	case directStarting:
+		// A reason is given while the player has to sign in to Spotify.
+		v.State, v.Error = state, reason
 	default:
 		v.State = state
 	}

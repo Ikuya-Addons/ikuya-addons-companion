@@ -75,8 +75,10 @@ type Conn struct {
 // every script in it now and on each new document. It returns an error if no
 // page appears within 30 seconds or ctx ends. Afterwards the Conn follows the
 // page: if its target goes away it looks for a page again, and it attaches to
-// a page that appears (or navigates to Spotify) later. The caller owns p and
-// must close it if Attach fails.
+// a page that appears (or navigates to Spotify) later. When no Spotify page
+// shows up but the browser has some other page (Spotify asks the player to sign
+// in first), Attach returns the Conn without a page; HasPage tells. The caller
+// owns p and must close it if Attach fails.
 func Attach(ctx context.Context, p *Pipe, scripts []string) (*Conn, error) {
 	return attachWith(ctx, p, scripts, connOptions{pollInterval: defaultPollInterval, findLimit: defaultFindLimit})
 }
@@ -95,11 +97,20 @@ func attachWith(ctx context.Context, p *Pipe, scripts []string, opts connOptions
 	go c.pump()
 
 	// Discovery makes the browser announce targets as they come and go.
-	if _, err := p.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
+	dctx, dcancel := context.WithTimeout(ctx, opts.findLimit)
+	_, err := p.Call(dctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true})
+	dcancel()
+	if err != nil {
 		c.cancel()
 		return nil, err
 	}
 	id, err := c.find(ctx, opts.findLimit)
+	if errors.Is(err, ErrNoPage) && c.browserHasPage(ctx) {
+		// The browser answers and has a page, but not Spotify's: the player has
+		// to sign in first, and the page then replaces the one shown. The Conn
+		// picks it up when it appears, so it is returned as it is.
+		return c, nil
+	}
 	if err != nil {
 		c.cancel()
 		return nil, err
@@ -109,6 +120,37 @@ func attachWith(ctx context.Context, p *Pipe, scripts []string, opts connOptions
 		return nil, err
 	}
 	return c, nil
+}
+
+// HasPage reports whether the Conn is attached to a Spotify page. It is false
+// while the browser has only other pages, such as a sign-in page.
+func (c *Conn) HasPage() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.session != ""
+}
+
+// browserHasPage reports whether the browser answers and has a page target of
+// any address.
+func (c *Conn) browserHasPage(ctx context.Context) bool {
+	qctx, cancel := context.WithTimeout(ctx, setupLimit)
+	defer cancel()
+	raw, err := c.p.Call(qctx, "", "Target.getTargets", nil)
+	if err != nil {
+		return false
+	}
+	var res struct {
+		TargetInfos []targetInfo `json:"targetInfos"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return false
+	}
+	for _, t := range res.TargetInfos {
+		if t.Type == "page" {
+			return true
+		}
+	}
+	return false
 }
 
 // Close stops the Conn. It does not close the Pipe.

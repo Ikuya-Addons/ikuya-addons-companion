@@ -3,8 +3,10 @@ package spicetify
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +25,7 @@ type memConn struct {
 
 	mu        sync.Mutex
 	failWrite bool
+	failed    int // writes that were refused
 }
 
 func newMemConn() *memConn {
@@ -47,6 +50,9 @@ func (c *memConn) WriteText(s string) error {
 	fail := c.failWrite
 	c.mu.Unlock()
 	if fail {
+		c.mu.Lock()
+		c.failed++
+		c.mu.Unlock()
 		return errors.New("no page")
 	}
 	select {
@@ -129,6 +135,9 @@ func TestServeTrustedAppliesMessagesAfterHello(t *testing.T) {
 	tr := serveTrusted(t)
 	// Before hello nothing is applied.
 	tr.conn.say(t, goodState(map[string]any{"title": "Too early"}))
+	if m := tr.conn.next(t); m["type"] != "error" {
+		t.Fatalf("answer to a message before hello = %v", m)
+	}
 	tr.hello(t)
 	tr.conn.say(t, goodState(map[string]any{"title": "Now"}))
 	eventually(t, "the state after hello is reported", func() bool { return tr.title() == "Now" })
@@ -223,6 +232,9 @@ func TestServeTrustedRefusesAnotherProtocolVersion(t *testing.T) {
 		t.Fatalf("answer = %v; want a welcome naming the companion's version", m)
 	}
 	tr.conn.say(t, goodState(map[string]any{"title": "Wrong version"}))
+	if m := tr.conn.next(t); m["type"] != "error" {
+		t.Fatalf("answer to a message without a session = %v", m)
+	}
 	tr.hello(t)
 	tr.conn.say(t, goodState(map[string]any{"title": "Right version"}))
 	eventually(t, "state", func() bool { return tr.title() == "Right version" })
@@ -235,6 +247,12 @@ func TestServeTrustedWaitsForAHelloItCouldAnswer(t *testing.T) {
 	tr.conn.mu.Unlock()
 	tr.conn.say(t, map[string]any{"type": "hello", "proto": protoVersion})
 	tr.conn.say(t, goodState(map[string]any{"title": "Unwelcomed"}))
+	// Both were handled once the welcome and the start-over answer were refused.
+	eventually(t, "both messages to be handled", func() bool {
+		tr.conn.mu.Lock()
+		defer tr.conn.mu.Unlock()
+		return tr.conn.failed >= 2
+	})
 	tr.conn.mu.Lock()
 	tr.conn.failWrite = false
 	tr.conn.mu.Unlock()
@@ -253,7 +271,15 @@ func TestServeTrustedDropsAQuietExtension(t *testing.T) {
 	tr.conn.say(t, goodState(map[string]any{"title": "Song"}))
 	eventually(t, "state", func() bool { return tr.title() == "Song" })
 	eventually(t, "a quiet extension is dropped", func() bool { return tr.title() == "" })
-	// It is taken back when it says hello again.
+	// The page does not know it was dropped: its next message is answered with
+	// the error that makes it start over, and only then does it say hello.
+	tr.conn.say(t, goodState(map[string]any{"title": "Unprompted"}))
+	if m := tr.conn.next(t); m["type"] != "error" || m["reason"] != "start over" {
+		t.Fatalf("answer to a message without a session = %v; want the start-over error", m)
+	}
+	if got := tr.title(); got != "" {
+		t.Fatalf("a message without a session was applied: %q", got)
+	}
 	tr.hello(t)
 	tr.conn.say(t, goodState(map[string]any{"title": "Back"}))
 	eventually(t, "state", func() bool { return tr.title() == "Back" })
@@ -303,4 +329,92 @@ func TestTrustedSourceMeetsTheContract(t *testing.T) {
 		}
 		return tr.src, play
 	})
+}
+
+// stepClock is the clock of ServeTrusted's start-over limit.
+type stepClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *stepClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *stepClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func TestServeTrustedAnswersStrayMessagesWithStartOverAtMostEveryFiveSeconds(t *testing.T) {
+	clock := &stepClock{t: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}
+	old := trustedNow
+	trustedNow = clock.now
+	t.Cleanup(func() { trustedNow = old })
+	tr := serveTrusted(t)
+	stray := func() { tr.conn.say(t, goodState(map[string]any{"title": "Stray"})) }
+	stray()
+	if m := tr.conn.next(t); m["type"] != "error" || m["reason"] != "start over" {
+		t.Fatalf("first answer = %v", m)
+	}
+	// Two more within the limit get no answer: the next thing written is the
+	// welcome to a hello sent after them (messages are handled in order).
+	clock.advance(4 * time.Second)
+	stray()
+	stray()
+	tr.hello(t)
+	// A session now exists; a quiet one that comes back after the limit is told again.
+	clock.advance(time.Second)
+	tr.conn.say(t, map[string]any{"type": "hello", "proto": protoVersion + 1}) // refused: no session
+	if m := tr.conn.next(t); m["type"] != "welcome" {
+		t.Fatalf("answer = %v", m)
+	}
+	stray()
+	if m := tr.conn.next(t); m["type"] != "error" {
+		t.Fatalf("after five seconds: %v", m)
+	}
+}
+
+func TestServeTrustedSurvivesAPanicInAMessageHandler(t *testing.T) {
+	old := handleMessage
+	handleMessage = func(src *Source, sess *session, text string) {
+		if strings.Contains(text, "boom") {
+			panic("handler failed")
+		}
+		dispatch(src, sess, text)
+	}
+	t.Cleanup(func() { handleMessage = old })
+	var mu sync.Mutex
+	var lines []string
+	tr := &trusted{src: NewSource(time.Now, nil), conn: newMemConn(), err: make(chan error, 1)}
+	go func() {
+		tr.err <- ServeTrusted(tr.src, tr.conn, func(f string, a ...any) {
+			mu.Lock()
+			lines = append(lines, fmt.Sprintf(f, a...))
+			mu.Unlock()
+		})
+	}()
+	t.Cleanup(func() { _ = tr.conn.Close(); <-tr.err; tr.src.Close() })
+	tr.hello(t)
+	tr.conn.say(t, goodState(map[string]any{"title": "boom"}))
+	// The session is dropped, the loop still reads: the page starts over.
+	tr.conn.say(t, goodState(map[string]any{"title": "after"}))
+	if m := tr.conn.next(t); m["type"] != "error" {
+		t.Fatalf("after the panic: %v", m)
+	}
+	tr.hello(t)
+	tr.conn.say(t, goodState(map[string]any{"title": "Recovered"}))
+	eventually(t, "state after the panic", func() bool { return tr.title() == "Recovered" })
+	mu.Lock()
+	defer mu.Unlock()
+	n := 0
+	for _, l := range lines {
+		if strings.Contains(l, "could not be handled") {
+			n++
+		}
+		if strings.Contains(l, "boom") {
+			t.Fatalf("the message reached the log: %q", l)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("log = %v", lines)
+	}
 }

@@ -155,7 +155,11 @@ func (f *fakeLauncher) crash() {
 type fakeConn struct {
 	closed chan struct{}
 	once   sync.Once
+	// noPage makes the connection report that it has no Spotify page.
+	noPage atomic.Bool
 }
+
+func (c *fakeConn) HasPage() bool { return !c.noPage.Load() }
 
 func newFakeConn() *fakeConn { return &fakeConn{closed: make(chan struct{})} }
 
@@ -833,4 +837,103 @@ func TestListingProcessesFailsWithItsOwnWord(t *testing.T) {
 	if !r.hasLog("spotify: direct connection failed: list") {
 		t.Fatalf("log = %v", r.logged())
 	}
+}
+
+func TestAnAttachThatNeverAnswersEndsTheRun(t *testing.T) {
+	r := newRig(t)
+	r.l.attachLimit = 30 * time.Millisecond
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		<-ctx.Done() // a peer that never answers the first call
+		return nil, ctx.Err()
+	}
+	if err := r.l.Open(context.Background()); err == nil {
+		t.Fatal("Open succeeded")
+	}
+	if s, why := r.l.State(); s != StateFailed || why != MsgNoAnswer {
+		t.Fatalf("state = %s %q", s, why)
+	}
+	if !isClosed(r.f.exit) {
+		t.Fatal("the pipes were left open")
+	}
+	// Reopen works again.
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		return newFakeConn(), nil
+	}
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatalf("Open after the failure: %v", err)
+	}
+}
+
+func TestARealAttachToASilentPeerEndsTheRun(t *testing.T) {
+	r := newRig(t)
+	r.l.attachLimit = 30 * time.Millisecond
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		c, err := Attach(ctx, p, scripts) // the fake process never reads or answers
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+	if err := r.l.Open(context.Background()); err == nil {
+		t.Fatal("Open succeeded")
+	}
+	if s, why := r.l.State(); s != StateFailed || why != MsgNoAnswer {
+		t.Fatalf("state = %s %q", s, why)
+	}
+}
+
+func TestWaitingForTheSignInKeepsTheRunAndDoesNotFailAtTheLimit(t *testing.T) {
+	r := newRig(t)
+	polls := r.watchPolls()
+	conn := newFakeConn()
+	conn.noPage.Store(true)
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		return conn, nil
+	}
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s, why := r.l.State(); s != StateStarting || why != MsgSignIn {
+		t.Fatalf("state = %s %q", s, why)
+	}
+	if r.l.Stray() {
+		t.Fatal("automatic reopening would act on the Spotify the Link started")
+	}
+	// Longer than the limit: still waiting, not failed.
+	r.advance(5 * time.Minute)
+	afterPolls(t, polls)
+	if s, why := r.l.State(); s != StateStarting || why != MsgSignIn {
+		t.Fatalf("after the limit: state = %s %q", s, why)
+	}
+	// The player signed in and Spotify's page appeared.
+	conn.noPage.Store(false)
+	if s, why := r.l.State(); s != StateStarting || why != "" {
+		t.Fatalf("with the page: state = %s %q", s, why)
+	}
+	r.connected.Store(true)
+	if s, _ := r.l.State(); s != StateConnected {
+		t.Fatalf("state = %s", s)
+	}
+}
+
+func TestTheLimitCountsFromWhenTheSignInPageIsGone(t *testing.T) {
+	r := newRig(t)
+	polls := r.watchPolls()
+	conn := newFakeConn()
+	conn.noPage.Store(true)
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		return conn, nil
+	}
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.advance(5 * time.Minute)
+	afterPolls(t, polls)
+	conn.noPage.Store(false)
+	afterPolls(t, polls)
+	if s, _ := r.l.State(); s != StateStarting {
+		t.Fatalf("failed right after the page appeared: %s", s)
+	}
+	r.advance(2 * time.Minute)
+	stateIs(t, r.l, StateFailed)
 }

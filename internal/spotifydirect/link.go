@@ -31,7 +31,14 @@ const (
 	MsgNoAnswer    = "Spotify started but did not answer. Try again."
 	MsgNoExtension = "Spotify started but WoWify could not connect to it. Try again."
 	MsgNotClosed   = "Spotify could not be closed. Close it yourself, then try again."
+	// MsgSignIn is shown with the state starting while Spotify has no page the
+	// extension can run in yet, because the player has to sign in first.
+	MsgSignIn = "Sign in to Spotify to finish connecting."
 )
+
+// defaultAttachFor bounds the attach: finding the page takes up to 30 s, and
+// the rest of it a little more. A Spotify that does not answer ends the run.
+const defaultAttachFor = 45 * time.Second
 
 // defaultConnectFor is how long the extension has to connect once Spotify is
 // attached.
@@ -79,7 +86,8 @@ type Link struct {
 	pollEvery    time.Duration
 	strayGrace   time.Duration
 	exitWait     time.Duration
-	onPoll       func() // called after each look at the extension; for tests
+	attachLimit  time.Duration // for the whole attach, however many calls it makes
+	onPoll       func()        // called after each look at the extension; for tests
 
 	opening atomic.Bool
 	ctl     sync.Mutex // held by Open for its whole run, and by Close
@@ -120,6 +128,20 @@ func (r *run) setConn(c spicetify.MessageConn) {
 	}
 	r.conn = c
 	r.cmu.Unlock()
+}
+
+// pageHolder is implemented by a connection that can say whether it has a
+// Spotify page to talk to.
+type pageHolder interface{ HasPage() bool }
+
+// waitingForPage reports whether the run is attached to the browser but has no
+// Spotify page yet: the player has to sign in first.
+func (r *run) waitingForPage() bool {
+	r.cmu.Lock()
+	c := r.conn
+	r.cmu.Unlock()
+	h, ok := c.(pageHolder)
+	return ok && !h.HasPage()
 }
 
 // release closes the connection and the pipes of the run; Spotify exits a few
@@ -169,6 +191,7 @@ func NewLink(o LinkOptions) *Link {
 		pollEvery:    500 * time.Millisecond,
 		strayGrace:   5 * time.Second,
 		exitWait:     10 * time.Second,
+		attachLimit:  defaultAttachFor,
 		state:        StateOff,
 	}
 	l.connected = func() bool { return l.o.Source != nil && l.o.Source.Connected() }
@@ -205,6 +228,9 @@ func (l *Link) State() (state, reason string) {
 	l.mu.Unlock()
 	if (state == StateStarting || (state == StateFailed && late)) && cur != nil && !cur.ended.Load() && l.connected() {
 		return StateConnected, ""
+	}
+	if state == StateStarting && cur != nil && cur.waitingForPage() {
+		return state, MsgSignIn
 	}
 	return state, reason
 }
@@ -337,7 +363,9 @@ func (l *Link) Open(ctx context.Context) error {
 		close(run.exited)
 		l.runEnded(run)
 	}()
-	conn, err := l.attach(ctx, run.pipe, l.o.Scripts)
+	actx, acancel := context.WithTimeout(ctx, l.attachLimit)
+	conn, err := l.attach(actx, run.pipe, l.o.Scripts)
+	acancel()
 	if err != nil {
 		l.dropRun(ctx, run)
 		if ctx.Err() != nil {
@@ -435,6 +463,11 @@ func (l *Link) watchConnect(r *run, deadline time.Time) {
 		case <-r.stop:
 			return
 		case <-t.C:
+		}
+		if r.waitingForPage() {
+			// Signing in can take as long as the player likes; the time to
+			// connect counts from when the page appears.
+			deadline = l.o.Now().Add(l.connectLimit)
 		}
 		done := l.pollConnect(r, deadline)
 		if l.onPoll != nil {

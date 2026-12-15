@@ -239,8 +239,7 @@ func TestAttachWaitsForPage(t *testing.T) {
 
 func TestAttachNoPageIsAnError(t *testing.T) {
 	opts := fastOpts(40 * time.Millisecond)
-	p, b := newFakeBrowser(t)
-	b.setTargets(pageInfo("T0", "https://example.com/"))
+	p, b := newFakeBrowser(t) // the browser has no page at all
 	start := time.Now()
 	c, err := attachWith(ctxTimeout(t), p, nil, opts)
 	if err == nil {
@@ -252,6 +251,26 @@ func TestAttachNoPageIsAnError(t *testing.T) {
 	}
 	if b.count("Target.attachToTarget", "") != 0 {
 		t.Fatal("attached to a foreign page")
+	}
+}
+
+func TestAttachWithOnlyAForeignPageWaitsForTheSpotifyPage(t *testing.T) {
+	opts := fastOpts(40 * time.Millisecond)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T0", "https://accounts.example.com/login"))
+	c := attach(t, p, opts)
+	if c.HasPage() {
+		t.Fatal("a foreign page counts as the Spotify page")
+	}
+	if b.count("Runtime.enable", "S-T0") != 0 {
+		t.Fatal("attached to the foreign page")
+	}
+	// The player signed in: Spotify's page appears.
+	b.setTargets(pageInfo("T0", "https://accounts.example.com/login"), pageInfo("T1", pageURL))
+	b.emit(fmt.Sprintf(`{"method":"Target.targetCreated","params":{"targetInfo":%s}}`, pageInfo("T1", pageURL)))
+	waitFor(t, "the Conn to attach to the Spotify page", func() bool { return c.HasPage() })
+	if b.count("Runtime.enable", "S-T1") != 1 {
+		t.Fatalf("not attached to T1: %v", b.methods())
 	}
 }
 

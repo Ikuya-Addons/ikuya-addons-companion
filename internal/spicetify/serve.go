@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+// startOverEvery is the least time between two "start over" answers to
+// messages that arrive while there is no session.
+const startOverEvery = 5 * time.Second
+
+// Test seams: the clock and the handler of one message.
+var (
+	trustedNow     = time.Now
+	handleMessage  = dispatch
+	startOverError = errorMsg{Type: "error", Reason: "start over"}
+)
+
 // MessageConn is a connection that carries the extension's text messages. The
 // websocket Conn is one; so is anything else the companion sets up itself.
 type MessageConn interface {
@@ -24,8 +35,10 @@ type MessageConn interface {
 // exactly as the link server applies them. The page can start over at any
 // time (Spotify reloads it); each new hello replaces the session before it.
 //
-// An extension that stays silent for longer than the idle limit is dropped
-// until it says hello again. ServeTrusted returns when conn fails, with that
+// An extension that stays silent for longer than the idle limit is dropped.
+// It does not know that, so the next message it sends while there is no
+// session is answered with an error (at most once every five seconds), which
+// makes it close its connection and say hello again on a new one. ServeTrusted returns when conn fails, with that
 // error, having detached whatever it attached. It never closes conn. logf, if
 // not nil, gets the rare events.
 func ServeTrusted(src *Source, conn MessageConn, logf func(string, ...any)) error {
@@ -42,6 +55,27 @@ func ServeTrusted(src *Source, conn MessageConn, logf func(string, ...any)) erro
 		sess = nil
 	}
 	defer drop()
+	var lastStartOver time.Time
+	startOver := func() {
+		now := trustedNow()
+		if !lastStartOver.IsZero() && now.Sub(lastStartOver) < startOverEvery {
+			return
+		}
+		lastStartOver = now
+		if b, err := json.Marshal(startOverError); err == nil {
+			_ = conn.WriteText(string(b))
+		}
+	}
+	handle := func(sess *session, text string) {
+		defer func() {
+			if recover() != nil {
+				// The message is not logged: it can carry what the player listens to.
+				logf("spotify: a message from the extension could not be handled")
+				drop()
+			}
+		}()
+		handleMessage(src, sess, text)
+	}
 	for {
 		text, err := conn.ReadTextIdle(idleTimeout)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
@@ -60,7 +94,9 @@ func ServeTrusted(src *Source, conn MessageConn, logf func(string, ...any)) erro
 		}
 		if typ != "hello" {
 			if sess != nil {
-				dispatch(src, sess, text)
+				handle(sess, text)
+			} else {
+				startOver()
 			}
 			continue
 		}
