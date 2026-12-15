@@ -67,6 +67,9 @@ func TestAssetsAreSelfContained(t *testing.T) {
 		}
 		s := readAsset(t, p)
 		for _, u := range url.FindAllString(s, -1) {
+			if u == "http://127.0.0.1:47620/callback" {
+				continue // the sign-in address the walkthrough shows; a fixture value, never fetched
+			}
 			if strings.HasPrefix(u, "http://") || (!strings.HasPrefix(u, "https://wowify.local") && !strings.HasPrefix(u, "https://github.com")) {
 				t.Errorf("%s: external address %q", p, u)
 			}

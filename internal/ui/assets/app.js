@@ -45,10 +45,13 @@
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen' },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
+      account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
+        redirectUri: 'http://127.0.0.1:47620/callback', yielding: false },
       toast: null
     };
   }
   var notes = 'Seeking answers in under half a second\nOutlines stay sharp at every player size\nFinds the game on more installs';
+  var fakeId = '0123456789abcdef0123456789abcdef'; // a made-up value for the fixtures
   var releaseUrl = 'https://github.com/example/wowify/releases/tag/v0.2.0';
 
   function fixture(name) {
@@ -100,6 +103,26 @@
       case 'spotify-mismatch':
         s.spotify.enabled = true; s.spotify.state = 'mismatch'; s.spotify.mismatch = 'extension'; s.spotify.installed = true; s.spotify.current = true;
         break;
+      case 'account-connected':
+        s.account.state = 'connected'; s.account.name = 'Ada'; s.account.clientId = fakeId;
+        break;
+      case 'account-signin':
+        s.account.state = 'signIn'; s.account.name = 'Ada'; s.account.clientId = fakeId;
+        s.account.signInNote = 'Spotify asks you to sign in again every six months.';
+        break;
+      case 'account-premium':
+        s.account.state = 'premium'; s.account.clientId = fakeId; s.account.error = 'This needs Spotify Premium.';
+        break;
+      case 'account-failed':
+        s.account.state = 'failed'; s.account.clientId = fakeId;
+        s.account.error = 'Spotify did not accept the Client ID or the Redirect URI. Check both against your app on Spotify.';
+        break;
+      case 'account-saved':
+        s.account.clientId = fakeId;
+        break;
+      case 'account-yielding':
+        s.account.state = 'connected'; s.account.yielding = true;
+        break;
       default: // firstrun
         s.page = 'setup'; s.setupDone = false; s.linked = false; s.flowing = false;
         s.headline = 'Set up WoWify';
@@ -124,6 +147,7 @@
   var ready = false;        // the first snapshot has been drawn
   var lastView = '';        // the page on screen, so only a real change animates
   var toastSwap = 0;
+  var walk = null;          // the walkthrough, when it is open: { step, cid, starting }
   var removedAsked = false; // the extension was removed from this window, so its two commands are shown
 
   function send(action, arg) {
@@ -147,7 +171,19 @@
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     fixtureSpotify(s.spotify, action, arg);
+    fixtureAccount(s.account, action, arg);
     render(s);
+  }
+
+  function fixtureAccount(a, action, arg) {
+    if (action === 'accountBegin') {
+      if (walk) { walk.starting = false; }
+      if (typeof arg === 'string') { a.clientId = arg; }
+      a.state = a.clientId ? 'waiting' : 'off';
+    }
+    if (action === 'accountCancel' && a.state === 'waiting') { a.state = 'off'; }
+    if (action === 'accountDisconnect') { a.state = 'off'; a.name = ''; }
+    if (action === 'accountFollow') { a.follow = arg === 'any' ? 'any' : 'pc'; }
   }
 
   // Just enough of the Go side's behaviour to click through the Spotify section.
@@ -176,6 +212,7 @@
       // polling snapshot) succeeds, or a few seconds pass.
       if (!m.ok) { localToast = m.error || 'Something went wrong.'; armToastTimer(); }
       else if (req.a !== 'snapshot') { localToast = null; armToastTimer(); }
+      if (req.a === 'accountBegin' && walk) { walk.starting = false; }
       if (m.ok && req.a === 'removeExtension') { removedAsked = true; }
       if (m.ok && req.a === 'installExtension') { removedAsked = false; }
     }
@@ -237,12 +274,13 @@
 
     var sections = document.querySelectorAll('.sect[data-page]');
     for (var j = 0; j < sections.length; j++) {
-      show(sections[j], !notices && sections[j].getAttribute('data-page') === page);
+      show(sections[j], !notices && !walk && sections[j].getAttribute('data-page') === page);
     }
     show($('p-notices'), notices);
-    show($('nav'), !!s.setupDone && !notices);
+    show($('p-account'), !!walk && !notices);
+    show($('nav'), !!s.setupDone && !notices && !walk);
 
-    var view = notices ? 'notices' : page;
+    var view = notices ? 'notices' : (walk ? 'account' : page);
     if (view !== lastView) {
       if (ready) {
         var shown = notices ? $('p-notices') : document.querySelector('.sect[data-page="' + page + '"]');
@@ -255,6 +293,8 @@
     renderSetup(s);
     renderSettings(s);
     renderSpotify(s);
+    renderAccount(s);
+    renderWalk(s);
     renderUpdates(s);
     renderToast(s);
     reportTheme(s);
@@ -409,7 +449,7 @@
   function copyCommand(code, btn) {
     var done = function () {
       btn.textContent = 'Copied';
-      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+      setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
     };
     // Without clipboard access the text is selected, ready for Ctrl+C.
     var select = function () {
@@ -431,6 +471,227 @@
     for (var i = 0; i < bs.length; i++) {
       bs[i].setAttribute('aria-pressed', bs[i].getAttribute('data-value') === value ? 'true' : 'false');
     }
+  }
+
+  // ---- the Spotify account: the settings entry and the walkthrough ----
+
+  var CLIENT_ID = /^[0-9a-f]{32}$/;
+  var walkTitles = ['Connect your Spotify account', 'Fill in the form', 'Paste the Client ID', 'Sign in to Spotify'];
+
+  function account(s) { return s.account || { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc', redirectUri: '', yielding: false }; }
+
+  function renderAccount(s) {
+    var a = account(s);
+    var title = 'Connect your Spotify account';
+    var line = 'For Spotify Premium. Works without Spicetify. About five minutes to set up.';
+    var act = 'Set up';
+    switch (a.state) {
+      case 'connected':
+        title = a.name ? 'Connected as ' + a.name : 'Connected';
+        line = '';
+        act = 'Disconnect';
+        break;
+      case 'signIn':
+        title = 'Spotify asked you to sign in again';
+        line = a.signInNote || '';
+        act = 'Sign in';
+        break;
+      case 'premium':
+        title = 'Spotify account not connected';
+        line = a.error || 'This needs Spotify Premium.';
+        act = 'Try again';
+        break;
+      case 'failed':
+        title = 'Spotify account not connected';
+        line = a.error || '';
+        act = 'Try again';
+        break;
+      case 'waiting':
+        title = 'Connecting your Spotify account';
+        line = 'Waiting for you to approve in your browser.';
+        act = 'Cancel';
+        break;
+      default:
+    }
+    setText($('acct-title'), title);
+    setText($('acct-line'), line);
+    var btn = $('acct-act');
+    setText(btn, act);
+    btn.setAttribute('data-act', a.state === 'off' || !a.state ? 'setup' : a.state);
+    show($('acct-follow'), a.state === 'connected');
+    markChoice($('acct-follow-choice'), a.follow === 'any' ? 'any' : 'pc');
+    show($('acct-yield'), !!a.yielding);
+  }
+
+  function acctAction() {
+    var a = account(last);
+    switch (a.state) {
+      case 'connected': send('accountDisconnect'); break;
+      case 'waiting': send('accountCancel'); break;
+      case 'signIn': send('accountBegin'); break;
+      case 'premium':
+      case 'failed':
+        if (a.clientId) { send('accountBegin'); } else { openWalk(); }
+        break;
+      default: openWalk();
+    }
+  }
+
+  function focusTitle() { $('walk-title').focus(); }
+
+  function openWalk() {
+    var saved = account(last).clientId || '';
+    walk = { step: saved ? 4 : 1, cid: saved, starting: false };
+    if (walk.step === 4) { beginSignIn(); }
+    render(last);
+    syncCid();
+    focusTitle();
+  }
+
+  function leaveWalk() {
+    if (account(last).state !== 'connected') { send('accountCancel'); }
+    walk = null;
+    render(last);
+    $('acct-act').focus();
+  }
+
+  function setStep(n) {
+    if (walk.step === 4 && n !== 4 && account(last).state !== 'connected') { send('accountCancel'); }
+    walk.step = n;
+    if (n === 4) { beginSignIn(); }
+    render(last);
+    syncCid();
+    focusTitle();
+  }
+
+  // Starts a sign-in. The Client ID is sent only when it is not the one already saved.
+  function beginSignIn() {
+    walk.starting = true;
+    var saved = account(last).clientId || '';
+    if (CLIENT_ID.test(walk.cid) && walk.cid !== saved) { send('accountBegin', walk.cid); } else { send('accountBegin'); }
+  }
+
+  function syncCid() {
+    var input = $('walk-cid');
+    if (document.activeElement !== input && input.value !== walk.cid) { input.value = walk.cid; }
+  }
+
+  function renderWalk(s) {
+    if (!walk) { return; }
+    var a = account(s);
+    var n = walk.step;
+    setText($('walk-title'), walkTitles[n - 1]);
+    var where = $('walk-where');
+    where.setAttribute('aria-label', 'Step ' + n + ' of 4');
+    var segs = where.children;
+    for (var i = 0; i < segs.length; i++) { segs[i].className = i + 1 < n ? 'done' : (i + 1 === n ? 'here' : ''); }
+    var steps = document.querySelectorAll('.wstep');
+    for (var j = 0; j < steps.length; j++) { show(steps[j], Number(steps[j].getAttribute('data-step')) === n); }
+    setText($('cp-uri'), a.redirectUri || '');
+
+    var back = $('walk-back'), go = $('walk-go'), alt = $('walk-alt');
+    var goLabel = 'Next', goOn = true, altLabel = '', showBack = true;
+    if (n === 1) { goLabel = "Open Spotify's developer site"; altLabel = 'I have done this'; }
+    if (n === 3) {
+      var ok = CLIENT_ID.test(walk.cid);
+      goOn = ok;
+      var hint = $('walk-hint');
+      setText(hint, ok ? 'That looks like a Client ID.' : 'A Client ID is 32 letters and digits.');
+      hint.classList.toggle('bad', !ok);
+    }
+    if (n === 4) { goLabel = ''; showBack = a.state !== 'connected'; renderSignIn(a); }
+    if (n === 4) {
+      var st = walk.starting ? 'starting' : a.state;
+      if (st === 'connected') { goLabel = 'Done'; }
+      else if (st === 'failed') { goLabel = 'Try again'; }
+      else if (st === 'waiting') { altLabel = 'Start again'; }
+    }
+    setText(go, goLabel);
+    show(go, goLabel !== '');
+    go.disabled = !goOn;
+    setText(alt, altLabel);
+    show(alt, altLabel !== '');
+    show(back, showBack);
+  }
+
+  function renderSignIn(a) {
+    var st = walk.starting ? 'starting' : a.state;
+    var status = '', note = '', busy = false;
+    switch (st) {
+      case 'waiting':
+        status = 'Waiting for you to approve in your browser';
+        note = 'Spotify will list what WoWify may do: see and control what is playing, read your playlists and albums, and like songs.';
+        busy = true;
+        break;
+      case 'connected':
+        status = a.name ? 'Connected as ' + a.name : 'Connected';
+        note = 'WoWify follows Spotify on this PC. You can change that in Settings.';
+        break;
+      case 'premium':
+        status = a.error || 'This needs Spotify Premium.';
+        break;
+      case 'failed':
+        status = a.error || 'The sign-in did not finish. Try again.';
+        break;
+      default:
+        status = 'Opening Spotify in your browser';
+        busy = true;
+    }
+    setText($('walk-status'), status);
+    setText($('walk-note'), note);
+    show($('walk-meter'), busy);
+    show($('walk-other'), !!a.clientId && st !== 'connected');
+  }
+
+  function walkGo() {
+    var n = walk.step;
+    if (n === 1) { send('accountOpenDeveloperSite'); }
+    else if (n === 2) { setStep(3); }
+    else if (n === 3) { if (CLIENT_ID.test(walk.cid)) { setStep(4); } }
+    else {
+      var st = walk.starting ? 'starting' : account(last).state;
+      if (st === 'connected') { leaveWalk(); }
+      else if (st === 'failed') { beginSignIn(); render(last); focusTitle(); }
+    }
+  }
+
+  function walkAlt() {
+    if (walk.step === 1) { setStep(2); }
+    else if (walk.step === 4) { send('accountCancel'); beginSignIn(); render(last); }
+  }
+
+  function walkBack() {
+    if (walk.step === 1) { leaveWalk(); } else { setStep(walk.step - 1); }
+  }
+
+  function wireWalk() {
+    $('acct-act').addEventListener('click', acctAction);
+    $('acct-follow-choice').addEventListener('click', function (e) {
+      var v = e.target.getAttribute && e.target.getAttribute('data-value');
+      if (v) { send('accountFollow', v); }
+    });
+    $('walk-back').addEventListener('click', walkBack);
+    $('walk-go').addEventListener('click', walkGo);
+    $('walk-alt').addEventListener('click', walkAlt);
+    $('walk-other').addEventListener('click', function () { setStep(3); });
+    var input = $('walk-cid');
+    input.addEventListener('input', function () {
+      var v = input.value.replace(/\s+/g, '').toLowerCase();
+      if (v !== input.value) { input.value = v; }
+      walk.cid = v;
+      renderWalk(last);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); if (CLIENT_ID.test(walk.cid)) { setStep(4); } }
+    });
+    var copies = document.querySelectorAll('[data-copy]');
+    for (var i = 0; i < copies.length; i++) {
+      copies[i].addEventListener('click', function (e) {
+        var btn = e.currentTarget;
+        copyCommand($(btn.getAttribute('data-copy')), btn);
+      });
+    }
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && walk && !notices) { leaveWalk(); } });
   }
 
   function megabytes(n) { return (n / 1048576).toFixed(1); }
@@ -625,6 +886,7 @@
       if (last && last.update.pageUrl) { send('openExternal', last.update.pageUrl); }
     });
 
+    wireWalk();
     $('open-notices').addEventListener('click', function () { notices = true; if (last) { render(last); } $('close-notices').focus(); });
     $('close-notices').addEventListener('click', closeNotices);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && notices) { closeNotices(); } });
@@ -660,6 +922,7 @@
     if (!bridge) {
       fixtureState = fixture(fixtureName);
       render(fixtureState);
+      if (params.get('walk')) { openWalk(); walk.step = Math.max(1, Math.min(4, Number(params.get('walk')) || 1)); if (walk.step === 4) { beginSignIn(); } render(last); syncCid(); }
       return;
     }
     bridge.addEventListener('message', onMessage);

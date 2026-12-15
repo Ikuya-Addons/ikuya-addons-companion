@@ -131,6 +131,24 @@
           <button class="text" id="spot-forget" type="button">Forget the extension</button>
         </div>
       </div>
+      <dl class="set" id="acct-set">
+        <div>
+          <dt id="acct-title">Connect your Spotify account</dt>
+          <dd id="acct-line" aria-live="polite">For Spotify Premium. Works without Spicetify. About five minutes to set up.</dd>
+          <div class="ctl"><button class="btn" id="acct-act" type="button">Set up</button></div>
+        </div>
+        <div id="acct-follow" hidden>
+          <dt id="acct-follow-label">Follow Spotify on</dt>
+          <dd>Wherever it is playing also shows music from your phone or a speaker, a second or two behind.</dd>
+          <div class="ctl">
+            <div class="choice" role="group" aria-labelledby="acct-follow-label" id="acct-follow-choice">
+              <button type="button" data-value="pc">This PC</button>
+              <button type="button" data-value="any">Wherever it is playing</button>
+            </div>
+          </div>
+        </div>
+      </dl>
+      <p class="spotline quiet" id="acct-yield" hidden>The Spicetify link is being used.</p>
       <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
     </section>
 
@@ -146,6 +164,94 @@
         <button class="btn go" id="upd-go" type="button">Update now</button>
         <button class="btn" id="upd-later" type="button">Later</button>
         <button class="btn go" id="upd-check" type="button">Check now</button>
+      </div>
+    </section>
+
+    <section id="p-account" class="sect walk" data-page="account" hidden>
+      <div class="where" id="walk-where" role="img" aria-label="Step 1 of 4"><i></i><i></i><i></i><i></i></div>
+      <h2 class="subhead display" id="walk-title" tabindex="-1">Connect your Spotify account</h2>
+
+      <div class="wstep" data-step="1">
+        <p class="lead">Spotify asks each person to register their own small app. It needs Spotify Premium and takes about five minutes.</p>
+        <svg class="pic" viewBox="0 0 320 114" role="img" aria-label="A drawing of Spotify's developer dashboard. The Create app button at the top right is ringed.">
+            <rect class="p-bx" x="1" y="1" width="318" height="112" rx="6"/>
+            <line class="p-ln" x1="1" y1="22" x2="319" y2="22"/>
+            <circle class="p-dot" cx="13" cy="11.5" r="3"/><circle class="p-dot" cx="24" cy="11.5" r="3"/><circle class="p-dot" cx="35" cy="11.5" r="3"/>
+            <text class="p-hd" x="14" y="52">Dashboard</text>
+            <rect class="p-halo" x="212" y="32" width="98" height="30" rx="15"/>
+            <rect class="p-btn" x="212" y="32" width="98" height="30" rx="15"/>
+            <text class="p-btx" x="261" y="51" text-anchor="middle">Create app</text>
+            <rect class="p-ring" x="208" y="28" width="106" height="38" rx="19"/>
+            <rect class="p-bx" x="14" y="78" width="292" height="24" rx="5"/>
+            <rect class="p-line" x="24" y="88" width="120" height="4" rx="2"/>
+          </svg>
+        <p class="lead">Sign in on Spotify's developer site, then choose <strong>Create app</strong>.</p>
+      </div>
+
+      <div class="wstep" data-step="2" hidden>
+        <p class="lead">On the Create app form, copy each of these in.</p>
+        <svg class="pic" viewBox="0 0 320 140" role="img" aria-label="A drawing of Spotify's Create app form: the app name, app description and redirect address fields, the Add button next to the address, the terms checkbox and the Save button. The Add button is ringed.">
+            <rect class="p-bx" x="1" y="1" width="318" height="138" rx="6"/>
+            <text class="p-tx" x="14" y="17">App name</text>
+            <rect class="p-bx" x="14" y="22" width="292" height="16" rx="4"/>
+            <text class="p-tx" x="14" y="53">App description</text>
+            <rect class="p-bx" x="14" y="58" width="292" height="16" rx="4"/>
+            <text class="p-tx" x="14" y="89">Redirect URI</text>
+            <rect class="p-bx" x="14" y="94" width="226" height="16" rx="4"/>
+            <rect class="p-halo" x="250" y="94" width="56" height="16" rx="8"/>
+            <rect class="p-btn" x="250" y="94" width="56" height="16" rx="8"/>
+            <text class="p-btx" x="278" y="105.5" text-anchor="middle">Add</text>
+            <rect class="p-ring" x="246" y="90" width="64" height="24" rx="12"/>
+            <rect class="p-bx" x="14" y="120" width="12" height="12" rx="3"/>
+            <rect class="p-line" x="32" y="124" width="130" height="4" rx="2"/>
+            <rect class="p-bx" x="262" y="118" width="44" height="16" rx="8"/>
+            <text class="p-tx" x="284" y="129.5" text-anchor="middle">Save</text>
+          </svg>
+        <ul class="cmds copies">
+          <li><span class="k" id="cp-name-k">App name</span><code id="cp-name" aria-labelledby="cp-name-k">WoWify</code><button class="text" type="button" data-copy="cp-name" aria-label="Copy App name">Copy</button></li>
+          <li><span class="k" id="cp-desc-k">App description</span><code id="cp-desc" aria-labelledby="cp-desc-k">Music controls in game</code><button class="text" type="button" data-copy="cp-desc" aria-label="Copy App description">Copy</button></li>
+          <li><span class="k" id="cp-uri-k">Redirect URI</span><code id="cp-uri" aria-labelledby="cp-uri-k"></code><button class="text" type="button" data-copy="cp-uri" aria-label="Copy Redirect URI">Copy</button></li>
+        </ul>
+        <ol class="todo">
+          <li>Paste the Redirect URI and choose <strong>Add</strong>.</li>
+          <li>Tick the box to agree to Spotify's terms.</li>
+          <li>Choose <strong>Save</strong>.</li>
+        </ol>
+      </div>
+
+      <div class="wstep" data-step="3" hidden>
+        <p class="lead">Copy the <strong>Client ID</strong> under Basic Information on your new app's page. You do not need the client secret, and WoWify never asks for it.</p>
+        <svg class="pic" viewBox="0 0 320 110" role="img" aria-label="A drawing of an app's settings page. Under Basic information the Client ID is shown as a row of dots with a copy icon beside it, and the icon is ringed. The client secret below it is hidden and not needed.">
+            <rect class="p-bx" x="1" y="1" width="318" height="108" rx="6"/>
+            <text class="p-hd" x="14" y="26">Basic information</text>
+            <text class="p-tx" x="14" y="55">Client ID</text>
+            <rect class="p-bx" x="76" y="41" width="184" height="20" rx="4"/>
+            <line class="p-dots" x1="86" y1="51" x2="250" y2="51"/>
+            <rect class="p-icon" x="278" y="43" width="10" height="12" rx="2"/>
+            <rect class="p-icon" x="283" y="47" width="10" height="12" rx="2"/>
+            <rect class="p-ring" x="270" y="38" width="32" height="26" rx="8"/>
+            <text class="p-tx dim" x="14" y="89">Client secret</text>
+            <rect class="p-bx dim" x="76" y="75" width="184" height="20" rx="4"/>
+            <line class="p-dots dim" x1="86" y1="85" x2="200" y2="85"/>
+          </svg>
+        <div class="field">
+          <label class="sr" for="walk-cid">Client ID</label>
+          <input id="walk-cid" class="mono" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="64" aria-describedby="walk-hint">
+        </div>
+        <p class="hint" id="walk-hint" aria-live="polite">A Client ID is 32 letters and digits.</p>
+      </div>
+
+      <div class="wstep" data-step="4" hidden>
+        <p class="lead" id="walk-status" role="status" aria-live="polite"></p>
+        <div class="meter" id="walk-meter" aria-hidden="true" data-busy hidden><i></i></div>
+        <p class="spotline" id="walk-note"></p>
+        <button class="text" id="walk-other" type="button" hidden>Use a different Client ID</button>
+      </div>
+
+      <div class="actions">
+        <button class="btn" id="walk-back" type="button">Back</button>
+        <button class="btn go" id="walk-go" type="button">Next</button>
+        <button class="text" id="walk-alt" type="button" hidden>I have done this</button>
       </div>
     </section>
 
