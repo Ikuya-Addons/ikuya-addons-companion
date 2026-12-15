@@ -23,6 +23,8 @@ import (
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/memtune"
+	"github.com/wowify/wowify/companion/internal/secret"
+	"github.com/wowify/wowify/companion/internal/spotifyapi"
 	"github.com/wowify/wowify/companion/internal/tray"
 	"github.com/wowify/wowify/companion/internal/ui"
 	"github.com/wowify/wowify/companion/internal/update"
@@ -118,7 +120,24 @@ func run() int {
 	ui.OnClosed = trim
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim
-	host := newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, traceLog, logger) }, logger)
+	var host *linkHost
+	hostname, _ := os.Hostname()
+	acct := newSpotifyAccount(accountOptions{
+		store:    store,
+		secrets:  secret.System(),
+		ep:       spotifyapi.Default(),
+		logf:     logger,
+		hostname: hostname,
+		linked: func() bool {
+			st, ok := host.Status()
+			return ok && st.Phase == engine.Linked
+		},
+		open:    openSpotifyPage,
+		restart: func() { host.Restart() },
+	})
+	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, logger) }, logger)
+	// Before the first engine, so its player already has the connection.
+	acct.Start()
 
 	// 6. the window and what drives it
 	var (
@@ -184,8 +203,11 @@ func run() int {
 		RemoveAll: os.RemoveAll,
 		Log:       logger,
 		Spotify:   spot,
+		Account:   acct,
+		OpenURL:   openSpotifyPage,
 		Trim:      trim,
 	})
+	acct.SetOnChange(a.Refresh)
 	op.model = appModel{a}
 	// After app.New, which starts the Spotify link when it was left on, so the
 	// first engine already reads from it.
@@ -232,6 +254,7 @@ func run() int {
 			}
 			stopWatch()
 			host.Stop()
+			acct.Close()
 			spot.Stop()
 		})
 	}
@@ -312,7 +335,7 @@ func ownExe() (string, error) {
 // returned function releases what the engine used once its runner has ended.
 // The music app and the game folder are read from the store when the engine
 // asks for them, so a change takes effect without waiting for a rebuild.
-func buildEngine(store *config.Store, spot *spotifyLink, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
+func buildEngine(store *config.Store, spot *spotifyLink, acct *spotifyAccount, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
 	cfg := store.Get()
 	capt, err := capture.New(cfg.CaptureMethod)
 	if err != nil {
@@ -327,7 +350,7 @@ func buildEngine(store *config.Store, spot *spotifyLink, trace func(string, ...a
 		Windows: wow.Windows,
 		Capture: capt,
 		Player: func() (media.Player, error) {
-			return openLyricsPlayer(store, spot, trace)
+			return openLyricsPlayer(store, spot, acct, trace)
 		},
 		LinkDir: func() (string, error) {
 			return wow.ResolveAddonDir(store.Get(), wow.RegistryInstall, wow.UninstallInstall)

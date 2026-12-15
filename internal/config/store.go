@@ -18,6 +18,7 @@ type Store struct {
 // NewStore returns a Store that saves to path and starts from c.
 func NewStore(path string, c Config) *Store {
 	c.Appearance = NormalAppearance(c.Appearance)
+	c.SpotifyFollow = NormalFollow(c.SpotifyFollow)
 	s := &Store{path: path, save: Save}
 	s.current.Store(&c)
 	return s
@@ -39,6 +40,7 @@ func (s *Store) Update(fn func(*Config)) (Config, error) {
 	next := *cur
 	fn(&next)
 	next.Appearance = NormalAppearance(next.Appearance)
+	next.SpotifyFollow = NormalFollow(next.SpotifyFollow)
 	if err := s.save(s.path, next); err != nil {
 		return *cur, err
 	}

@@ -32,7 +32,11 @@ const (
 
 	origin       = "https://wowify.local"
 	externalHost = "github.com"
-	badRequest   = `{"id":0,"ok":false,"error":"bad request"}`
+	// spotifyHost serves the sign-in page; the one other Spotify page the
+	// window may open is the developer dashboard, matched exactly below.
+	spotifyHost = "accounts.spotify.com"
+	spotifyDev  = "https://developer.spotify.com/dashboard"
+	badRequest  = `{"id":0,"ok":false,"error":"bad request"}`
 )
 
 type request struct {
@@ -110,7 +114,8 @@ func originOK(source string) bool {
 }
 
 // externalURL returns the link to open in the default browser, or false when
-// the link is not an https page on github.com.
+// the link is not an https page on github.com or accounts.spotify.com, or
+// exactly the Spotify developer dashboard.
 func externalURL(raw string) (string, bool) {
 	if raw == "" || len(raw) > maxExternal {
 		return "", false
@@ -121,10 +126,13 @@ func externalURL(raw string) (string, bool) {
 		}
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil || u.Host != externalHost {
+	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil {
 		return "", false
 	}
-	return u.String(), true
+	if u.Host == externalHost || u.Host == spotifyHost || raw == spotifyDev {
+		return u.String(), true
+	}
+	return "", false
 }
 
 var errExternalRefused = errors.New("that link cannot be opened from here")

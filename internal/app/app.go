@@ -59,6 +59,11 @@ type Deps struct {
 	Log       func(string, ...any)
 	// Spotify is the optional Spicetify link. Nil means the feature is absent.
 	Spotify SpotifyLink
+	// Account is the optional Spotify account connection. Nil means absent.
+	Account SpotifyAccount
+	// OpenURL opens a page in the default browser. It is only ever given
+	// the one fixed address the account section links to. Nil for none.
+	OpenURL func(url string) error
 	// Trim is called when a download has finished and its memory could be
 	// returned to the system. It must not block. Nil for none.
 	Trim func()
@@ -112,6 +117,7 @@ type Snapshot struct {
 		NeedsConfirm bool        `json:"needsConfirm"`
 	} `json:"update"`
 	Spotify SpotifyView `json:"spotify"`
+	Account AccountView `json:"account"`
 	Toast   *Toast      `json:"toast"`
 }
 
@@ -142,6 +148,7 @@ type App struct {
 
 	refreshMu sync.Mutex // serialises refresh so the newest read wins
 	spotMu    sync.Mutex // one Spotify action at a time; never held with mu
+	accMu     sync.Mutex // one account action at a time; never held with mu
 
 	mu sync.Mutex
 	// Cache of slow reads, filled by refresh.
@@ -267,6 +274,10 @@ func (a *App) refresh() {
 	a.mu.Unlock()
 }
 
+// Refresh re-reads the slow state. The Spotify connection calls it when its
+// sign-in state changes.
+func (a *App) Refresh() { a.refresh() }
+
 // UpdateAvailable reports whether a newer release is known and not yet being
 // installed.
 func (a *App) UpdateAvailable() bool {
@@ -280,6 +291,10 @@ func (a *App) UpdateAvailable() bool {
 func (a *App) Snapshot() Snapshot {
 	st := a.d.Status()
 	cfg := a.d.Store.Get()
+	var acc AccountStatus
+	if a.d.Account != nil {
+		acc = a.d.Account.Status()
+	}
 	var spotSt spicetify.Status
 	var spotRunning bool
 	if l := a.d.Spotify; l != nil && cfg.Spicetify {
@@ -341,6 +356,7 @@ func (a *App) Snapshot() Snapshot {
 	u.NeedsConfirm = a.upd.needsConfirm && linked
 
 	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
+	s.Account = accountView(acc, cfg, spotSt, spotRunning)
 
 	if a.toast != nil {
 		t := *a.toast
@@ -478,6 +494,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return err
 	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
+	case "accountBegin", "accountCancel", "accountDisconnect", "accountFollow", "accountOpenDeveloperSite":
+		return a.doAccount(action, arg)
 	case "checkUpdate":
 		return a.startCheck(true)
 	case "startUpdate":

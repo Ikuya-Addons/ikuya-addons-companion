@@ -23,7 +23,7 @@ func TestOpenLyricsPlayerFollowsTheOnlineLyricsSettingWithoutARestart(t *testing
 
 	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.Config{})
 	l := testLink(t)
-	p, err := openLyricsPlayer(store, l, nil)
+	p, err := openLyricsPlayer(store, l, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

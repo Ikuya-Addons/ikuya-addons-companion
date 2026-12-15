@@ -39,6 +39,23 @@ type Config struct {
 	// OnlineLyrics lets the companion look a song's lyrics up on lrclib.net,
 	// which is sent the song's title, artist, album and length. Off by default.
 	OnlineLyrics bool `json:"onlineLyrics"`
+	// SpotifyClientID is the Client ID of the Spotify app the player made for
+	// the account connection. It is public, not a secret; the login itself
+	// lives in the Windows Credential Manager, never here.
+	SpotifyClientID string `json:"spotifyClientId"`
+	// SpotifyFollow is which playback the account connection follows: "pc" (or
+	// empty) for the Spotify app on this PC, "any" for any device or app. See
+	// NormalFollow.
+	SpotifyFollow string `json:"spotifyFollow"`
+}
+
+// NormalFollow maps s to "pc" or "any". Matching is case-insensitive and
+// ignores surrounding space; anything else, including empty, becomes "pc".
+func NormalFollow(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), "any") {
+		return "any"
+	}
+	return "pc"
 }
 
 // NormalAppearance maps s to one of "system", "night" or "day". Matching is

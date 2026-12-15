@@ -191,6 +191,39 @@ func TestExternalPolicy(t *testing.T) {
 	}
 }
 
+func TestExternalURLAllowsOnlyTheSpotifyPages(t *testing.T) {
+	good := []string{
+		"https://developer.spotify.com/dashboard",
+		"https://accounts.spotify.com/authorize?client_id=x&state=y",
+		"https://accounts.spotify.com/",
+	}
+	bad := []string{
+		"https://developer.spotify.com/dashboard/",
+		"https://developer.spotify.com/dashboard?x=1",
+		"https://developer.spotify.com/",
+		"https://developer.spotify.com/dashboard/applications",
+		"https://api.spotify.com/v1/me",
+		"https://open.spotify.com/",
+		"https://spotify.com/dashboard",
+		"https://accounts.spotify.com.evil.example/",
+		"https://evil.example/accounts.spotify.com",
+		"https://accounts.spotify.com@evil.example/",
+		"https://user@accounts.spotify.com/",
+		"http://accounts.spotify.com/",
+		"https://developer.spotify.com.evil.example/dashboard",
+	}
+	for _, u := range good {
+		if got, ok := externalURL(u); !ok || got != u {
+			t.Errorf("%q should be allowed unchanged, got %q %v", u, got, ok)
+		}
+	}
+	for _, u := range bad {
+		if _, ok := externalURL(u); ok {
+			t.Errorf("%q must be refused", u)
+		}
+	}
+}
+
 func TestOrigin(t *testing.T) {
 	for _, s := range []string{"https://wowify.local/index.html", "https://wowify.local/", "https://wowify.local"} {
 		if !originOK(s) {

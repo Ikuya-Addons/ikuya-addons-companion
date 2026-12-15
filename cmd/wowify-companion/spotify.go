@@ -111,14 +111,27 @@ func (l *spotifyLink) Installed() (present, cur bool) { return spicetify.Install
 func (l *spotifyLink) Found() bool                    { _, ok := spicetify.ExtensionDir(); return ok }
 
 // wrapPlayer is the player the engine reads: the Windows session alone, or
-// merged with the extension while the link is running.
-func (l *spotifyLink) wrapPlayer(system media.Player) media.Player {
+// with the extension in front of it while the link is running and with the
+// Spotify account connection behind it once there is one. acct may be nil.
+func (l *spotifyLink) wrapPlayer(system media.Player, acct *spotifyAccount) media.Player {
 	srv := l.server()
-	if srv == nil {
+	web := acct.Source()
+	if srv == nil && web == nil {
 		return system
 	}
-	src := srv.Player()
-	p := media.NewChooser(system, src, src.Connected)
+	s := media.Sources{System: system}
+	if srv != nil {
+		ext := srv.Player()
+		s.Ext, s.ExtConnected = ext, ext.Connected
+	}
+	if web != nil {
+		s.Web = web
+		s.WebUsable = web.Connected
+		s.WebFollowsAny = func() bool { return config.NormalFollow(l.store.Get().SpotifyFollow) == "any" }
+		s.WebCover = acct.Cover
+		s.OnLocalChange = acct.Nudge
+	}
+	p := media.NewChooserOf(s)
 	media.LogSwitches(p, l.logf)
 	return p
 }
@@ -130,13 +143,14 @@ var newSystemPlayer = func(preferred string) (media.Player, error) {
 }
 
 // openPlayer is the engine's player: the Windows media session, with the
-// extension in front of it while the link runs.
-func openPlayer(preferred string, spot *spotifyLink) (media.Player, error) {
+// extension in front of it while the link runs and the Spotify account
+// connection behind it once there is one.
+func openPlayer(preferred string, spot *spotifyLink, acct *spotifyAccount) (media.Player, error) {
 	p, err := newSystemPlayer(preferred)
 	if err != nil {
 		return nil, err
 	}
-	return spot.wrapPlayer(p), nil
+	return spot.wrapPlayer(p, acct), nil
 }
 
 // coverDir is the folder prepared playlist covers are kept in between runs,

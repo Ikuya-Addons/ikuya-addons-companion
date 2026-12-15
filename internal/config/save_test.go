@@ -21,6 +21,8 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 		SetupDone:       true,
 		NotifiedVersion: "1.2.3",
 		OnlineLyrics:    true,
+		SpotifyClientID: "0123456789abcdef0123456789abcdef",
+		SpotifyFollow:   "any",
 	}
 	if err := Save(p, want); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -167,5 +169,36 @@ func TestSaveWritesIndentedJSONWithNewKeys(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"setupDone": true`) {
 		t.Fatalf("file = %s", b)
+	}
+}
+
+func TestSpotifyConnectionSettingsDefaultToOffAndThisPC(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	got, err := Load(p)
+	if err != nil || got.SpotifyClientID != "" || NormalFollow(got.SpotifyFollow) != "pc" {
+		t.Fatalf("defaults = %+v, %v", got, err)
+	}
+	if err := Save(p, Config{SpotifyClientID: "abc", SpotifyFollow: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"spotifyClientId": "abc"`, `"spotifyFollow": "any"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("saved file lacks %s in %s", key, b)
+		}
+	}
+	if strings.Contains(strings.ToLower(string(b)), "refresh") {
+		t.Errorf("the file mentions a refresh token: %s", b)
+	}
+}
+
+func TestNormalFollow(t *testing.T) {
+	for in, want := range map[string]string{"": "pc", "pc": "pc", "PC": "pc", " any ": "any", "ANY": "any", "everything": "pc"} {
+		if got := NormalFollow(in); got != want {
+			t.Errorf("NormalFollow(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

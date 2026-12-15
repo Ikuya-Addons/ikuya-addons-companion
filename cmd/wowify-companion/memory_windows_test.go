@@ -31,7 +31,7 @@ func TestIdleCoreHeap(t *testing.T) {
 	if err := spot.Start(); err != nil {
 		t.Skipf("no listener here: %v", err)
 	}
-	eng, release, err := buildEngine(store, spot, nil, func(string, ...any) {})
+	eng, release, err := buildEngine(store, spot, nil, nil, func(string, ...any) {})
 	if err != nil {
 		t.Skipf("no capture here: %v", err)
 	}

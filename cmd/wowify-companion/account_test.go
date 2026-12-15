@@ -1,0 +1,297 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/secret"
+	"github.com/wowify/wowify/companion/internal/spotifyapi"
+)
+
+const (
+	testClientID = "0123456789abcdef0123456789abcdef"
+	testAccess   = "access-token-for-the-test"
+	testRefresh  = "refresh-token-for-the-test"
+)
+
+// acctRig is a spotifyAccount with a fake sign-in, a memory secret store, a
+// game that is never linked (so no request can be made) and a recording log.
+type acctRig struct {
+	a        *spotifyAccount
+	store    *config.Store
+	secrets  secret.Store
+	restarts atomic.Int32
+	changes  atomic.Int32
+
+	mu    sync.Mutex
+	lines []string
+	login func(ctx context.Context) (spotifyapi.Tokens, error)
+}
+
+func newAcctRig(t *testing.T, cfg config.Config) *acctRig {
+	t.Helper()
+	r := &acctRig{
+		store:   config.NewStore(filepath.Join(t.TempDir(), "config.json"), cfg),
+		secrets: secret.NewMemory(),
+		login: func(context.Context) (spotifyapi.Tokens, error) {
+			return spotifyapi.Tokens{Access: testAccess, Refresh: testRefresh, Expires: time.Now().Add(time.Hour)}, nil
+		},
+	}
+	r.a = newSpotifyAccount(accountOptions{
+		store:   r.store,
+		secrets: r.secrets,
+		ep:      spotifyapi.Endpoints{Accounts: "http://127.0.0.1:1", API: "http://127.0.0.1:1"},
+		logf: func(f string, args ...any) {
+			r.mu.Lock()
+			r.lines = append(r.lines, fmt.Sprintf(f, args...))
+			r.mu.Unlock()
+		},
+		linked:  func() bool { return false },
+		open:    func(string) error { return nil },
+		restart: func() { r.restarts.Add(1) },
+		login: func(ctx context.Context, _ spotifyapi.Endpoints, _ string, _ func(string) error) (spotifyapi.Tokens, error) {
+			return r.login(ctx)
+		},
+	})
+	r.a.SetOnChange(func() { r.changes.Add(1) })
+	t.Cleanup(func() {
+		r.a.Close()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		for _, l := range r.lines {
+			if strings.Contains(l, testAccess) || strings.Contains(l, testRefresh) || strings.Contains(l, testClientID) {
+				t.Errorf("the log carries a secret: %q", l)
+			}
+		}
+	})
+	return r
+}
+
+func (r *acctRig) stored() bool {
+	return spotifyapi.NewTokenSource(spotifyapi.Endpoints{}, testClientID, r.secrets, nil).SignedIn()
+}
+
+func (r *acctRig) waitState(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if r.a.Status().State == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("state = %+v, want %s", r.a.Status(), want)
+}
+
+func TestNothingExistsUntilAClientIDOrLoginIsThere(t *testing.T) {
+	r := newAcctRig(t, config.Config{SpotifyClientID: testClientID}) // an ID alone is not a login
+	r.a.Start()
+	if r.a.Source() != nil || r.a.Status().State != "off" {
+		t.Fatalf("source %v status %+v", r.a.Source(), r.a.Status())
+	}
+}
+
+func TestStartWithAStoredLoginIsConnected(t *testing.T) {
+	r := newAcctRig(t, config.Config{SpotifyClientID: testClientID})
+	if err := spotifyapi.NewTokenSource(spotifyapi.Endpoints{}, testClientID, r.secrets, nil).Adopt(spotifyapi.Tokens{Access: testAccess, Refresh: testRefresh}); err != nil {
+		t.Fatal(err)
+	}
+	r.a.Start()
+	if r.a.Source() == nil || r.a.Status().State != "connected" {
+		t.Fatalf("source %v status %+v", r.a.Source(), r.a.Status())
+	}
+	if r.restarts.Load() != 0 {
+		t.Error("the engine was restarted at start-up")
+	}
+}
+
+func TestBeginSignsInAndTheEngineLearnsOfTheSource(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if !r.stored() || r.a.Source() == nil || r.restarts.Load() != 1 {
+		t.Fatalf("stored %v source %v restarts %d", r.stored(), r.a.Source(), r.restarts.Load())
+	}
+	if r.changes.Load() == 0 {
+		t.Error("the window was never told")
+	}
+	// A second sign-in with the same ID reuses the connection.
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.restarts.Load() != 1 {
+		t.Errorf("restarts = %d", r.restarts.Load())
+	}
+}
+
+func TestBeginFailuresShowAsSentences(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{spotifyapi.ErrDenied, "Spotify's approval page was closed or declined. Nothing was connected."},
+		{spotifyapi.ErrTimedOut, "Spotify never sent the sign-in back. Check that the Redirect URI in your Spotify app is exactly the one shown here, then try again."},
+		{errors.New("exchange failed: token=" + testRefresh), "Signing in to Spotify did not work. Try again in a moment."},
+	} {
+		r := newAcctRig(t, config.Config{})
+		r.login = func(ctx context.Context) (spotifyapi.Tokens, error) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(beginSettle + 100*time.Millisecond):
+			}
+			return spotifyapi.Tokens{}, c.err
+		}
+		if err := r.a.Begin(testClientID); err != nil {
+			t.Fatalf("a late failure was reported by Begin: %v", err)
+		}
+		if r.a.Status().State != "waiting" {
+			t.Fatalf("state %+v", r.a.Status())
+		}
+		r.waitState(t, "failed")
+		if st := r.a.Status(); st.Error != c.want || st.Name != "" {
+			t.Errorf("%+v, want error %q", st, c.want)
+		}
+		if r.stored() || r.a.Source() != nil {
+			t.Error("a failed sign-in left something behind")
+		}
+	}
+}
+
+func TestBeginReportsAPortBusyAtOnce(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	r.login = func(context.Context) (spotifyapi.Tokens, error) {
+		return spotifyapi.Tokens{}, fmt.Errorf("%w: listen tcp 127.0.0.1:47620: bind", spotifyapi.ErrPortBusy)
+	}
+	err := r.a.Begin(testClientID)
+	if !errors.Is(err, spotifyapi.ErrPortBusy) {
+		t.Fatalf("err = %v", err)
+	}
+	if st := r.a.Status(); st.State != "failed" || !strings.Contains(st.Error, "47620") {
+		t.Fatalf("%+v", st)
+	}
+	if err := r.a.Begin("not an id"); !errors.Is(err, spotifyapi.ErrBadClient) {
+		t.Fatalf("a bad ID gave %v", err)
+	}
+}
+
+func TestCancelEndsAWaitingSignInWithoutAFailure(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	r.login = func(ctx context.Context) (spotifyapi.Tokens, error) {
+		<-ctx.Done()
+		return spotifyapi.Tokens{}, ctx.Err()
+	}
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	if r.a.Status().State != "waiting" {
+		t.Fatalf("%+v", r.a.Status())
+	}
+	r.a.Cancel()
+	r.a.wg.Wait()
+	if st := r.a.Status(); st.State != "off" || st.Error != "" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestDisconnectForgetsTheLoginAndDropsTheConnection(t *testing.T) {
+	r := newAcctRig(t, config.Config{SpotifyClientID: testClientID})
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	src := r.a.Source()
+	if err := r.a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if r.stored() || r.a.Status().State != "off" {
+		t.Fatalf("stored %v status %+v", r.stored(), r.a.Status())
+	}
+	if src.Connected() {
+		t.Error("the source is still attached")
+	}
+	if r.store.Get().SpotifyClientID != testClientID {
+		t.Error("the Client ID was dropped")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !strings.Contains(strings.Join(r.lines, "\n"), "spotify account: disconnected") {
+		t.Errorf("log %q", r.lines)
+	}
+}
+
+func TestDisconnectWithoutAConnectionStillForgetsAStoredLogin(t *testing.T) {
+	r := newAcctRig(t, config.Config{SpotifyClientID: testClientID})
+	if err := spotifyapi.NewTokenSource(spotifyapi.Endpoints{}, testClientID, r.secrets, nil).Adopt(spotifyapi.Tokens{Refresh: testRefresh}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.Disconnect(); err != nil || r.stored() {
+		t.Fatalf("err %v stored %v", err, r.stored())
+	}
+}
+
+func TestAnotherClientIDGetsItsOwnConnection(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	first := r.a.stk
+	other := strings.ToUpper(testClientID)
+	if err := r.a.Begin(other); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.a.stk == first || r.a.stk.clientID != other {
+		t.Error("the old connection was kept for a new Client ID")
+	}
+	if r.restarts.Load() != 1 {
+		t.Errorf("restarts = %d; the source is the same one", r.restarts.Load())
+	}
+}
+
+func TestWrapPlayerAddsTheConnectionOnceItExists(t *testing.T) {
+	var sys = stubPlayer{}
+	r := newAcctRig(t, config.Config{})
+	l := testLink(t)
+	if got := l.wrapPlayer(sys, r.a); got != sys {
+		t.Fatal("wrapped with no connection")
+	}
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	got := l.wrapPlayer(sys, r.a)
+	if got == sys {
+		t.Fatal("not wrapped once connected")
+	}
+	_ = got.Close()
+}
+
+func TestSpotifyPageAllowsOnlyTheDashboardAndTheSignInHost(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://developer.spotify.com/dashboard":            true,
+		"https://accounts.spotify.com/authorize?client_id=x": true,
+		"https://developer.spotify.com/dashboard/":           false,
+		"http://accounts.spotify.com/authorize":              false,
+		"https://accounts.spotify.com.evil.example/":         false,
+		"https://user@accounts.spotify.com/":                 false,
+		"https://example.com/":                               false,
+		"file:///C:/Windows/System32/calc.exe":               false,
+		"":                                                   false,
+	} {
+		if got := spotifyPage(u); got != want {
+			t.Errorf("spotifyPage(%q) = %v, want %v", u, got, want)
+		}
+	}
+}

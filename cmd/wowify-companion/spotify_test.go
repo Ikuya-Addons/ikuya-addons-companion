@@ -37,19 +37,19 @@ func testLink(t *testing.T) *spotifyLink {
 func TestWrapPlayerIsTheSystemPlayerUntilTheLinkRuns(t *testing.T) {
 	l := testLink(t)
 	var sys media.Player = stubPlayer{}
-	if got := l.wrapPlayer(sys); got != sys {
+	if got := l.wrapPlayer(sys, nil); got != sys {
 		t.Fatal("wrapped while the link is off")
 	}
 	if err := l.Start(); err != nil {
 		t.Fatal(err)
 	}
-	got := l.wrapPlayer(sys)
+	got := l.wrapPlayer(sys, nil)
 	if got == sys {
 		t.Fatal("not wrapped while the link runs")
 	}
 	_ = got.Close()
 	l.Stop()
-	if got := l.wrapPlayer(sys); got != sys {
+	if got := l.wrapPlayer(sys, nil); got != sys {
 		t.Fatal("wrapped after Stop")
 	}
 }
@@ -90,14 +90,14 @@ func TestOpenPlayerPutsTheExtensionInFrontWhileTheLinkRuns(t *testing.T) {
 	t.Cleanup(func() { newSystemPlayer = old })
 
 	l := testLink(t)
-	got, err := openPlayer("", l)
+	got, err := openPlayer("", l, nil)
 	if err != nil || got != sys {
 		t.Fatalf("link off: got %v, %v; want the system player", got, err)
 	}
 	if err := l.Start(); err != nil {
 		t.Fatal(err)
 	}
-	got, err = openPlayer("", l)
+	got, err = openPlayer("", l, nil)
 	if err != nil || got == sys {
 		t.Fatalf("link running: the engine would still read only the Windows session (%v)", err)
 	}
