@@ -90,7 +90,12 @@ func directAttached(state string) bool { return state == directStarting || state
 // StartDirect opens the direct connection when the switch was left on. It
 // returns at once; the main program calls it once the window and the tray exist.
 func (a *App) StartDirect() {
-	if a.d.Direct == nil || !a.d.Store.Get().SpotifyDirect {
+	if a.d.Direct == nil {
+		return
+	}
+	a.directSwitch.Lock()
+	defer a.directSwitch.Unlock()
+	if !a.d.Store.Get().SpotifyDirect {
 		return
 	}
 	a.d.Direct.Enable()
@@ -126,11 +131,13 @@ func (a *App) directJob(fn func()) {
 // directOpening. A failed attempt rests automatic reopening for a while.
 func (a *App) openNow() {
 	l := a.d.Direct
-	err := l.Open(context.Background())
+	_ = l.Open(context.Background())
 	state, _ := l.State()
 	a.mu.Lock()
 	a.directOpening--
-	if err != nil || state == directFailed || state == "unsupported" {
+	// Only an attempt that really failed rests automatic reopening; one that
+	// was refused or cancelled, because the switch went off, did not fail.
+	if state == directFailed || state == "unsupported" {
 		a.directRetryAt = a.d.Now().Add(directRetryAfter)
 	}
 	a.mu.Unlock()
@@ -148,11 +155,17 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 		if err != nil {
 			return err
 		}
+		a.directSwitch.Lock()
+		defer a.directSwitch.Unlock()
 		if on {
 			return a.turnDirectOn(l)
 		}
 		return a.turnDirectOff(l, confirm)
 	case "directReopen":
+		// The switch is read and the link enabled under the lock that turning
+		// it off takes, so a reopen cannot undo a turn-off.
+		a.directSwitch.Lock()
+		defer a.directSwitch.Unlock()
 		if !a.d.Store.Get().SpotifyDirect {
 			return errors.New("the direct Spotify connection is off")
 		}

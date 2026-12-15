@@ -79,6 +79,7 @@ type Link struct {
 	pollEvery    time.Duration
 	strayGrace   time.Duration
 	exitWait     time.Duration
+	onPoll       func() // called after each look at the extension; for tests
 
 	opening atomic.Bool
 	ctl     sync.Mutex // held by Open for its whole run, and by Close
@@ -435,22 +436,34 @@ func (l *Link) watchConnect(r *run, deadline time.Time) {
 			return
 		case <-t.C:
 		}
-		if l.connected() {
-			return
+		done := l.pollConnect(r, deadline)
+		if l.onPoll != nil {
+			l.onPoll()
 		}
-		if !l.o.Now().Before(deadline) {
-			l.mu.Lock()
-			timedOut := l.cur == r && l.state == StateStarting
-			if timedOut {
-				l.state, l.reason, l.lateConnect = StateFailed, MsgNoExtension, true
-			}
-			l.mu.Unlock()
-			if timedOut {
-				l.o.Logf("spotify: direct connection failed: connect")
-			}
+		if done {
 			return
 		}
 	}
+}
+
+// pollConnect looks once; it reports whether the watching is over.
+func (l *Link) pollConnect(r *run, deadline time.Time) bool {
+	if l.connected() {
+		return true
+	}
+	if l.o.Now().Before(deadline) {
+		return false
+	}
+	l.mu.Lock()
+	timedOut := l.cur == r && l.state == StateStarting
+	if timedOut {
+		l.state, l.reason, l.lateConnect = StateFailed, MsgNoExtension, true
+	}
+	l.mu.Unlock()
+	if timedOut {
+		l.o.Logf("spotify: direct connection failed: connect")
+	}
+	return true
 }
 
 // waitExit waits a little for the process of r to go after its pipes closed.

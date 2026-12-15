@@ -191,6 +191,7 @@ type App struct {
 	directCheckAt  time.Time     // not looked at before this
 	directRetryAt  time.Time     // no automatic reopening before this, after a failure
 	autoPlayCheck  bool          // the automatic update is asking whether music plays
+	directSwitch   sync.Mutex    // the switch and the link are changed together
 	directTail     chan struct{} // closed when the last queued direct job has finished
 }
 

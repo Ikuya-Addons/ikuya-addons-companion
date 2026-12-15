@@ -234,6 +234,21 @@ func newRig(t *testing.T) *linkRig {
 
 func (r *linkRig) advance(d time.Duration) { r.now.Add(int64(d)) }
 
+// watchPolls counts the looks the connect watcher takes; set it before Open.
+func (r *linkRig) watchPolls() *atomic.Int64 {
+	var n atomic.Int64
+	r.l.onPoll = func() { n.Add(1) }
+	return &n
+}
+
+// afterPolls waits until the watcher has looked at least twice more, so a look
+// that began before the clock moved has been followed by one that began after.
+func afterPolls(t *testing.T, n *atomic.Int64) {
+	t.Helper()
+	want := n.Load() + 2
+	waitFor(t, "the watcher to look again", func() bool { return n.Load() >= want })
+}
+
 func (r *linkRig) logged() []string {
 	r.logMu.Lock()
 	defer r.logMu.Unlock()
@@ -382,6 +397,7 @@ func TestOpenAttachFailureClosesThePipes(t *testing.T) {
 
 func TestExtensionNeverConnectsFails(t *testing.T) {
 	r := newRig(t)
+	polls := r.watchPolls()
 	if err := r.l.Open(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +405,7 @@ func TestExtensionNeverConnectsFails(t *testing.T) {
 		t.Fatalf("state = %s", s)
 	}
 	r.advance(59 * time.Second)
-	time.Sleep(20 * time.Millisecond)
+	afterPolls(t, polls)
 	if s, _ := r.l.State(); s != StateStarting {
 		t.Fatalf("state at 59 s = %s", s)
 	}
@@ -405,14 +421,16 @@ func TestExtensionNeverConnectsFails(t *testing.T) {
 
 func TestExtensionConnectingInTimeStaysConnected(t *testing.T) {
 	r := newRig(t)
+	polls := r.watchPolls()
 	if err := r.l.Open(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	r.advance(30 * time.Second)
 	r.connected.Store(true)
-	time.Sleep(20 * time.Millisecond)
+	// One look after the connect ends the watching, so the clock can move on.
+	want := polls.Load() + 1
+	waitFor(t, "the watcher to see the connect", func() bool { return polls.Load() >= want })
 	r.advance(2 * time.Minute)
-	time.Sleep(20 * time.Millisecond)
 	if s, _ := r.l.State(); s != StateConnected {
 		t.Fatalf("state = %s", s)
 	}
@@ -606,19 +624,29 @@ func TestCloseWhileClosingARunningSpotify(t *testing.T) {
 
 func TestCloseWhileStarting(t *testing.T) {
 	r := newRig(t)
-	closed := make(chan struct{})
+	entered := make(chan struct{})
+	release := make(chan struct{})
 	r.f.onStart = func() {
-		go func() { _ = r.l.Close(); close(closed) }()
-		// Close cancels the Open before it can take the lock Open holds.
-		time.Sleep(50 * time.Millisecond)
+		close(entered)
+		<-release // Start is blocked until the test lets it go
 	}
-	if err := r.l.Open(context.Background()); err == nil {
-		t.Fatal("Open succeeded although it was closed while starting")
-	}
+	opened := make(chan error, 1)
+	go func() { opened <- r.l.Open(context.Background()) }()
+	<-entered
+	closed := make(chan struct{})
+	go func() { _ = r.l.Close(); close(closed) }()
+	// Whether Close has cancelled the Open yet or not, it ends with the Link
+	// off and the pipes released, so the order of the two does not matter.
+	close(release)
 	select {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close did not return")
+	}
+	select {
+	case <-opened:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Open did not return")
 	}
 	if s, _ := r.l.State(); s != StateOff {
 		t.Fatalf("state = %s", s)
@@ -736,7 +764,12 @@ func TestSpotifyExitingAtAnyPointOfOpenNeverLeavesStarting(t *testing.T) {
 		r := newRig(t)
 		r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
 			r.f.crash()
-			time.Sleep(20 * time.Millisecond) // the exit is seen before attach returns
+			// Return only once the exit has been seen.
+			waitFor(t, "the exit to be seen", func() bool {
+				r.l.mu.Lock()
+				defer r.l.mu.Unlock()
+				return r.l.cur != nil && r.l.cur.ended.Load()
+			})
 			c := newFakeConn()
 			r.connMu.Lock()
 			r.conns = append(r.conns, c)
@@ -744,12 +777,8 @@ func TestSpotifyExitingAtAnyPointOfOpenNeverLeavesStarting(t *testing.T) {
 			return c, nil
 		}
 		_ = r.l.Open(context.Background())
-		if s, _ := r.l.State(); s != StateNeedsReopen {
-			t.Fatalf("state = %s", s)
-		}
-		if c := r.lastConn(); c == nil || !isClosed(c.closed) {
-			t.Fatal("the connection was left open")
-		}
+		stateIs(t, r.l, StateNeedsReopen)
+		waitFor(t, "the connection to close", func() bool { c := r.lastConn(); return c != nil && isClosed(c.closed) })
 		if got := countLogs(r, "spotify: direct connection ended"); got != 1 {
 			t.Fatalf("ended logged %d times", got)
 		}

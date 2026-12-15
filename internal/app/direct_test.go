@@ -400,12 +400,13 @@ func TestAutoReopenDoesNotStackOpens(t *testing.T) {
 	waitUntil(t, func() bool { return r.d.count("Open") == 1 })
 	r.advance(11 * time.Second)
 	r.a.Tick()
-	time.Sleep(50 * time.Millisecond)
+	// Let the first Open end; wait covers every worker the second Tick may have
+	// started wrongly, and each of those would call Open.
+	close(r.d.openGate)
+	r.a.wait()
 	if r.d.count("Open") != 1 {
 		t.Fatalf("a second Open started while one ran: %d", r.d.count("Open"))
 	}
-	close(r.d.openGate)
-	r.a.wait()
 }
 
 func waitUntil(t *testing.T, cond func() bool) {
@@ -531,5 +532,42 @@ func TestConfirmationClearsWhenNothingWouldClose(t *testing.T) {
 	r.tick()
 	if r.a.Snapshot().Update.NeedsConfirm {
 		t.Fatal("the question outlived what it asked about")
+	}
+}
+
+func TestReopenThatReadTheSwitchBeforeTurnOffStartsNothing(t *testing.T) {
+	r := newDirectApp(t, config.Config{SpotifyDirect: true}, "needsReopen")
+	// The turn-off holds the lock the reopen needs; the reopen was called first.
+	r.a.directSwitch.Lock()
+	done := make(chan error, 1)
+	go func() { done <- r.a.Do("directReopen", nil) }()
+	_, _ = r.store.Update(func(c *config.Config) { c.SpotifyDirect = false })
+	r.d.Disable()
+	r.a.directSwitch.Unlock()
+	if err := <-done; err == nil {
+		t.Fatal("a reopen was accepted after the turn-off")
+	}
+	r.a.wait()
+	if r.d.count("Enable") != 0 || r.d.count("Open") != 0 {
+		t.Fatalf("the reopen undid the turn-off: %s", r.d.order())
+	}
+}
+
+func TestOffThenOnDoesNotPauseAutomaticReopening(t *testing.T) {
+	r := newDirectApp(t, config.Config{SpotifyDirect: true}, "needsReopen")
+	r.d.stray = true
+	// An Open that was refused or cancelled returns an error and leaves the link off.
+	r.d.openErr = errors.New("cancelled")
+	r.d.openTo = "off"
+	r.advance(time.Minute)
+	r.tick()
+	if r.d.count("Open") != 1 {
+		t.Fatalf("opens = %d", r.d.count("Open"))
+	}
+	r.d.set("needsReopen", "")
+	r.advance(11 * time.Second)
+	r.tick()
+	if r.d.count("Open") != 2 {
+		t.Fatalf("a refused Open paused automatic reopening: opens = %d", r.d.count("Open"))
 	}
 }
