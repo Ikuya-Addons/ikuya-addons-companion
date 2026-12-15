@@ -62,6 +62,7 @@ type stateMsg struct {
 	Playing    bool     `json:"playing"`
 	Title      string   `json:"title"`
 	Artist     string   `json:"artist"`
+	CoArtists  string   `json:"coArtists"`
 	Album      string   `json:"album"`
 	DurationMs *float64 `json:"durationMs"`
 	PositionMs *float64 `json:"positionMs"`
@@ -117,6 +118,7 @@ type hello struct {
 type stateData struct {
 	playing                      bool
 	title, artist, album         string
+	coArtists                    string // the other artists, "" when there are none
 	durationMs, positionMs       int64
 	shuffle                      bool
 	repeat                       byte
@@ -180,6 +182,7 @@ func parseState(text string) (stateData, error) {
 		title:      clipText(cleanText(m.Title), protocol.MaxTextBytes),
 		artist:     clipText(cleanText(m.Artist), protocol.MaxTextBytes),
 		album:      clipText(cleanText(m.Album), protocol.MaxTextBytes),
+		coArtists:  clipText(cleanText(m.CoArtists), protocol.MaxCoArtistBytes),
 		shuffle:    m.Shuffle,
 		liked:      m.Liked,
 		canSeek:    m.Can.Seek,

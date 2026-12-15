@@ -726,10 +726,16 @@
    "bytes": [5, 1, 7, 0, 3, 0, 0, 0, 0, 0]
   }
  },
+ "coArtists": {
+  "_doc": "The playing track's other artists. State tag 0x1C coArtists (str: u16 BE length and UTF-8 bytes), written only when not empty and clipped to maxBytes; state = the plain state vector plus it, the plain vector reads no co-artists.",
+  "text": "Moonwell Static, Zażółć",
+  "maxBytes": 80,
+  "state": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 28, 0, 27, 77, 111, 111, 110, 119, 101, 108, 108, 32, 83, 116, 97, 116, 105, 99, 44, 32, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135]
+ },
  "lyrics": {
   "_doc": "Lyrics. State tag 0x1B lyricsRev (one byte, written only when non-zero); stateRev = the plain state vector plus it, the plain vector reads lyricsRev 0. List kind 7 (ListLyrics): the request keeps the 10-byte form with rev = the lyrics revision the game saw, item 0, offset = index of the first line wanted. The answer has the usual header (kind, status, rev, item u16, offset u16, total u16, count u8) and, only when status is 0 (ok), per line timeMs u32 BE then the text as a u16 BE length and bytes. total = lines of the whole lyric; ok with total 0 = the track has no lyrics. Unsynced lyrics have every timeMs 0. Text longer than lineBytes bytes is cut at a character boundary and ends in an ellipsis. At most maxRows lines in one answer.",
   "lyricsRev": 9,
-  "lineBytes": 96,
+  "lineBytes": 180,
   "maxRows": 24,
   "maxLines": 400,
   "stateRev": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 27, 9],

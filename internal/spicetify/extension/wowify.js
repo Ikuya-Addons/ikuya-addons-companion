@@ -10,7 +10,7 @@
 //   - Connects to the WoWify companion on this PC, only to ws://127.0.0.1:<port>
 //     (ports 47611 to 47615). Its only other network requests are reading
 //     playlist covers and searching Spotify, below.
-//   - Sends the current track (title, artist, album), play state, position,
+//   - Sends the current track (title, artists, album), play state, position,
 //     shuffle, repeat, whether it is liked, and the next 20 queued tracks
 //     (title, artist, length), and the address of the playing track and of
 //     each song in a page of songs.
@@ -100,6 +100,7 @@
       playing: !d.isPaused && !!(item.uri || md.title),
       title: text(md.title),
       artist: text(md.artist_name),
+      coArtists: coArtists(md),
       album: text(md.album_title),
       durationMs: duration,
       positionMs: position,
@@ -234,6 +235,21 @@
     const first = Array.isArray(a) ? a[0] : a && Array.isArray(a.items) ? a.items[0] : null;
     if (!first) return "";
     return text(first.name || (first.profile && first.profile.name));
+  }
+
+  // The names of the playing track's other artists, joined with ", ". The
+  // player's metadata names the first artist as artist_name and the others as
+  // artist_name:1, artist_name:2 and so on.
+  const CO_ARTISTS_MOST = 8;
+  function coArtists(md) {
+    const first = text(md && md.artist_name);
+    const out = [];
+    for (let i = 1; i <= CO_ARTISTS_MOST; i++) {
+      const name = text(md && md["artist_name:" + i]).trim();
+      if (!name) break;
+      if (name !== first && out.indexOf(name) < 0) out.push(name);
+    }
+    return out.join(", ");
   }
 
   // ---- Cover helpers ----

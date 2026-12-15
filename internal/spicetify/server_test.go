@@ -563,6 +563,11 @@ func TestStateExtrapolationAndFlags(t *testing.T) {
 	if got := p.State(now.Add(-time.Hour)).PositionMs; got != 1000 {
 		t.Fatalf("position before the message = %d", got)
 	}
+	c.sendJSON(goodState(map[string]any{"coArtists": "Guest\x00 One, " + strings.Repeat("é", 60)}))
+	waitUntil(t, func() bool { return p.State(now).CoArtists != "" }, "co-artists")
+	if co := p.State(now).CoArtists; !strings.HasPrefix(co, "Guest One, é") || len(co) > protocol.MaxCoArtistBytes {
+		t.Fatalf("co-artists %q (%d bytes)", co, len(co))
+	}
 	c.sendJSON(goodState(map[string]any{"playing": false, "can": map[string]any{}}))
 	waitUntil(t, func() bool { return !p.State(now).Playing }, "pause")
 	got = p.State(now.Add(5 * time.Second))

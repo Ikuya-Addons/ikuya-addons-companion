@@ -76,7 +76,7 @@ const (
 	// LyricLineBytes the clip limit, in bytes, of a line's text, and
 	// MaxLyricLines the most lines a track's lyrics keep.
 	MaxLyricRows   = 24
-	LyricLineBytes = 96
+	LyricLineBytes = 180
 	MaxLyricLines  = 400
 
 	listRequestBytes = 10

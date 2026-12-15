@@ -51,6 +51,10 @@ type State struct {
 	// lyrics source for it, any other value changes whenever the playing track
 	// changes or a source appears or disappears. Written only when non-zero.
 	LyricsRev uint8
+	// CoArtists names the track's artists other than Artist, joined with
+	// ", "; empty when it has one artist or the player does not say. Written
+	// only when not empty, clipped to MaxCoArtistBytes.
+	CoArtists string
 }
 
 const stateVersion = 1
@@ -60,6 +64,9 @@ const stateVersion = 1
 // of state cost the addon one more slot file: without a bound, one very long
 // title would use hundreds of them or fail to send at all.
 const MaxTextBytes = 120
+
+// MaxCoArtistBytes is the most bytes of the other artists' names that are sent.
+const MaxCoArtistBytes = 80
 
 const ellipsis = "…"
 
@@ -146,6 +153,10 @@ func EncodeState(s State) []byte {
 	}
 	if s.LyricsRev != 0 {
 		b = append(b, 0x1B, s.LyricsRev)
+	}
+	if s.CoArtists != "" {
+		b = append(b, 0x1C)
+		b = appendString(b, s.CoArtists, MaxCoArtistBytes)
 	}
 	return b
 }

@@ -412,6 +412,7 @@ func (s *Source) State(now time.Time) protocol.State {
 		CanVolume:    d.canVolume,
 		CanQueueEdit: d.canQueueEdit,
 		CanSearch:    d.canSearch,
+		CoArtists:    d.coArtists,
 	}
 	if d.canVolume {
 		st.Volume = d.volume

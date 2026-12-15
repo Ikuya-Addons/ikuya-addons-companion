@@ -158,7 +158,7 @@ func TestEncodeListLyricsLimits(t *testing.T) {
 	if got[9] != MaxLyricRows {
 		t.Fatalf("count %d, want %d", got[9], MaxLyricRows)
 	}
-	long := strings.Repeat("宇", 40) // 120 bytes
+	long := strings.Repeat("宇", 80) // 240 bytes
 	got = EncodeList(List{Kind: ListLyrics, Status: ListOK, Total: 1, Lines: []LyricLine{{Text: long}}})
 	n := int(got[14])<<8 | int(got[15])
 	if n > LyricLineBytes || len(got) != 16+n {
