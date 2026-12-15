@@ -43,6 +43,7 @@ type coverCache struct {
 	entries  map[string]coverEntry
 	order    []string        // addresses, oldest first
 	fetching map[string]bool // addresses being fetched now, at most coverWorkers
+	loading  map[string]bool // addresses being read from the disk cache now
 	asked    coverAsk        // the range the game asked for last
 	eager    coverEager      // the library the game asked the index of
 	sheets   map[int][]byte  // finished sheets of the current library, by block
@@ -81,7 +82,7 @@ func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 			continue
 		}
 		e, ok := s.covers.entries[it.uri]
-		if !ok || s.covers.fetching[it.uri] || (e.failed && now.Sub(e.at) >= coverRetry) {
+		if !ok || s.covers.fetching[it.uri] || s.covers.loading[it.uri] || (e.failed && now.Sub(e.at) >= coverRetry) {
 			return nil, true
 		}
 		covers[n] = e.cover
@@ -216,7 +217,7 @@ func (s *Source) coverKeyOf(uri string) string {
 // wantsCover reports whether uri has no usable answer and no fetch under way.
 // Callers hold mu.
 func (s *Source) wantsCover(uri string, now time.Time) bool {
-	if s.covers.fetching[uri] {
+	if s.covers.fetching[uri] || s.covers.loading[uri] {
 		return false
 	}
 	e, ok := s.covers.entries[uri]
@@ -264,15 +265,16 @@ func (s *Source) nextWanted() string {
 }
 
 // fetchCover asks the extension for one playlist's picture and keeps the
-// answer (in memory, and on disk when the library named its identity ck), then
+// answer (prepared in memory, and as it came on disk when the library named its identity ck), then
 // goes on to the next wanted row, until none is left or the connection ended.
 // It holds no lock while it waits.
 func (s *Source) fetchCover(sess *session, uri, ck string) {
 	for {
-		var cover []byte
+		var cover, raw []byte
 		r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
 		if err == nil && r.err == nil {
 			cover = art.Prepare(r.image)
+			raw = r.image
 		}
 		s.mu.Lock()
 		// A connection that ended is not the picture's fault: leave no entry,
@@ -297,7 +299,7 @@ func (s *Source) fetchCover(sess *session, uri, ck string) {
 		}
 		s.mu.Unlock()
 		if current && cover != nil {
-			disk.store(doneURI, doneCK, cover)
+			disk.store(doneURI, doneCK, raw)
 		}
 		if uri == "" {
 			return

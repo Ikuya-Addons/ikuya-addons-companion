@@ -3,9 +3,12 @@ package spicetify
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -173,16 +176,19 @@ func (s *Source) applyLibrary(sess *session, items []libItem) {
 	s.tick()
 }
 
-// loadDiskCovers puts the covers the library names (by identity) and the disk
-// holds into the cover cache at once, so they are neither fetched nor waited
+// diskWorkers is how many cached pictures are prepared at once.
+var diskWorkers = min(runtime.NumCPU(), 8)
+
+// loadDiskCovers starts putting the covers the library names (by identity) and
+// the disk holds into the cover cache, so they are neither fetched nor waited
 // for; a cover whose identity changed is forgotten and fetched again. Rows
-// without an identity (an older extension) are left to the fetches. The files
-// are read without the lock, while the rows being read count as under way, so
-// no fetch starts for them meanwhile.
+// without an identity (an older extension) are left to the fetches. Reading and
+// preparing happen on workers without the lock, first row first, so the first
+// sheet is ready long before the whole library is; the rows not yet done count
+// as pending and are not fetched meanwhile.
 func (s *Source) loadDiskCovers(sess *session) {
-	type want struct{ uri, ck string }
-	var wants []want
-	var stale []want // identities replaced, whose files are no longer needed
+	var wants []diskWant
+	var stale []diskWant // identities replaced, whose files are no longer needed
 	s.mu.Lock()
 	if s.sess != sess || s.disk == nil {
 		s.mu.Unlock()
@@ -203,38 +209,65 @@ func (s *Source) loadDiskCovers(sess *session) {
 			if e.ck == it.ck {
 				continue
 			}
-			stale = append(stale, want{it.uri, e.ck})
+			stale = append(stale, diskWant{it.uri, e.ck})
 			s.forgetCover(it.uri)
 		}
-		if s.covers.fetching[it.uri] {
+		if s.covers.fetching[it.uri] || s.covers.loading[it.uri] {
 			continue
 		}
-		if s.covers.fetching == nil {
-			s.covers.fetching = map[string]bool{}
+		if s.covers.loading == nil {
+			s.covers.loading = map[string]bool{}
 		}
-		s.covers.fetching[it.uri] = true
-		wants = append(wants, want{it.uri, it.ck})
+		s.covers.loading[it.uri] = true
+		wants = append(wants, diskWant{it.uri, it.ck})
 	}
 	disk := s.disk
+	started := len(wants) > 0 && s.spawn(func() { s.runDiskLoad(sess, disk, wants) })
+	if !started {
+		for _, w := range wants {
+			delete(s.covers.loading, w.uri)
+		}
+	}
 	s.mu.Unlock()
 	for _, w := range stale {
 		disk.remove(w.uri, w.ck)
 	}
-	covers := make([][]byte, len(wants))
-	for i, w := range wants {
-		covers[i] = disk.load(w.uri, w.ck)
+}
+
+type diskWant struct{ uri, ck string }
+
+// runDiskLoad reads and prepares the wanted covers on diskWorkers goroutines,
+// in the order given, and keeps each as it is done. A picture that does not
+// decode is deleted and left to the fetches.
+func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) {
+	jobs := make(chan diskWant)
+	var wg sync.WaitGroup
+	for range max(1, min(diskWorkers, len(wants))) {
+		wg.Go(func() {
+			for w := range jobs {
+				var cover []byte
+				if raw := disk.load(w.uri, w.ck); raw != nil {
+					if cover = art.Prepare(raw); cover == nil {
+						disk.remove(w.uri, w.ck)
+					}
+				}
+				s.mu.Lock()
+				delete(s.covers.loading, w.uri)
+				if _, has := s.covers.entries[w.uri]; cover != nil && !has && s.sess == sess && s.coverKeyOf(w.uri) == w.ck {
+					s.storeCover(w.uri, w.ck, cover, false)
+				}
+				if cover == nil && s.sess == sess {
+					s.startCoverFetches()
+				}
+				s.mu.Unlock()
+			}
+		})
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, w := range wants {
-		delete(s.covers.fetching, w.uri)
-		if _, has := s.covers.entries[w.uri]; covers[i] != nil && !has && s.sess == sess && s.coverKeyOf(w.uri) == w.ck {
-			s.storeCover(w.uri, w.ck, covers[i], false)
-		}
+	for _, w := range wants {
+		jobs <- w
 	}
-	if s.sess == sess {
-		s.startCoverFetches()
-	}
+	close(jobs)
+	wg.Wait()
 }
 
 // List answers a library request from what is kept; it never waits for the

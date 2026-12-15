@@ -1,7 +1,12 @@
 package spicetify
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +18,35 @@ import (
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
+// fakeCover is a small JPEG of one shade, as the extension would send.
 func fakeCover(shade byte) []byte {
-	b := make([]byte, art.FileBytes)
-	for i := range b {
-		b[i] = shade
+	m := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for i := 0; i < len(m.Pix); i += 4 {
+		m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = shade, 40, 90, 255
 	}
-	return b
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, m, nil); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}
+
+// noisyCover is a JPEG with texture, of a size and decoding cost like a real
+// cover's.
+func noisyCover(seed int64) []byte {
+	r := rand.New(rand.NewSource(seed))
+	m := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	for y := range 128 {
+		for x := range 128 {
+			i := m.PixOffset(x, y)
+			m.Pix[i], m.Pix[i+1], m.Pix[i+2], m.Pix[i+3] = byte(x*2+r.Intn(60)), byte(y*2+r.Intn(60)), byte(r.Intn(256)), 255
+		}
+	}
+	var b bytes.Buffer
+	if err := jpeg.Encode(&b, m, &jpeg.Options{Quality: 85}); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
 }
 
 func newDisk(t *testing.T) (*diskCovers, *[]string) {
@@ -43,7 +71,7 @@ func coverFiles(t *testing.T, d *diskCovers) []string {
 	return out
 }
 
-func TestDiskCoverRoundTripAndKeyChange(t *testing.T) {
+func TestDiskCoverRoundTripKeepsTheOriginalBytes(t *testing.T) {
 	d, _ := newDisk(t)
 	if _, err := os.Stat(d.dir); err == nil {
 		t.Fatal("the folder exists before a write")
@@ -51,10 +79,10 @@ func TestDiskCoverRoundTripAndKeyChange(t *testing.T) {
 	if d.load("spotify:playlist:a", "aaaaaaaaaaaa") != nil {
 		t.Fatal("a hit from nothing")
 	}
-	d.store("spotify:playlist:a", "aaaaaaaaaaaa", fakeCover(7))
-	got := d.load("spotify:playlist:a", "aaaaaaaaaaaa")
-	if len(got) != art.FileBytes || got[100] != 7 {
-		t.Fatalf("round trip: %d bytes", len(got))
+	raw := fakeCover(7)
+	d.store("spotify:playlist:a", "aaaaaaaaaaaa", raw)
+	if got := d.load("spotify:playlist:a", "aaaaaaaaaaaa"); !bytes.Equal(got, raw) {
+		t.Fatalf("round trip: %d bytes, want %d", len(got), len(raw))
 	}
 	if d.load("spotify:playlist:a", "bbbbbbbbbbbb") != nil || d.load("spotify:playlist:b", "aaaaaaaaaaaa") != nil {
 		t.Fatal("another key or address hit")
@@ -64,26 +92,27 @@ func TestDiskCoverRoundTripAndKeyChange(t *testing.T) {
 			t.Fatalf("unexpected file %q", n)
 		}
 	}
-	// Without a key, or with the wrong length, nothing is read or written.
-	d.store("spotify:playlist:c", "", fakeCover(1))
-	d.store("spotify:playlist:c", "cccccccccccc", []byte("short"))
+	// Without a key, or with nothing or too much to keep, nothing is written.
+	d.store("spotify:playlist:c", "", raw)
+	d.store("spotify:playlist:c", "cccccccccccc", nil)
+	d.store("spotify:playlist:c", "cccccccccccc", make([]byte, maxCoverBytes+1))
 	if n := len(coverFiles(t, d)); n != 1 {
 		t.Fatalf("%d files", n)
 	}
 }
 
-func TestDiskCoverBadSizeIsDeletedOnAMeet(t *testing.T) {
+func TestDiskCoverOldPreparedFileIsDeletedOnAMeet(t *testing.T) {
 	d, _ := newDisk(t)
 	d.store("u", "aaaaaaaaaaaa", fakeCover(1))
 	name := d.name("u", "aaaaaaaaaaaa")
-	if err := os.WriteFile(name, []byte("torn"), 0o600); err != nil {
+	if err := os.WriteFile(name, make([]byte, art.FileBytes), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if d.load("u", "aaaaaaaaaaaa") != nil {
-		t.Fatal("a torn file was used")
+		t.Fatal("a prepared-size file was used")
 	}
 	if _, err := os.Stat(name); err == nil {
-		t.Fatal("the torn file stays")
+		t.Fatal("the old file stays")
 	}
 }
 
@@ -117,14 +146,15 @@ func TestDiskCoverPruneKeepsTheMostRecentlyUsed(t *testing.T) {
 	maxDiskCovers, maxDiskBytes = 5, 1<<40
 	t.Cleanup(func() { maxDiskCovers, maxDiskBytes = was, wasBytes })
 	d, _ := newDisk(t)
+	raw := fakeCover(1)
 	base := time.Now().Add(-100 * time.Hour)
 	for i := range 5 {
 		uri := fmt.Sprint("u", i)
-		d.store(uri, "aaaaaaaaaaaa", fakeCover(byte(i)))
+		d.store(uri, "aaaaaaaaaaaa", raw)
 		at := base.Add(time.Duration(i) * time.Hour)
 		_ = os.Chtimes(d.name(uri, "aaaaaaaaaaaa"), at, at)
 	}
-	d.store("u5", "aaaaaaaaaaaa", fakeCover(5)) // now 6 files: the oldest goes
+	d.store("u5", "aaaaaaaaaaaa", raw) // now 6 files: the oldest goes
 	if d.load("u0", "aaaaaaaaaaaa") != nil {
 		t.Fatal("the least recently used file was kept")
 	}
@@ -134,7 +164,7 @@ func TestDiskCoverPruneKeepsTheMostRecentlyUsed(t *testing.T) {
 		}
 	}
 	// The byte limit counts too.
-	maxDiskCovers, maxDiskBytes = 100, 2*art.FileBytes
+	maxDiskCovers, maxDiskBytes = 100, int64(2*len(raw))
 	d.Prune()
 	if n := len(coverFiles(t, d)); n != 2 {
 		t.Fatalf("%d files under a two file byte limit", n)
@@ -144,9 +174,13 @@ func TestDiskCoverPruneKeepsTheMostRecentlyUsed(t *testing.T) {
 func TestDiskCoverPruneClearsInvalidAndTemporaryFiles(t *testing.T) {
 	d, _ := newDisk(t)
 	d.store("u", "aaaaaaaaaaaa", fakeCover(1))
-	junk := map[string]string{"x" + coverExt: "short", "left.tmp": "half a write"}
+	junk := map[string][]byte{
+		"old" + coverExt:   make([]byte, art.FileBytes),
+		"empty" + coverExt: nil,
+		"left.tmp":         []byte("half a write"),
+	}
 	for n, c := range junk {
-		_ = os.WriteFile(filepath.Join(d.dir, n), []byte(c), 0o600)
+		_ = os.WriteFile(filepath.Join(d.dir, n), c, 0o600)
 	}
 	d.Prune()
 	if got := coverFiles(t, d); len(got) != 1 {
@@ -211,61 +245,79 @@ func ckRows(n int, ckOf func(int) string) []libItem {
 
 func sameCK(i int) string { return fmt.Sprintf("%012x", i+1) }
 
-// diskSource is a Source with a cover folder and a spawn that counts fetches.
-func diskSource(t *testing.T, dir string) (*Source, *session, *atomic.Int32) {
+// diskSource is a Source with a cover folder; its spawn counts the goroutines.
+func diskSource(t testing.TB, dir string, spawned *atomic.Int32) (*Source, *session) {
 	t.Helper()
-	var spawned atomic.Int32
-	src := newSource(time.Now, func(f func()) bool { spawned.Add(1); return true })
+	src := newSource(time.Now, func(f func()) bool { spawned.Add(1); go f(); return true })
 	src.disk = newDiskCovers(dir, time.Now, nil)
 	sess := newSession(nil, hello{})
 	src.attach(sess)
 	src.applyState(sess, stateData{})
-	return src, sess, &spawned
+	return src, sess
 }
 
-func TestLibraryLoadsKnownCoversFromDiskWithoutFetching(t *testing.T) {
+func (s *Source) idle() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.covers.loading) == 0
+}
+
+func TestLibraryLoadsKnownCoversFromDiskAndFetchesTheRest(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "covers")
 	warm := newDiskCovers(dir, time.Now, nil)
-	items := ckRows(20, sameCK)
-	for i, it := range items {
-		if i != 3 { // row 3 is not on disk
-			warm.store(it.uri, it.ck, fakeCover(byte(i+1)))
+	var msgRows []map[string]any
+	for i := range 20 {
+		uri := fmt.Sprint("spotify:playlist:k", i)
+		r := artRow("playlist", fmt.Sprint("P", i), uri)
+		r["ck"] = sameCK(i)
+		msgRows = append(msgRows, r)
+		switch i {
+		case 3: // not on disk
+		case 5: // on disk but not a picture
+			warm.store(uri, sameCK(i), []byte("not a picture"))
+		default:
+			warm.store(uri, sameCK(i), fakeCover(byte(i+1)))
 		}
 	}
-	src, sess, spawned := diskSource(t, dir)
-	src.applyLibrary(sess, items)
-	src.mu.Lock()
-	n := len(src.covers.entries)
-	src.mu.Unlock()
-	if n != 19 {
-		t.Fatalf("%d covers loaded, want 19", n)
-	}
-	// The game asks for block 1 (rows 16-19): all on disk, nothing to fetch.
-	a := src.Covers(coversReq(1, 16))
-	if a.Pending != 0 || a.Covers[0] == nil {
+	ts := startTest(t)
+	ts.srv.src.disk = newDiskCovers(dir, time.Now, nil)
+	c, _ := ts.pair()
+	p := ts.srv.Player()
+	c.sendJSON(goodState(nil))
+	c.sendJSON(libMsg(msgRows...))
+	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
+	// Block 1 (rows 16-19) is all on disk: it completes with no fetch.
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 16)).Pending == 0 }, "block 1 loaded")
+	if a := p.Covers(coversReq(1, 16)); a.Covers[0] == nil {
 		t.Fatalf("block 1: %+v", a)
 	}
-	// Block 0 lacks row 3: that one cover is fetched, and only that.
-	if a = src.Covers(coversReq(1, 0)); a.Pending == 0 {
-		t.Fatal("block 0 is complete without row 3")
+	// Block 0 lacks rows 3 and 5, which are fetched, and only those.
+	p.Covers(coversReq(1, 0))
+	got := map[any]bool{}
+	for range 2 {
+		cmd := recvCmd(t, c, "cover")
+		got[cmd["arg"].(map[string]any)["uri"]] = true
+		c.sendJSON(coverReply(cmd["id"], jpegB64(t, 99)))
 	}
-	waitUntil(t, func() bool { return spawned.Load() == 1 }, "one fetch")
-	src.mu.Lock()
-	want := src.covers.fetching["spotify:playlist:k3"]
-	src.mu.Unlock()
-	if !want && spawned.Load() != 1 {
-		t.Fatal("the missing row was not the one fetched")
+	if !got["spotify:playlist:k3"] || !got["spotify:playlist:k5"] {
+		t.Fatalf("fetched %v", got)
 	}
+	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "block 0 complete")
+	// The unreadable file was replaced by the fetched picture.
+	waitUntil(t, func() bool {
+		b := warm.load("spotify:playlist:k5", sameCK(5))
+		return b != nil && string(b) != "not a picture"
+	}, "the bad file replaced")
 }
 
 func TestLibraryWithoutKeysNeverUsesTheDisk(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "covers")
-	src, sess, _ := diskSource(t, dir)
-	items := ckRows(3, func(int) string { return "" })
-	src.applyLibrary(sess, items)
-	src.mu.Lock()
-	src.storeCover(items[0].uri, "", fakeCover(1), false)
-	src.mu.Unlock()
+	var spawned atomic.Int32
+	src, sess := diskSource(t, dir, &spawned)
+	src.applyLibrary(sess, ckRows(3, func(int) string { return "" }))
+	if spawned.Load() != 0 {
+		t.Fatal("a load was started for rows without an identity")
+	}
 	if _, err := os.Stat(dir); err == nil {
 		t.Fatal("the folder was created for rows without an identity")
 	}
@@ -278,8 +330,14 @@ func TestLibraryChangedKeyForgetsTheOldCover(t *testing.T) {
 	for _, it := range items {
 		disk.store(it.uri, it.ck, fakeCover(9))
 	}
-	src, sess, _ := diskSource(t, dir)
+	var spawned atomic.Int32
+	src, sess := diskSource(t, dir, &spawned)
 	src.applyLibrary(sess, items)
+	waitUntil(t, func() bool {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		return len(src.covers.entries) == 2
+	}, "both loaded")
 	changed := ckRows(2, func(i int) string {
 		if i == 0 {
 			return "ffffffffffff"
@@ -287,6 +345,7 @@ func TestLibraryChangedKeyForgetsTheOldCover(t *testing.T) {
 		return sameCK(i)
 	})
 	src.applyLibrary(sess, changed)
+	waitUntil(t, src.idle, "load done")
 	src.mu.Lock()
 	_, kept0 := src.covers.entries[items[0].uri]
 	e1, kept1 := src.covers.entries[items[1].uri]
@@ -302,7 +361,7 @@ func TestLibraryChangedKeyForgetsTheOldCover(t *testing.T) {
 	}
 }
 
-func TestFetchedCoverIsWrittenToDisk(t *testing.T) {
+func TestFetchedCoverIsWrittenToDiskAsReceived(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "covers")
 	ts := startTest(t)
 	ts.srv.src.disk = newDiskCovers(dir, time.Now, nil)
@@ -315,10 +374,14 @@ func TestFetchedCoverIsWrittenToDisk(t *testing.T) {
 	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
 	p.Covers(coversReq(1, 0))
 	cmd := recvCmd(t, c, "cover")
-	c.sendJSON(coverReply(cmd["id"], jpegB64(t, 200)))
+	b64 := jpegB64(t, 200)
+	c.sendJSON(coverReply(cmd["id"], b64))
 	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "fetched")
 	d := newDiskCovers(dir, time.Now, nil)
 	waitUntil(t, func() bool { return d.load("spotify:playlist:p1", "0123456789ab") != nil }, "written")
+	if got := d.load("spotify:playlist:p1", "0123456789ab"); base64.StdEncoding.EncodeToString(got) != b64 {
+		t.Fatal("the file is not the picture as received")
+	}
 }
 
 func TestCoversRequestFetchesTheWholeBlockFromItsFirstRow(t *testing.T) {
@@ -341,59 +404,64 @@ func TestCoversRequestFetchesTheWholeBlockFromItsFirstRow(t *testing.T) {
 }
 
 // warmLibrary builds a library of n rows with identities and a disk folder
-// holding every cover.
+// holding every cover, each a textured JPEG like a real cover.
 func warmLibrary(t testing.TB, n int) (string, []libItem) {
 	dir := filepath.Join(t.TempDir(), "covers")
 	warm := newDiskCovers(dir, time.Now, nil)
 	items := ckRows(n, sameCK)
-	cover := fakeCover(0x40)
-	for _, it := range items {
-		warm.store(it.uri, it.ck, cover)
+	for i, it := range items {
+		warm.store(it.uri, it.ck, noisyCover(int64(i)))
 	}
 	return dir, items
 }
 
-func warmSource(t testing.TB, dir string, spawned *atomic.Int32) (*Source, *session) {
-	src := newSource(time.Now, func(f func()) bool { spawned.Add(1); return true })
-	src.disk = newDiskCovers(dir, time.Now, nil)
-	sess := newSession(nil, hello{})
-	src.attach(sess)
-	src.applyState(sess, stateData{})
-	return src, sess
+// warmToSheet0 runs one library arrival against the folder and returns the time
+// until sheet 0 is ready. The source has no extension to ask, so a fetch would
+// show as a second goroutine.
+func warmToSheet0(t testing.TB, dir string, items []libItem) time.Duration {
+	var spawned atomic.Int32
+	src, sess := diskSource(t, dir, &spawned)
+	start := time.Now()
+	src.applyLibrary(sess, items)
+	for {
+		a := src.Covers(protocol.ListRequest{Kind: protocol.ListCovers, Rev: 1, Offset: 0})
+		if a.Pending == 0 && len(a.Covers) > 0 && a.Covers[0] != nil {
+			took := time.Since(start)
+			if spawned.Load() != 1 { // the one load goroutine, nothing else
+				t.Fatalf("%d goroutines started: a fetch began with a warm cache", spawned.Load())
+			}
+			return took
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("sheet 0 not ready: %+v", a)
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
 }
 
 // TestWarmCacheSheetIsReadyFromLocalWorkAlone measures the time from a library
-// arriving to the first sheet being ready, with every cover on disk and an
-// extension that never answers: no fetch may start, so only local work counts.
+// arriving to the first sheet being ready, with every cover on disk and no
+// extension to ask: only local work counts, and the rest of the library must
+// not delay the first sheet.
 func TestWarmCacheSheetIsReadyFromLocalWorkAlone(t *testing.T) {
-	dir, items := warmLibrary(t, 48)
-	var spawned atomic.Int32
-	src, sess := warmSource(t, dir, &spawned)
-	start := time.Now()
-	src.applyLibrary(sess, items)
-	a := src.Covers(protocol.ListRequest{Kind: protocol.ListCovers, Rev: 1, Offset: 0})
-	took := time.Since(start)
-	if a.Pending != 0 || len(a.Covers) == 0 || a.Covers[0] == nil {
-		t.Fatalf("sheet 0 is not ready: %+v", a)
-	}
-	if spawned.Load() != 0 {
-		t.Fatalf("%d fetches started with a warm cache", spawned.Load())
-	}
-	t.Logf("library arrives to sheet 0 ready, 48 covers on disk: %v", took)
-	if took > 2*time.Second {
-		t.Fatalf("took %v: that is more than local work", took)
+	for _, n := range []int{48, 300} {
+		dir, items := warmLibrary(t, n)
+		warmToSheet0(t, dir, items) // warm the file cache
+		took := warmToSheet0(t, dir, items)
+		t.Logf("library arrives to sheet 0 ready, %d covers on disk: %v", n, took)
+		if took > 2*time.Second {
+			t.Fatalf("%d covers: took %v, more than local work", n, took)
+		}
 	}
 }
 
-func BenchmarkWarmCacheLibraryToSheet(b *testing.B) {
-	dir, items := warmLibrary(b, 48)
-	for b.Loop() {
-		var spawned atomic.Int32
-		src, sess := warmSource(b, dir, &spawned)
-		src.applyLibrary(sess, items)
-		a := src.Covers(protocol.ListRequest{Kind: protocol.ListCovers, Rev: 1, Offset: 0})
-		if a.Pending != 0 || spawned.Load() != 0 {
-			b.Fatal("not ready from disk alone")
-		}
+func BenchmarkWarmCacheLibraryToSheet0(b *testing.B) {
+	for _, n := range []int{48, 300} {
+		b.Run(fmt.Sprint(n, "covers"), func(b *testing.B) {
+			dir, items := warmLibrary(b, n)
+			for b.Loop() {
+				warmToSheet0(b, dir, items)
+			}
+		})
 	}
 }

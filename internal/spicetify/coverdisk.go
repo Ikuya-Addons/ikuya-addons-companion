@@ -10,16 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/wowify/wowify/companion/internal/art"
 )
 
-// maxDiskCovers and maxDiskBytes bound the cover folder. A prepared cover is a
-// little over 64 KiB, so the byte limit is the one that usually bites. Variables
-// so a test can shrink them.
+// maxDiskCovers and maxDiskBytes bound the cover folder. A file is the picture
+// as the extension sent it, a few KiB for a typical cover. Variables so a test
+// can shrink them.
 var (
-	maxDiskCovers = 400
-	maxDiskBytes  = int64(12 << 20)
+	maxDiskCovers = 600
+	maxDiskBytes  = int64(8 << 20)
 )
 
 const ( // touchAfter is how stale a file's modification time may get before a hit
@@ -29,7 +27,7 @@ const ( // touchAfter is how stale a file's modification time may get before a h
 	coverExt = ".cover"
 )
 
-// diskCovers keeps prepared covers (what the in-memory cache holds) in a
+// diskCovers keeps covers as the extension sent them (a small JPEG) in a
 // folder of the companion's own, one file per (playlist address, cover key),
 // so a restart does not fetch every picture again. Every failure to use the
 // folder is silent apart from one log line; callers then work as if it were
@@ -62,8 +60,10 @@ func (d *diskCovers) name(uri, ck string) string {
 	return filepath.Join(d.dir, hex.EncodeToString(sum[:16])+coverExt)
 }
 
-// load returns the prepared cover kept for (uri, ck), or nil. A file of the
-// wrong size is deleted. A hit older than a day is touched.
+// load returns the picture kept for (uri, ck), or nil. A file that is empty or
+// larger than the extension may send (which includes the prepared covers an
+// earlier version kept) is deleted. A hit older than a day is touched. The
+// caller decodes it and calls remove when it does not decode.
 func (d *diskCovers) load(uri, ck string) []byte {
 	if d == nil || ck == "" {
 		return nil
@@ -73,7 +73,7 @@ func (d *diskCovers) load(uri, ck string) []byte {
 	if err != nil {
 		return nil
 	}
-	if len(b) != art.FileBytes {
+	if len(b) == 0 || len(b) > maxCoverBytes {
 		_ = os.Remove(name)
 		return nil
 	}
@@ -92,17 +92,19 @@ func (d *diskCovers) remove(uri, ck string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if os.Remove(d.name(uri, ck)) == nil && d.known {
+	name := d.name(uri, ck)
+	fi, err := os.Stat(name)
+	if err == nil && os.Remove(name) == nil && d.known {
 		d.count--
-		d.bytes -= art.FileBytes
+		d.bytes -= fi.Size()
 	}
 }
 
-// store keeps cover for (uri, ck): a temporary file, then a rename, so a
+// store keeps the picture cover for (uri, ck): a temporary file, then a rename, so a
 // reader never sees half a file. It creates the folder on first use and prunes
 // when over a limit.
 func (d *diskCovers) store(uri, ck string, cover []byte) {
-	if d == nil || ck == "" || len(cover) != art.FileBytes {
+	if d == nil || ck == "" || len(cover) == 0 || len(cover) > maxCoverBytes {
 		return
 	}
 	d.mu.Lock()
@@ -173,7 +175,7 @@ func (d *diskCovers) scan() []diskFile {
 		if err != nil {
 			continue
 		}
-		if isTmp || fi.Size() != art.FileBytes {
+		if isTmp || fi.Size() == 0 || fi.Size() > maxCoverBytes {
 			_ = os.Remove(filepath.Join(d.dir, n))
 			continue
 		}
