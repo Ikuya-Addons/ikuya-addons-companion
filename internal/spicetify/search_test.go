@@ -603,7 +603,7 @@ func searchCoversReq(rev byte, offset uint16) protocol.ListRequest {
 	return protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: rev, Offset: offset}
 }
 
-func TestSearchCoversAreFetchedWhenTheGameAsksAndHaveTheirOwnSheets(t *testing.T) {
+func TestSearchCoversAreFetchedWhenResultsArriveAndHaveTheirOwnSheets(t *testing.T) {
 	ts, c, p := searchUp(t)
 	// A library with covers, all fetched, first.
 	c.sendJSON(coverLibrary())
@@ -624,13 +624,14 @@ func TestSearchCoversAreFetchedWhenTheGameAsksAndHaveTheirOwnSheets(t *testing.T
 	p.mu.Unlock()
 
 	rev := resultsFor(t, ts, c, p, "covers", artResults()...)
-	// Arriving results fetch nothing: the game has not asked for covers.
-	time.Sleep(100 * time.Millisecond)
+	// Arriving results start fetching their pictures at once, but no sheet is
+	// made (no art file is spent) before the game asks for covers.
 	p.mu.Lock()
 	busy := p.search.cur.fetching
+	built := len(p.search.cur.sheets)
 	p.mu.Unlock()
-	if busy != 0 {
-		t.Fatalf("%d covers fetched before the game asked", busy)
+	if busy != 6 || built != 0 {
+		t.Fatalf("%d covers under way and %d sheets before the game asked, want 6 and 0", busy, built)
 	}
 	l := p.List(searchReq(protocol.ListSearch, rev, 0, 0))
 	if len(l.IndexCovers) != 20 || slices.ContainsFunc(l.IndexCovers, func(b []byte) bool { return b != nil }) {
@@ -640,7 +641,7 @@ func TestSearchCoversAreFetchedWhenTheGameAsksAndHaveTheirOwnSheets(t *testing.T
 	if a.Status != protocol.ListOK || a.Rev != rev || len(a.Covers) != 20 || a.Pending != 6 {
 		t.Fatalf("first ask: status %d rev %d covers %d pending %d", a.Status, a.Rev, len(a.Covers), a.Pending)
 	}
-	// Up to coverWorkers cover requests go out by themselves; all six are answered.
+	// The cover requests went out by themselves; all six are answered.
 	got := map[string]bool{}
 	for len(got) < 6 {
 		m := recvCmd(t, c, "cover")

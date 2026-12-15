@@ -211,6 +211,10 @@ func (s *Source) runSearch(sess *session, set *resultSet, name string, arg any) 
 	set.cells = make([]resultCell, len(set.items))
 	set.status = searchOK
 	s.keepLists(s.lib.items)
+	// The pictures are fetched ahead of the game's ask, which follows the rows
+	// by a few link frames. Only memory is spent: a sheet, and with it one of
+	// the game's art files, is made when the game asks.
+	s.startSearchCovers(sess, set)
 }
 
 // searchPlayWire resolves a CmdSearchPlay to the extension's command, from the
@@ -361,7 +365,8 @@ func (s *Source) searchSetFor(rev byte, outRev *byte) (*resultSet, byte) {
 
 // searchCovers answers a ListSearchCovers request: the sheets of the current
 // set's rows, in the library's form (row n is cell n%SheetCells of block
-// n/SheetCells). The first ask is what starts fetching the set's covers.
+// n/SheetCells). The covers are being fetched since the set arrived; an ask
+// starts whatever is not under way.
 // Callers hold mu.
 func (s *Source) searchCovers(req protocol.ListRequest) protocol.CoverAnswer {
 	out := protocol.CoverAnswer{Offset: req.Offset}
@@ -428,11 +433,20 @@ func (s *Source) searchSheetFor(set *resultSet, idx int) (sheet []byte, pending 
 	return b.data, false
 }
 
-// startSearchCovers starts fetching the set's covers, up to coverWorkers at
-// once, the rows of the first block first. A cover the library already holds
-// under the same identity is taken from there, read only. Callers hold mu.
+// searchCoverWorkers is how many covers of a result set are fetched at once:
+// a whole sheet's worth, since a sheet waits for the last of its cells and a
+// set has at most a few dozen small pictures.
+var searchCoverWorkers = art.SheetCells
+
+// startSearchCovers starts fetching the set's covers, up to searchCoverWorkers
+// at once, the rows of the first block first. A cover the library already
+// holds under the same identity is taken from there, read only. A set that is
+// no longer held fetches nothing more. Callers hold mu.
 func (s *Source) startSearchCovers(sess *session, set *resultSet) {
-	for set.fetching < coverWorkers {
+	if set != s.search.cur && set != s.search.prev {
+		return
+	}
+	for set.fetching < searchCoverWorkers {
 		idx := -1
 		for i, it := range set.items {
 			if it.art && set.cells[i].state == cellNone {
