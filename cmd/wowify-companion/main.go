@@ -400,12 +400,14 @@ func openLog(cfgPath string) (logf func(string, ...any), path string, closeLog f
 	return l.Printf, l.Path(), l.Close
 }
 
-// runner ticks the engine until quit is closed. A panic in Tick is logged with
-// a stack and the loop resumes after a one second pause.
+// runner ticks the engine until quit is closed. A panic in Tick resumes the
+// loop after a one second pause; the first one is logged with a stack, since
+// a panic that repeats on every tick would fill the log with the same one.
 func runner(eng *engine.Engine, logf func(string, ...any), quit <-chan struct{}, stopped chan<- struct{}) {
 	defer close(stopped)
+	var reported atomic.Bool
 	for {
-		wait := tick(eng, logf)
+		wait := tick(eng, logf, &reported)
 		t := time.NewTimer(wait)
 		select {
 		case <-quit:
@@ -416,18 +418,14 @@ func runner(eng *engine.Engine, logf func(string, ...any), quit <-chan struct{},
 	}
 }
 
-// tickPanicLogged is set once an engine panic has been logged: a panic that
-// repeats on every tick would otherwise fill the log with the same stack.
-var tickPanicLogged atomic.Bool
-
-func tick(eng *engine.Engine, logf func(string, ...any)) (wait time.Duration) {
+func tick(eng *engine.Engine, logf func(string, ...any), reported *atomic.Bool) (wait time.Duration) {
 	defer func() {
 		r := recover()
 		if r == nil {
 			return
 		}
 		wait = time.Second
-		if tickPanicLogged.CompareAndSwap(false, true) {
+		if reported.CompareAndSwap(false, true) {
 			logf("main: engine panic: %v\n%s", r, debug.Stack())
 		}
 	}()

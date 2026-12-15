@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 	slot, err := link.ParseRequest(m.Payload)
 	if err != nil {
-		e.logLimited(now, "req:"+err.Error(), "engine: request: %v", err)
+		e.logLimited(now, "req", "engine: request: %v", err)
 		return
 	}
 	if slot == 0 || slot <= e.highest {
@@ -34,7 +35,7 @@ func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 func (e *Engine) onListRequest(m link.StripMessage, now time.Time) {
 	slot, req, err := protocol.ParseListRequest(m.Payload)
 	if err != nil {
-		e.logLimited(now, "req:"+err.Error(), "engine: request: %v", err)
+		e.logLimited(now, "req", "engine: request: %v", err)
 		return
 	}
 	if slot == 0 || slot <= e.highest {
@@ -106,9 +107,7 @@ func (e *Engine) servePending(now time.Time) {
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
-		e.logChanged("sweep", "engine: sweep: %v", err)
-	} else {
-		e.clearLogged("sweep")
+		e.logSweep(err)
 	}
 }
 
@@ -246,9 +245,7 @@ func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
-		e.logChanged("sweep", "engine: sweep: %v", err)
-	} else {
-		e.clearLogged("sweep")
+		e.logSweep(err)
 	}
 }
 
@@ -310,4 +307,13 @@ func asOf(st protocol.State, now, then time.Time) protocol.State {
 		st.PositionMs -= uint32(back)
 	}
 	return st
+}
+
+// logSweep logs a sweep failure by its cause, without the slot file it hit:
+// each kind of failure is logged once, however many files it moves through.
+func (e *Engine) logSweep(err error) {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		err = pe.Err
+	}
+	e.logChanged("sweep", "engine: sweep: %v", err)
 }

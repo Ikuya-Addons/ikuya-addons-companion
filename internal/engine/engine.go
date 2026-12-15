@@ -49,8 +49,12 @@ const (
 
 	// helloRepeat is how often OnHello is repeated for an unchanged hello.
 	helloRepeat = 5 * time.Second
-	// retryEvery spaces player-open and setup retries, and repeated log lines.
+	// retryEvery spaces player-open and setup retries.
 	retryEvery = 10 * time.Second
+	// logEvery spaces repeated log lines of one kind (logLimited): a failure
+	// that lasts, such as a strip that cannot be read, is a handful of lines an
+	// hour, whatever its text.
+	logEvery = 10 * time.Minute
 	// slowDo is the Player.Do duration worth a log line.
 	slowDo = 250 * time.Millisecond
 	// AnswerRetry spaces write attempts for an answer that keeps failing.
@@ -264,13 +268,13 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 	e.mu.Unlock()
 }
 
-// logLimited logs msg at most once per retryEvery for the same key.
+// logLimited logs msg at most once per logEvery for the same key.
 func (e *Engine) logLimited(now time.Time, key, format string, args ...any) {
-	if t, ok := e.logAt[key]; ok && now.Sub(t) < retryEvery {
+	if t, ok := e.logAt[key]; ok && now.Sub(t) < logEvery {
 		return
 	}
 	for k, t := range e.logAt { // forget what the throttle no longer needs
-		if now.Sub(t) >= retryEvery {
+		if now.Sub(t) >= logEvery {
 			delete(e.logAt, k)
 		}
 	}
@@ -379,9 +383,10 @@ func (e *Engine) prepare(now time.Time) bool {
 			e.dirOK = false
 			e.unlink()
 			e.closePlayer()
-			e.logLimited(now, "linkdir", "engine: link directory unavailable: %v", err)
+			e.logChanged("linkdir", "engine: link directory unavailable: %v", err)
 			return false
 		}
+		e.clearLogged("linkdir")
 		e.dirOK = true
 		if dir != e.dir {
 			e.dir, e.w, e.covers, e.coversWithLink = "", nil, nil, false
@@ -427,7 +432,9 @@ func (e *Engine) setup(now time.Time, dir string) {
 		e.d.Log("engine: reload needed: created %d link files in %s; type /reload in game", created, dir)
 	}
 	if err := w.Clean(); err != nil {
-		e.d.Log("engine: clean: %v", err)
+		e.logChanged("clean", "engine: clean: %v", err)
+	} else {
+		e.clearLogged("clean")
 	}
 	if _, err := w.StartSession(); err != nil {
 		e.setupRetry = now.Add(retryEvery)

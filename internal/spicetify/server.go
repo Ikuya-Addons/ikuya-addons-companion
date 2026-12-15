@@ -10,8 +10,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -83,7 +85,9 @@ type Server struct {
 	port int
 	ln   net.Listener
 	srv  *http.Server
-	wg   sync.WaitGroup
+	// panicLogged is set once a recovered panic has been logged.
+	panicLogged atomic.Bool
+	wg          sync.WaitGroup
 
 	closeOnce sync.Once
 
@@ -150,7 +154,13 @@ func Start(o Options) (*Server, error) {
 		MaxHeaderBytes: 8 << 10,
 		ErrorLog:       log.New(io.Discard, "", 0),
 	}
-	s.wg.Go(func() { _ = s.srv.Serve(ln) })
+	s.wg.Go(func() {
+		// Serve returns ErrServerClosed on Close; anything else means nothing
+		// is listening any more.
+		if err := s.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logf("spicetify: the listener stopped: %v", err)
+		}
+	})
 	o.Log("spicetify: listening on 127.0.0.1:%d", s.port)
 	return s, nil
 }
@@ -216,9 +226,20 @@ func (s *Server) spawn(f func()) bool {
 	}
 	go func() {
 		defer s.wg.Done()
+		defer s.recovered()
 		f()
 	}()
 	return true
+}
+
+// recovered, deferred on a goroutine that works on what the extension sent,
+// keeps a panic there from ending the program. The first one is logged with
+// its stack.
+func (s *Server) recovered() {
+	r := recover()
+	if r != nil && s.panicLogged.CompareAndSwap(false, true) {
+		s.logf("spicetify: panic: %v\n%s", r, debug.Stack())
+	}
 }
 
 // enter registers one more goroutine with the wait group, unless closing.
@@ -294,6 +315,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.wg.Done()
+	defer s.recovered()
 	if !s.reserveUnauth() {
 		s.refuse("too many connections waiting to authenticate")
 		http.Error(w, "busy", http.StatusServiceUnavailable)

@@ -61,13 +61,13 @@ func (e *Engine) unlink() {
 func (e *Engine) poll(w wow.Window, now time.Time) {
 	px, err := e.d.Capture.Capture(w)
 	if err != nil {
-		e.logLimited(now, "cap:"+err.Error(), "engine: capture: %v", err)
+		e.logLimited(now, "cap", "engine: capture: %v", err)
 		return
 	}
 	m, err := link.DecodeStripMessage(px)
 	if err != nil {
 		if !errors.Is(err, link.ErrIdle) {
-			e.logLimited(now, "dec:"+err.Error(), "engine: strip: %v", err)
+			e.logLimited(now, "dec", "engine: strip: %v", err)
 		}
 		return
 	}
@@ -102,7 +102,7 @@ func (e *Engine) poll(w wow.Window, now time.Time) {
 func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 	nonce, token, err := link.ParseHello(m.Payload)
 	if err != nil {
-		e.logLimited(now, "hello:"+err.Error(), "engine: hello: %v", err)
+		e.logLimited(now, "hello", "engine: hello: %v", err)
 		return
 	}
 	if e.linked && w.HWND != e.hwnd {
