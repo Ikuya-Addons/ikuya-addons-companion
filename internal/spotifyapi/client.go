@@ -28,10 +28,12 @@ var (
 )
 
 const (
-	maxJSONResponse  = 1 << 20
+	maxJSONResponse  = 2 << 20
 	maxImageResponse = 2 << 20
 	// pageSize is the number of rows asked for in one list call.
 	pageSize = 50
+	// albumPageSize is smaller: a saved album comes with its whole track list.
+	albumPageSize = 20
 	// searchLimit is the most the search call accepts.
 	searchLimit = 10
 	// defaultPause is used when Spotify's 429 carries no usable Retry-After.
@@ -375,10 +377,10 @@ func (r *rawPlaylist) playlist() Playlist {
 }
 
 // decodePlaylists reads playlist entries, skipping null ones.
-func decodePlaylists(raw json.RawMessage) ([]Playlist, error) {
+func decodePlaylists(raw json.RawMessage) ([]Playlist, int, error) {
 	var rows []*rawPlaylist
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	out := make([]Playlist, 0, len(rows))
 	for _, r := range rows {
@@ -386,7 +388,7 @@ func decodePlaylists(raw json.RawMessage) ([]Playlist, error) {
 			out = append(out, r.playlist())
 		}
 	}
-	return out, nil
+	return out, len(rows), nil
 }
 
 // Playlists lists the player's playlists, one page from offset.
@@ -395,11 +397,11 @@ func (c *Client) Playlists(ctx context.Context, offset int) (Page[Playlist], err
 	if _, err := c.do(ctx, "listing the playlists", http.MethodGet, "/me/playlists", pageQuery(offset), nil, &pg); err != nil {
 		return Page[Playlist]{}, err
 	}
-	items, err := decodePlaylists(pg.Items)
+	items, n, err := decodePlaylists(pg.Items)
 	if err != nil {
 		return Page[Playlist]{}, errors.New("listing the playlists: Spotify's answer could not be read")
 	}
-	return Page[Playlist]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
+	return Page[Playlist]{Items: items, Total: pg.Total, HasMore: pg.more(), Rows: n}, nil
 }
 
 // PlaylistItems lists the tracks of a playlist, one page from offset. Rows
@@ -456,7 +458,14 @@ func (c *Client) SavedTracks(ctx context.Context, offset int) (Page[Track], erro
 // Albums lists the player's saved albums, one page from offset.
 func (c *Client) Albums(ctx context.Context, offset int) (Page[Album], error) {
 	var pg rawPaging
-	if _, err := c.do(ctx, "listing the albums", http.MethodGet, "/me/albums", pageQuery(offset), nil, &pg); err != nil {
+	// With a market named, Spotify leaves the long country lists out of every
+	// album and track, which is most of the answer's size.
+	q := url.Values{
+		"limit":  {strconv.Itoa(albumPageSize)},
+		"offset": {strconv.Itoa(clampOffset(offset))},
+		"market": {"from_token"},
+	}
+	if _, err := c.do(ctx, "listing the albums", http.MethodGet, "/me/albums", q, nil, &pg); err != nil {
 		return Page[Album]{}, err
 	}
 	var rows []struct {
@@ -471,7 +480,7 @@ func (c *Client) Albums(ctx context.Context, offset int) (Page[Album], error) {
 			items = append(items, *r.Album)
 		}
 	}
-	return Page[Album]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
+	return Page[Album]{Items: items, Total: pg.Total, HasMore: pg.more(), Rows: len(rows)}, nil
 }
 
 // AlbumTracks lists the tracks of an album, one page from offset. The tracks
@@ -619,7 +628,7 @@ func (c *Client) Search(ctx context.Context, q string, kinds []string, offset in
 		}
 	}
 	if r.Playlists != nil && len(r.Playlists.Items) > 0 {
-		pls, err := decodePlaylists(r.Playlists.Items)
+		pls, _, err := decodePlaylists(r.Playlists.Items)
 		if err != nil {
 			return SearchResults{}, errors.New("searching: Spotify's answer could not be read")
 		}

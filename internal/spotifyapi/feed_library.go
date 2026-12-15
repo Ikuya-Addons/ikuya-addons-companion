@@ -59,7 +59,8 @@ func firstArtist(as []Artist) string {
 }
 
 // libraryRows reads the playlists and the saved albums and returns the rows
-// the game browses, with the address of each row's picture.
+// the game browses, with the address of each row's picture. When only the
+// albums could not be read, the rows read so far come back with the error.
 func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 	rows := make([]spicetify.Row, 0, 64)
 	imgs := map[string]string{}
@@ -93,22 +94,24 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 		for _, p := range pg.Items {
 			add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, 64))
 		}
-		if !pg.HasMore || len(pg.Items) == 0 {
+		if !pg.HasMore || pg.Rows == 0 {
 			break
 		}
-		off += len(pg.Items)
+		off += pg.Rows
 	}
 	var albums []Album
+	var albumsErr error
 	for off := 0; len(rows)+len(albums) < maxLibraryRows; {
 		pg, err := f.o.Client.Albums(f.ctx, off)
 		if err != nil {
-			return nil, nil, err
-		}
-		albums = append(albums, pg.Items...)
-		if !pg.HasMore || len(pg.Items) == 0 {
+			albumsErr = err
 			break
 		}
-		off += len(pg.Items)
+		albums = append(albums, pg.Items...)
+		if !pg.HasMore || pg.Rows == 0 {
+			break
+		}
+		off += pg.Rows
 	}
 	// Albums keep an order of their own, by name and then address, so a row
 	// does not move when something is played.
@@ -122,7 +125,7 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 	for _, a := range albums {
 		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, 64))
 	}
-	return rows[:min(len(rows), maxLibraryRows)], imgs, nil
+	return rows[:min(len(rows), maxLibraryRows)], imgs, albumsErr
 }
 
 // readLibrary reads the library and pushes it.
@@ -130,12 +133,29 @@ func (f *Feed) readLibrary(now time.Time) {
 	rows, imgs, err := f.libraryRows()
 	if err != nil {
 		f.markFatal(err)
-		f.mu.Lock()
-		f.libDue = now.Add(libraryRetry)
-		f.mu.Unlock()
-		return
+		if !f.libFailed && f.ctx.Err() == nil {
+			f.libFailed = true
+			f.logf("Spotify library not read: %v", err)
+		}
+		// A list already shown stays as it is. With none yet, the rows that were
+		// read are shown, so one part failing does not hide the rest.
+		if rows == nil || (f.hasLib && !f.libPartial) {
+			f.mu.Lock()
+			f.libDue = now.Add(libraryRetry)
+			f.mu.Unlock()
+			return
+		}
+	} else {
+		f.libFailed = false
 	}
-	f.lib, f.hasLib = rows, true
+	f.lib, f.hasLib, f.libPartial = rows, true, err != nil
+	defer func() {
+		if f.libPartial {
+			f.mu.Lock()
+			f.libDue = now.Add(libraryRetry)
+			f.mu.Unlock()
+		}
+	}()
 	f.mu.Lock()
 	f.likedURI = ""
 	for _, r := range rows {

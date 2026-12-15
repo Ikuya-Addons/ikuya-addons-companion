@@ -252,10 +252,10 @@ func TestPlaybackNoContentIsNil(t *testing.T) {
 
 func TestResponseOverTheCapIsRefused(t *testing.T) {
 	api := newFakeAPI(t)
-	api.answer(200, `{"id":"`+strings.Repeat("a", 1<<20)+`"}`)
+	api.answer(200, `{"id":"`+strings.Repeat("a", maxJSONResponse)+`"}`)
 	c, _, _ := newTestClient(t, api)
 	if _, err := c.Me(bg); err == nil {
-		t.Fatal("a response over 1 MiB was accepted")
+		t.Fatal("a response over the limit was accepted")
 	}
 
 	img := newFakeAPI(t)

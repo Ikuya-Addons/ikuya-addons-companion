@@ -105,6 +105,9 @@ type Page[T any] struct {
 	Items   []T
 	Total   int
 	HasMore bool
+	// Rows is how many rows Spotify sent for the page, counting the ones left
+	// out of Items: the next page starts that many further on.
+	Rows int
 }
 
 // SearchResults are the matches of one search; each list is empty when its

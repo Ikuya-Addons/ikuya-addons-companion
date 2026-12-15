@@ -339,3 +339,16 @@ func mustJSON(v any) string {
 	}
 	return string(b)
 }
+
+// logged counts the log lines that contain part.
+func (r *rig) logged(part string) int {
+	r.logs.mu.Lock()
+	defer r.logs.mu.Unlock()
+	n := 0
+	for _, l := range r.logs.lines {
+		if strings.Contains(l, part) {
+			n++
+		}
+	}
+	return n
+}

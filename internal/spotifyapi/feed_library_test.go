@@ -394,3 +394,40 @@ func TestABadArtistAddressIsRefusedWithoutARequest(t *testing.T) {
 	}
 	r.quiet()
 }
+
+func TestThePlaylistsShowWhenTheAlbumsCannotBeRead(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.library()
+	r.set("GET /me/albums", 500, "{}")
+	r.start()
+	r.healthy()
+	l := r.index()
+	if len(l.Index) != 1 || l.Index[0].Kind != protocol.RowPlaylist || l.Index[0].Name != "Road Trip" {
+		t.Fatalf("index: %+v", l.Index)
+	}
+	if n := r.logged("Spotify library not read"); n != 1 {
+		t.Fatalf("logged %d times", n)
+	}
+}
+
+func TestTheNextPlaylistPageStartsAfterEveryRowSpotifySent(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	// One of the two rows is empty: the next page is still two further on.
+	r.set("GET /me/playlists", 200, `{"total":3,"next":"more","items":[
+		{"id":"`+plID+`","name":"Road Trip","uri":"spotify:playlist:`+plID+`","items":{"total":12}},null]}`)
+	r.start()
+	r.healthy()
+	eventually(t, "the second page", func() bool {
+		for _, q := range r.api.requests() {
+			if q.Path == "/me/playlists" && q.Query.Get("offset") == "2" {
+				return true
+			}
+		}
+		return false
+	})
+	for _, q := range r.api.requests() {
+		if q.Path == "/me/playlists" && q.Query.Get("offset") == "1" {
+			t.Fatal("the next page started one row early")
+		}
+	}
+}

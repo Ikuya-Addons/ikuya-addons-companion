@@ -164,8 +164,13 @@ func TestAlbumsDecode(t *testing.T) {
 	if err != nil || len(pg.Items) != 1 || pg.Items[0].TotalTracks != 10 || pg.Items[0].Artists[0].Name != "A" {
 		t.Fatalf("%+v, %v", pg, err)
 	}
-	if r := api.requests()[0]; r.Path != "/me/albums" {
-		t.Fatalf("path %s", r.Path)
+	// Albums carry their track lists: a small page with the country lists left
+	// out keeps the answer well under the size limit.
+	if r := api.requests()[0]; r.Path != "/me/albums" || r.Query.Get("limit") != "20" || r.Query.Get("market") != "from_token" {
+		t.Fatalf("request %+v", r)
+	}
+	if pg.Rows != 1 {
+		t.Fatalf("rows %d", pg.Rows)
 	}
 }
 

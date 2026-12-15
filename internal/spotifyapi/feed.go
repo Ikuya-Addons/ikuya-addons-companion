@@ -117,6 +117,8 @@ type Feed struct {
 	hasQueue      bool
 	lib           []spicetify.Row
 	hasLib        bool
+	libPartial    bool // lib lacks a part that could not be read
+	libFailed     bool // the failure of the library read has been logged
 	loggedSignIn  bool
 	profileID     string
 }
