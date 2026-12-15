@@ -31,16 +31,13 @@ const nameWait = 15 * time.Second
 
 // accountOptions are what a spotifyAccount needs from the program around it.
 type accountOptions struct {
-	store   *config.Store
-	secrets secret.Store
-	ep      spotifyapi.Endpoints
-	logf    func(string, ...any)
-	linked  func() bool // the game is linked; false means no request at all
-	// extConnected says that the Spotify extension is connected and so answers
-	// for the player; the feed then only keeps a slow watch. Nil means never.
-	extConnected func() bool
-	hostname     string
-	now          func() time.Time
+	store    *config.Store
+	secrets  secret.Store
+	ep       spotifyapi.Endpoints
+	logf     func(string, ...any)
+	linked   func() bool // the game is linked; false means no request at all
+	hostname string
+	now      func() time.Time
 	// open starts the browser on the sign-in page and returns at once.
 	open func(url string) error
 	// restart rebuilds the engine, so its player gains the connection the
@@ -119,10 +116,12 @@ func (a *spotifyAccount) changed() {
 	}
 }
 
-// accountStandsBy is the account feed's idle function: it makes no request of
-// any kind unless Spotify Dev App is the picked mode.
-func accountStandsBy(store *config.Store) func() bool {
-	return func() bool { return !store.Get().AccountOn() }
+// reachable says whether the account may ask Spotify's servers anything: only
+// while the game is linked and Spotify Dev App is the picked mode. In any other
+// mode the feed stops, so there is no state read, no token refresh and no cover
+// or library request; it reads again within a second of the mode coming back.
+func (a *spotifyAccount) reachable() bool {
+	return a.o.store.Get().AccountOn() && a.o.linked()
 }
 
 // Start brings the connection up when a login is already stored. It makes no
@@ -163,8 +162,7 @@ func (a *spotifyAccount) startFeedLocked(st *stack) {
 		Client:   st.client,
 		Source:   a.source,
 		Follow:   a.follow,
-		Linked:   a.o.linked,
-		Idle:     a.o.extConnected,
+		Linked:   a.reachable,
 		Hostname: a.o.hostname,
 		Now:      a.o.now,
 		Logf:     a.feedLog,
@@ -201,7 +199,7 @@ func (a *spotifyAccount) watch(st *stack) {
 // readName reads the account's display name once, when the connection is
 // healthy and so the game is linked, and keeps it in memory only.
 func (a *spotifyAccount) readName(st *stack) {
-	if st.feed == nil || !st.feed.Healthy() || !a.o.linked() {
+	if st.feed == nil || !st.feed.Healthy() || !a.reachable() {
 		return
 	}
 	a.mu.Lock()

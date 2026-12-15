@@ -270,6 +270,7 @@ func TestLeavingDevAppCancelsAWaitingSignIn(t *testing.T) {
 	if err := r.switchTo(config.ModeNative, false); err != nil {
 		t.Fatal(err)
 	}
+	r.a.wait() // the cancel runs on a worker, outside the locks
 	if r.acc.count("Cancel") != 1 {
 		t.Fatalf("Cancel called %d times", r.acc.count("Cancel"))
 	}
@@ -278,6 +279,7 @@ func TestLeavingDevAppCancelsAWaitingSignIn(t *testing.T) {
 	}
 	r2 := newModeRig(t, config.Config{SpotifyMode: config.ModeNative}, "off")
 	_ = r2.switchTo(config.ModeSpicetify, false)
+	r2.a.wait()
 	if r2.acc.count("Cancel") != 0 {
 		t.Fatal("a sign-in was cancelled by a switch that did not leave Dev App")
 	}
@@ -758,6 +760,7 @@ func TestSwitchingModeDoesNotWaitForASlowSignInAndTheSignInIsCancelled(t *testin
 	}
 	close(acc.gate)
 	err := <-errc
+	a.wait()
 	if err == nil || err.Error() != "Pick Spotify Dev App first." {
 		t.Fatalf("err = %v", err)
 	}
@@ -793,5 +796,36 @@ func TestSwitchingModeDoesNotWaitForTheReadAfterAnExtensionInstall(t *testing.T)
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
+	r.a.wait()
+}
+
+func TestLeavingDevAppRunsNoSpicetifyWhileTheLocksAreHeld(t *testing.T) {
+	r := newModeRig(t, config.Config{SpotifyMode: config.ModeAccount}, "off")
+	// As the real account does, Cancel tells the window's state to refresh. Spicetify
+	// has not been read this session, so that refresh runs it.
+	r.acc.onCancel = r.a.Refresh
+	r.c.mu.Lock()
+	r.c.locateReached, r.c.locateGate = make(chan struct{}, 1), make(chan struct{})
+	reached, gate := r.c.locateReached, r.c.locateGate
+	r.c.mu.Unlock()
+	if err := r.switchTo(config.ModeSpicetify, false); err != nil {
+		t.Fatal(err)
+	}
+	<-reached // Spicetify is being run now; no lock may be held across it
+	free := make(chan struct{})
+	go func() {
+		r.a.modeMu.Lock()
+		r.a.directSwitch.Lock()
+		_ = r.store.Get() // something to do while both are held
+		r.a.directSwitch.Unlock()
+		r.a.modeMu.Unlock()
+		close(free)
+	}()
+	select {
+	case <-free:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Spicetify was run while the mode lock or the direct switch was held")
+	}
+	close(gate)
 	r.a.wait()
 }

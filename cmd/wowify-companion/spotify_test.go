@@ -141,22 +141,6 @@ func TestDirectPlayingIsFalseWithoutAnyPlayer(t *testing.T) {
 	}
 }
 
-func TestAccountStandsByUnlessItIsThePickedMode(t *testing.T) {
-	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.Config{})
-	idle := accountStandsBy(store)
-	for _, tc := range []struct {
-		mode string
-		want bool
-	}{
-		{"", true}, {config.ModeNative, true}, {config.ModeSpicetify, true}, {config.ModeAccount, false},
-	} {
-		_, _ = store.Update(func(c *config.Config) { c.SpotifyMode = tc.mode })
-		if got := idle(); got != tc.want {
-			t.Errorf("mode %q: idle=%v, want %v", tc.mode, got, tc.want)
-		}
-	}
-}
-
 func TestDirectProbeRetriesAFailedSessionOnlyOncePerMinute(t *testing.T) {
 	calls := 0
 	old := newSystemPlayer

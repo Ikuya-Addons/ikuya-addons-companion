@@ -143,8 +143,7 @@ func run() int {
 		},
 		open:    openSpotifyPage,
 		restart: func() { host.Restart() },
-		// The feed stands by whenever Spotify Dev App is not the picked mode.
-		extConnected: accountStandsBy(store),
+		// The account asks Spotify nothing unless Spotify Dev App is the picked mode.
 	})
 	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, logger) }, logger)
 	// Before the first engine, so its player already has the connection.

@@ -107,7 +107,7 @@ func (a *App) switchMode(to string, confirm bool) (changed, entered bool, err er
 			_ = l.Close()
 			if attached {
 				if err := l.StartPlain(); err != nil {
-					a.d.Log("spotify: %v", err)
+					a.d.Log("spotify: the plain start did not work") // the error carries the path, which is not logged
 				}
 			}
 		})
@@ -128,9 +128,11 @@ func (a *App) switchMode(to string, confirm bool) (changed, entered bool, err er
 		a.spotMu.Unlock()
 	}
 	// Leaving Dev App: a sign-in that is still waiting must not complete outside
-	// the mode.
+	// the mode. Cancel tells the window's state to refresh, which in Spicetify mode
+	// runs Spicetify, so it is called on a worker, outside the locks.
 	if from == config.ModeAccount && a.d.Account != nil {
-		a.d.Account.Cancel()
+		acc := a.d.Account
+		a.spawn(acc.Cancel)
 	}
 	// 5. Entering Native with the connection armed: open Spotify, as StartDirect.
 	if armedIn {

@@ -427,6 +427,7 @@ func (l *Link) dropRun(ctx context.Context, r *run) {
 	if l.cur == r {
 		l.cur = nil
 	}
+	l.gone = r.exited // WaitGone waits for this Spotify even when ctx has ended
 	l.mu.Unlock()
 	l.waitExit(ctx, r)
 }

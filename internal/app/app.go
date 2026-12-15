@@ -179,7 +179,7 @@ type App struct {
 
 	refreshMu sync.Mutex // serialises refresh so the newest read wins
 	// Locks that may be held together are taken in this order: modeMu, directSwitch,
-	// spotMu, mu. accMu is taken after modeMu and never with the others.
+	// spotMu, mu. accMu is taken on its own, or with modeMu taken and released while it is held; nothing takes accMu while holding modeMu.
 	modeMu sync.Mutex // guards the Spotify mode: a switch and every mode-gated action
 	spotMu sync.Mutex // one Spotify action at a time; never held with mu
 	accMu  sync.Mutex // one account action at a time; never held with mu

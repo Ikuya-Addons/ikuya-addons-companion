@@ -50,6 +50,9 @@ type fakeLauncher struct {
 	told      atomic.Bool // CloseContext was told to stop
 	exitNow   bool        // the started process exits before Start returns
 	onStart   func()      // runs inside Start
+	// lingerGate, when set, keeps the process from being reported gone until it is
+	// closed, as a Spotify that takes a while to go.
+	lingerGate chan struct{}
 }
 
 func (f *fakeLauncher) Running(string) ([]uint32, error) {
@@ -118,10 +121,14 @@ func (f *fakeLauncher) Start(string) (io.ReadCloser, io.WriteCloser, func() erro
 		_, _ = io.Copy(io.Discard, peerR)
 		<-exit
 	}()
+	linger := f.lingerGate
 	wait := func() error {
 		select {
 		case <-exit:
 		case <-time.After(time.Hour):
+		}
+		if linger != nil {
+			<-linger
 		}
 		return nil
 	}
@@ -961,5 +968,33 @@ func TestWaitGoneReturnsAtOnceWithNothingStartedAndAfterTheStartedSpotifyExited(
 	case <-g:
 	default:
 		t.Fatal("WaitGone returned before the Spotify it started had exited")
+	}
+}
+
+func TestWaitGoneWaitsForASpotifyWhoseOpenWasCancelledMidStart(t *testing.T) {
+	r := newRig(t)
+	r.f.lingerGate = make(chan struct{})
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		r.ord.add("attach")
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.l.Open(context.Background()) }()
+	waitFor(t, "attach", func() bool { return strings.Contains(strings.Join(r.ord.list(), ","), "attach") })
+	r.l.Disable()
+	<-done
+	// The Spotify the Open started is still going: the wait runs its full time.
+	began := time.Now()
+	r.l.WaitGone(300 * time.Millisecond)
+	if took := time.Since(began); took < 250*time.Millisecond {
+		t.Fatalf("WaitGone returned after %v with the Spotify still running", took)
+	}
+	// And it ends as soon as that Spotify has gone.
+	go func() { time.Sleep(50 * time.Millisecond); close(r.f.lingerGate) }()
+	began = time.Now()
+	r.l.WaitGone(10 * time.Second)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("WaitGone took %v after the Spotify had gone", took)
 	}
 }

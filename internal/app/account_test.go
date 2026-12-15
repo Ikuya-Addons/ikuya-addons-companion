@@ -23,6 +23,7 @@ type fakeAccount struct {
 	beginErr error
 	discErr  error
 	tokens   []string
+	onCancel func() // what the real account's change callback does after Cancel
 }
 
 func (f *fakeAccount) rec(s string) { f.mu.Lock(); f.calls = append(f.calls, s); f.mu.Unlock() }
@@ -38,7 +39,12 @@ func (f *fakeAccount) count(prefix string) int {
 	return n
 }
 func (f *fakeAccount) Begin(id string) error { f.rec("Begin " + id); return f.beginErr }
-func (f *fakeAccount) Cancel()               { f.rec("Cancel") }
+func (f *fakeAccount) Cancel() {
+	f.rec("Cancel")
+	if f.onCancel != nil {
+		f.onCancel()
+	}
+}
 func (f *fakeAccount) Disconnect() error {
 	f.rec("Disconnect")
 	f.mu.Lock()

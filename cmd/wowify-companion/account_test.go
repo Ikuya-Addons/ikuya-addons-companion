@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -498,5 +500,56 @@ func TestStartAgainGivesUpOnASignInThatNeverLetsGo(t *testing.T) {
 	r.a.Cancel()
 	if err := r.a.Begin(testClientID); !errors.Is(err, spotifyapi.ErrPortBusy) {
 		t.Fatalf("Begin = %v, want the port-busy outcome", err)
+	}
+}
+
+// TestNoRequestToSpotifyOutsideDevApp runs a real account with a stored login
+// against a server that counts every request, with the game linked: in Native
+// and in Spicetify mode nothing is asked, token refresh included; in Dev App
+// mode the requests start.
+func TestNoRequestToSpotifyOutsideDevApp(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/token") {
+			_, _ = w.Write([]byte(`{"access_token":"a","expires_in":3600,"token_type":"Bearer"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.Config{SpotifyClientID: testClientID, SpotifyMode: config.ModeNative})
+	secrets := secret.NewMemory()
+	ep := spotifyapi.Endpoints{Accounts: srv.URL, API: srv.URL}
+	// A stored login with no access token: the first read has to refresh it.
+	if err := spotifyapi.NewTokenSource(ep, testClientID, secrets, nil).Adopt(spotifyapi.Tokens{Refresh: testRefresh}); err != nil {
+		t.Fatal(err)
+	}
+	a := newSpotifyAccount(accountOptions{
+		store: store, secrets: secrets, ep: ep,
+		linked:  func() bool { return true },
+		open:    func(string) error { return nil },
+		restart: func() {},
+	})
+	t.Cleanup(a.Close)
+	a.Start()
+	if a.Source() == nil {
+		t.Fatal("the stored login was not picked up")
+	}
+	for _, mode := range []string{config.ModeNative, config.ModeSpicetify} {
+		_, _ = store.Update(func(c *config.Config) { c.SpotifyMode = mode })
+		a.Nudge() // a player change would wake the feed; it must still ask nothing
+		time.Sleep(2500 * time.Millisecond)
+		if n := requests.Load(); n != 0 {
+			t.Fatalf("mode %s: %d requests reached Spotify's servers", mode, n)
+		}
+	}
+	_, _ = store.Update(func(c *config.Config) { c.SpotifyMode = config.ModeAccount })
+	deadline := time.Now().Add(5 * time.Second)
+	for requests.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if requests.Load() == 0 {
+		t.Fatal("no request after switching to Dev App")
 	}
 }
