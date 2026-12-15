@@ -810,8 +810,14 @@ func (a *App) retrySpec() (spec cliSpec, done bool, err error) {
 		}
 		return cliSpec{kind: cliJobRemove}, false, nil
 	case c.kind == "":
-		return install, false, nil
-	case !c.registered:
+		// Spicetify is gone. Only a failed install is started again; nothing
+		// else may turn into an install the player did not ask for.
+		if c.last.kind == cliJobInstall {
+			return install, false, nil
+		}
+		c.fail, c.forceRead = nil, true
+		return spec, true, nil
+	case !c.registered && (c.last.kind == cliJobInstall || c.last.kind == cliJobRegister):
 		return cliSpec{kind: cliJobRegister}, false, nil
 	case c.last.kind == cliJobMarketplace || (c.last.kind == cliJobInstall && c.last.marketplace && c.failStep == spicetifycli.StepMarketplace):
 		return cliSpec{kind: cliJobMarketplace}, false, nil
