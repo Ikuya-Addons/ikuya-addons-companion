@@ -1,0 +1,222 @@
+package spotifyapi
+
+import (
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/art"
+	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/wowify/wowify/companion/internal/spicetify"
+)
+
+// readState reads the playback and pushes it.
+func (f *Feed) readState(now time.Time) {
+	pb, err := f.o.Client.Playback(f.ctx)
+	if err != nil {
+		f.failedRead(err, now)
+		return
+	}
+	st, item := f.stateOf(pb)
+	f.hasContent = item != nil
+	f.track(item, st.CanLike)
+	// Liked and the cover cost requests of their own; they do not count as
+	// reads of the state.
+	if item != nil && st.TrackID != "" {
+		st.Liked = f.likedOf(st.TrackID)
+	}
+	if f.ctx.Err() != nil || f.NeedsSignIn() {
+		return
+	}
+	f.lastState, f.hasState = st, true
+	if f.Healthy() {
+		f.o.Source.PushState(f, st)
+	}
+	f.readOK(now)
+	next := f.stateInterval(st.Playing)
+	f.mu.Lock()
+	if f.recheck {
+		f.recheck = false
+		if f.recheckKey == f.trackKey {
+			next = min(next, nudgeRecheck)
+		}
+	}
+	f.stateDue = now.Add(next)
+	f.mu.Unlock()
+}
+
+// failedRead counts a failed state read and plans the retry.
+func (f *Feed) failedRead(err error, now time.Time) {
+	if f.ctx.Err() != nil {
+		return
+	}
+	if f.markFatal(err) {
+		f.applyFatal()
+		return
+	}
+	if errors.Is(err, ErrRateLimited) {
+		if until := f.o.Client.Blocked(); !until.IsZero() {
+			f.blockCounted = until
+			f.logf("Spotify asked for a pause; no requests until it passes")
+		}
+	}
+	f.readFailed(now)
+	f.mu.Lock()
+	f.stateDue = now.Add(retryInterval)
+	f.mu.Unlock()
+}
+
+// stateOf turns a playback into what the Source is told. Nothing playing, or
+// playing elsewhere in FollowPC, is a state without a track.
+func (f *Feed) stateOf(pb *Playback) (spicetify.PlayState, *Track) {
+	st := spicetify.PlayState{CanSearch: true, CanPlayTrack: true}
+	if pb == nil || pb.Item == nil {
+		return st, nil
+	}
+	if f.o.Follow() == FollowPC && !isThisPC(pb.Device, f.o.Hostname) {
+		return st, nil
+	}
+	it := pb.Item
+	st.Playing = pb.IsPlaying
+	st.Title = it.Name
+	st.Album = it.Album.Name
+	if len(it.Artists) > 0 {
+		st.Artist = it.Artists[0].Name
+		names := make([]string, 0, len(it.Artists)-1)
+		for _, a := range it.Artists[1:] {
+			names = append(names, a.Name)
+		}
+		st.CoArtists = strings.Join(names, ", ")
+	}
+	st.DurationMs, st.PositionMs = int64(it.DurationMs), int64(pb.ProgressMs)
+	st.Shuffle = pb.ShuffleState
+	switch pb.RepeatState {
+	case "context":
+		st.Repeat = 1
+	case "track":
+		st.Repeat = 2
+	}
+	if pb.CurrentlyPlayingType == "track" {
+		st.TrackID = trackIDOf(it)
+	}
+	st.CanSeek, st.CanShuffle, st.CanRepeat, st.CanQueue = true, true, true, true
+	st.CanLike = st.TrackID != ""
+	if pb.Device.SupportsVolume {
+		st.CanVolume, st.HasVolume = true, true
+		st.Volume = byte(min(max(pb.Device.VolumePercent, 0), protocol.MaxVolume))
+	}
+	return st, it
+}
+
+const trackURIPrefix = "spotify:track:"
+
+// trackIDOf is the id of a track that is a song of Spotify's catalogue, "" for
+// a local file, an episode or an advert.
+func trackIDOf(t *Track) string {
+	id, ok := strings.CutPrefix(t.URI, trackURIPrefix)
+	if t.IsLocal || !ok || !protocol.ValidTrackID(id) {
+		return ""
+	}
+	return id
+}
+
+// track keeps what the poller needs to know of the playing item and fetches
+// the cover when the item changed.
+func (f *Feed) track(it *Track, canLike bool) {
+	key, id := "", ""
+	if it != nil {
+		key = it.URI
+		if key == "" {
+			key = it.Name
+		}
+		if canLike {
+			id = trackIDOf(it)
+		}
+	}
+	f.mu.Lock()
+	f.trackKey, f.trackID = key, id
+	changed := f.coverForKey != key
+	f.mu.Unlock()
+	if changed && f.o.Follow() == FollowAny {
+		f.fetchCover(it, key)
+	}
+}
+
+// fetchCover reads the picture of a newly playing item, once.
+func (f *Feed) fetchCover(it *Track, key string) {
+	var cover []byte
+	if it != nil {
+		if u := pickImage(it.Album.Images, 300); u != "" {
+			if raw, err := f.o.Client.Image(f.ctx, u); err == nil {
+				cover = art.Prepare(raw)
+			} else {
+				f.markFatal(err)
+			}
+		}
+	}
+	f.mu.Lock()
+	f.cover, f.coverForKey = cover, key
+	f.coverGen++
+	f.mu.Unlock()
+}
+
+// likedOf says whether track id is saved, asking Spotify once per track and
+// again after a like command.
+func (f *Feed) likedOf(id string) bool {
+	f.mu.Lock()
+	if f.likedFor == id && !f.likedStale {
+		v := f.liked
+		f.mu.Unlock()
+		return v
+	}
+	f.mu.Unlock()
+	v, err := f.o.Client.Saved(f.ctx, id)
+	if err != nil {
+		f.markFatal(err)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.likedFor == id && f.liked
+	}
+	f.mu.Lock()
+	f.likedFor, f.liked, f.likedStale = id, v, false
+	f.mu.Unlock()
+	return v
+}
+
+// readExtras reads the queue.
+func (f *Feed) readExtras(now time.Time) {
+	playing := f.hasState && f.lastState.Playing
+	var rows []spicetify.QueueRow
+	if f.hasContent {
+		q, err := f.o.Client.Queue(f.ctx)
+		if err != nil {
+			f.markFatal(err)
+			f.mu.Lock()
+			f.extrasDue = now.Add(extrasInterval(playing))
+			f.mu.Unlock()
+			return
+		}
+		for _, t := range q.Queue {
+			r := spicetify.QueueRow{Title: t.Name, DurationMs: int64(t.DurationMs), URI: t.URI}
+			if len(t.Artists) > 0 {
+				r.Artist = t.Artists[0].Name
+			}
+			rows = append(rows, r)
+		}
+	}
+	f.lastQueue, f.hasQueue = rows, true
+	if f.Healthy() {
+		f.o.Source.PushQueue(f, rows)
+	}
+	f.mu.Lock()
+	f.extrasDue = now.Add(extrasInterval(playing))
+	f.mu.Unlock()
+}
+
+// afterCommand schedules a state read just after a command.
+func (f *Feed) afterCommand() {
+	f.mu.Lock()
+	f.stateDue = minTime(f.stateDue, f.o.Now().Add(afterCommand))
+	f.mu.Unlock()
+	f.poke()
+}

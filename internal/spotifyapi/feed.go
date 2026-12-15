@@ -1,0 +1,416 @@
+package spotifyapi
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/spicetify"
+)
+
+// FeedOptions configures a Feed.
+type FeedOptions struct {
+	Client   *Client
+	Source   *spicetify.Source
+	Follow   func() Follow
+	Linked   func() bool // the game is linked; false stops all requests
+	Hostname string
+	Now      func() time.Time
+	Logf     func(string, ...any)
+}
+
+// Cadence of the feed.
+const (
+	anyInterval     = 2 * time.Second  // state reads in FollowAny
+	playingExtras   = 5 * time.Second  // extras (and PC-mode state) while playing
+	pausedExtras    = 30 * time.Second // the same while paused
+	warmupInterval  = time.Second      // reads until the feed is healthy
+	retryInterval   = 2 * time.Second  // reads after a failed one
+	afterCommand    = 300 * time.Millisecond
+	nudgeRecheck    = 700 * time.Millisecond
+	libraryInterval = 5 * time.Minute
+	libraryRetry    = time.Minute
+	unlinkedPoll    = time.Second
+	idleWait        = time.Hour
+	failWindow      = 10 * time.Second
+	failLimit       = 3
+	goodNeeded      = 2
+)
+
+// Feed feeds a spicetify.Source from the Web API. It polls the player, pushes
+// state, queue and library into the Source, and answers the Source's
+// requests as its Backend.
+type Feed struct {
+	o      FeedOptions
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	wake   chan struct{}
+	after  func(time.Duration) (<-chan time.Time, func())
+	once   sync.Once
+
+	changes chan struct{}
+
+	mu          sync.Mutex // never held across a request
+	healthy     bool
+	signIn      bool
+	premium     bool
+	fatalNew    bool
+	stateDue    time.Time
+	extrasDue   time.Time
+	libDue      time.Time
+	recheck     bool
+	recheckKey  string
+	trackKey    string // the playing item's address
+	trackID     string // the playing track's id, "" when it has none
+	likedFor    string
+	liked       bool
+	likedStale  bool
+	libImages   map[string]string // address -> picture, of the library rows
+	findImages  map[string]string // address -> picture, of the last search
+	cover       []byte
+	coverGen    uint64
+	coverForKey string
+
+	// Only the polling goroutine touches the rest.
+	wasLinked    bool
+	fails, goods int
+	failStart    time.Time
+	lastGood     time.Time
+	blockCounted time.Time
+	detach       func()
+	lastState    spicetify.PlayState
+	hasState     bool
+	hasContent   bool
+	lastQueue    []spicetify.QueueRow
+	hasQueue     bool
+	lib          []spicetify.Row
+	hasLib       bool
+	loggedSignIn bool
+}
+
+var errNotLinked = errors.New("spotify: the game is not linked")
+
+// StartFeed starts polling. Close stops it.
+func StartFeed(o FeedOptions) *Feed {
+	return startFeed(o, func(d time.Duration) (<-chan time.Time, func()) {
+		t := time.NewTimer(d)
+		return t.C, func() { t.Stop() }
+	})
+}
+
+func startFeed(o FeedOptions, after func(time.Duration) (<-chan time.Time, func())) *Feed {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Follow == nil {
+		o.Follow = func() Follow { return FollowPC }
+	}
+	if o.Linked == nil {
+		o.Linked = func() bool { return true }
+	}
+	f := &Feed{
+		o:       o,
+		done:    make(chan struct{}),
+		wake:    make(chan struct{}, 1),
+		changes: make(chan struct{}, 1),
+		after:   after,
+	}
+	f.ctx, f.cancel = context.WithCancel(context.Background())
+	go f.loop()
+	return f
+}
+
+func (f *Feed) logf(format string, args ...any) {
+	if f.o.Logf != nil {
+		f.o.Logf(format, args...)
+	}
+}
+
+// Nudge reads the state now, and again after 700 ms if the track did not
+// change: a local change was seen.
+func (f *Feed) Nudge() {
+	f.mu.Lock()
+	f.stateDue = f.o.Now()
+	f.recheck, f.recheckKey = true, f.trackKey
+	f.mu.Unlock()
+	f.poke()
+}
+
+// Healthy reports whether the player can be trusted: off after three failed
+// reads in a row or ten seconds of failing, on again after two good ones.
+func (f *Feed) Healthy() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.healthy
+}
+
+// NeedsSignIn reports that the login is gone or refused, or that the account
+// is not Premium; polling has stopped.
+func (f *Feed) NeedsSignIn() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.signIn
+}
+
+// Premium reports that Spotify refused a command because the account is not
+// Premium. NeedsSignIn is true then too.
+func (f *Feed) Premium() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.premium
+}
+
+// Changes ticks when Healthy flips or a sign-in is needed.
+func (f *Feed) Changes() <-chan struct{} { return f.changes }
+
+// Cover returns the playing track's picture, prepared like the system cover,
+// and a number that grows when the track (and so the picture) changes. It is
+// only kept in FollowAny.
+func (f *Feed) Cover() ([]byte, uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cover, f.coverGen
+}
+
+// Close stops the polling and waits for it. It is safe to call twice.
+func (f *Feed) Close() {
+	f.once.Do(func() {
+		f.cancel()
+		<-f.done
+		if f.detach != nil {
+			f.detach()
+			f.detach = nil
+		}
+	})
+	<-f.done
+}
+
+func (f *Feed) poke() {
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (f *Feed) tick() {
+	select {
+	case f.changes <- struct{}{}:
+	default:
+	}
+}
+
+func (f *Feed) loop() {
+	defer close(f.done)
+	for f.ctx.Err() == nil {
+		d := f.round()
+		c, stop := f.after(max(d, 0))
+		select {
+		case <-f.ctx.Done():
+		case <-f.wake:
+		case <-c:
+		}
+		stop()
+	}
+}
+
+// round does what is due and returns how long to wait for the next thing.
+func (f *Feed) round() time.Duration {
+	f.applyFatal()
+	if f.NeedsSignIn() {
+		return idleWait
+	}
+	now := f.o.Now()
+	if !f.o.Linked() {
+		f.unlink()
+		return unlinkedPoll
+	}
+	if !f.wasLinked {
+		f.wasLinked = true
+		f.mu.Lock()
+		f.stateDue, f.extrasDue, f.libDue = now, now, now
+		f.mu.Unlock()
+	}
+	if until := f.o.Client.Blocked(); !until.IsZero() {
+		if !until.Equal(f.blockCounted) {
+			f.blockCounted = until
+			f.logf("Spotify asked for a pause; no requests until it passes")
+			f.readFailed(now)
+		}
+		f.staleCheck(now)
+		d := until.Sub(now)
+		if f.Healthy() && f.fails > 0 {
+			d = min(d, f.failStart.Add(failWindow).Sub(now))
+		}
+		return d
+	}
+	f.staleCheck(now)
+	f.mu.Lock()
+	stateDue, extrasDue, libDue := f.stateDue, f.extrasDue, f.libDue
+	f.mu.Unlock()
+	if !now.Before(stateDue) {
+		f.readState(now)
+	}
+	f.applyFatal()
+	if f.ctx.Err() != nil || f.NeedsSignIn() {
+		return idleWait
+	}
+	if !now.Before(extrasDue) {
+		f.readExtras(now)
+	}
+	if !now.Before(libDue) {
+		f.readLibrary(now)
+	}
+	return f.untilNext()
+}
+
+// untilNext is the time to the earliest of the due times.
+func (f *Feed) untilNext() time.Duration {
+	f.mu.Lock()
+	next := minTime(f.stateDue, f.extrasDue, f.libDue)
+	if until := f.o.Client.Blocked(); !until.IsZero() && next.Before(until) {
+		next = until // nothing is asked of Spotify before then
+	}
+	if f.healthy && f.fails > 0 {
+		next = minTime(next, f.failStart.Add(failWindow))
+	}
+	f.mu.Unlock()
+	return next.Sub(f.o.Now())
+}
+
+func minTime(first time.Time, rest ...time.Time) time.Time {
+	for _, t := range rest {
+		if t.Before(first) {
+			first = t
+		}
+	}
+	return first
+}
+
+// unlink stops everything while the game is not linked.
+func (f *Feed) unlink() {
+	if !f.wasLinked {
+		return
+	}
+	f.wasLinked = false
+	f.fails, f.goods = 0, 0
+	f.setHealthy(false)
+}
+
+// staleCheck turns the feed unhealthy once reads have been failing for too long.
+func (f *Feed) staleCheck(now time.Time) {
+	if f.fails > 0 && now.Sub(f.failStart) >= failWindow {
+		f.setHealthy(false)
+	}
+}
+
+func (f *Feed) readFailed(now time.Time) {
+	if f.fails == 0 {
+		f.failStart = now
+	}
+	f.fails++
+	f.goods = 0
+	if f.fails >= failLimit || now.Sub(f.failStart) >= failWindow {
+		f.setHealthy(false)
+	}
+}
+
+func (f *Feed) readOK(now time.Time) {
+	f.fails = 0
+	f.goods++
+	f.lastGood = now
+	if f.goods >= goodNeeded {
+		f.setHealthy(true)
+	}
+}
+
+// setHealthy flips Healthy and, with it, whether the Source is fed.
+func (f *Feed) setHealthy(v bool) {
+	f.mu.Lock()
+	changed := f.healthy != v
+	f.healthy = v
+	f.mu.Unlock()
+	if !changed {
+		return
+	}
+	if v {
+		f.logf("Spotify connected")
+		f.detach = f.o.Source.Attach(f)
+		f.pushAll()
+	} else {
+		f.logf("Spotify disconnected")
+		if f.detach != nil {
+			f.detach()
+			f.detach = nil
+		}
+	}
+	f.tick()
+}
+
+// markFatal records an error that ends polling: the login is gone, or the
+// account is not Premium. It reports whether err was one.
+func (f *Feed) markFatal(err error) bool {
+	premium := errors.Is(err, ErrPremium)
+	if !premium && !errors.Is(err, ErrSignInNeeded) {
+		return false
+	}
+	f.mu.Lock()
+	if !f.signIn {
+		f.signIn, f.fatalNew = true, true
+	}
+	f.premium = f.premium || premium
+	f.mu.Unlock()
+	f.poke()
+	return true
+}
+
+// applyFatal detaches from the Source after markFatal.
+func (f *Feed) applyFatal() {
+	f.mu.Lock()
+	fresh := f.fatalNew
+	f.fatalNew = false
+	f.mu.Unlock()
+	if !fresh {
+		return
+	}
+	if !f.loggedSignIn {
+		f.loggedSignIn = true
+		f.logf("Spotify sign-in needed")
+	}
+	f.setHealthy(false)
+	f.tick()
+}
+
+// stateInterval is the wait to the next state read.
+func (f *Feed) stateInterval(playing bool) time.Duration {
+	switch {
+	case f.fails > 0:
+		return retryInterval
+	case !f.Healthy():
+		return warmupInterval
+	case f.o.Follow() == FollowAny:
+		return anyInterval
+	}
+	return extrasInterval(playing)
+}
+
+func extrasInterval(playing bool) time.Duration {
+	if playing {
+		return playingExtras
+	}
+	return pausedExtras
+}
+
+// pushAll gives a freshly attached Source everything known.
+func (f *Feed) pushAll() {
+	if f.hasState {
+		f.o.Source.PushState(f, f.lastState)
+	}
+	if f.hasQueue {
+		f.o.Source.PushQueue(f, f.lastQueue)
+	}
+	if f.hasLib {
+		f.o.Source.PushLibrary(f, f.lib)
+	}
+}
