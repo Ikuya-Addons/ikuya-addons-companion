@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,13 +59,13 @@ type Release struct {
 
 // Client fetches releases and their files. The zero value works.
 type Client struct {
-	HTTP    *http.Client // nil: a plain client; lookups get a 30 s timeout, downloads none
-	BaseURL string       // default https://api.github.com
+	HTTP *http.Client // nil: a plain client; lookups get a 30 s timeout, downloads none
+	base string       // the API address; empty means https://api.github.com (tests set it)
 }
 
-func (c *Client) baseURL() string {
-	if c.BaseURL != "" {
-		return strings.TrimRight(c.BaseURL, "/")
+func (c *Client) apiBase() string {
+	if c.base != "" {
+		return strings.TrimRight(c.base, "/")
 	}
 	return defaultBaseURL
 }
@@ -77,6 +78,11 @@ func (c *Client) httpClient(timeout time.Duration) *http.Client {
 		hc = *c.HTTP
 	} else {
 		hc.Timeout = timeout
+		if t, ok := http.DefaultTransport.(*http.Transport); ok {
+			tr := t.Clone()
+			tr.ResponseHeaderTimeout = idleTimeout
+			hc.Transport = tr
+		}
 	}
 	hc.Jar = nil
 	hc.CheckRedirect = checkRedirect
@@ -90,8 +96,12 @@ func loopback(host string) bool {
 // githubHost reports whether host is one GitHub serves releases from.
 func githubHost(host string) bool {
 	host = strings.ToLower(host)
-	return host == "github.com" || host == "api.github.com" ||
-		strings.HasSuffix(host, ".githubusercontent.com")
+	switch host {
+	case "github.com", "api.github.com", "objects.githubusercontent.com",
+		"release-assets.githubusercontent.com", "raw.githubusercontent.com":
+		return true
+	}
+	return false
 }
 
 func checkRedirect(req *http.Request, via []*http.Request) error {
@@ -111,21 +121,68 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+// idleTimeout is how long a request may go without a byte arriving, from the
+// request itself until its response headers and then between reads of the
+// body. A variable so tests can shorten it.
+var idleTimeout = 30 * time.Second
+
+// stallBody ends a response body that stops delivering bytes: a timer, reset
+// by every read that returns data, cancels the request.
+type stallBody struct {
+	io.ReadCloser
+	timer   *time.Timer
+	cancel  context.CancelFunc
+	stalled *atomic.Bool
+}
+
+func (b *stallBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.timer.Reset(idleTimeout)
+	}
+	if err != nil && err != io.EOF && b.stalled.Load() {
+		err = errStalled
+	}
+	return n, err
+}
+
+func (b *stallBody) Close() error {
+	b.timer.Stop()
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+var errStalled = errors.New("the download stalled: no data arrived for too long")
+
 func (c *Client) get(ctx context.Context, rawURL, accept string, timeout time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var stalled atomic.Bool
+	timer := time.AfterFunc(idleTimeout, func() { stalled.Store(true); cancel() })
+	fail := func(err error) (*http.Response, error) {
+		timer.Stop()
+		cancel()
+		if stalled.Load() {
+			err = errStalled
+		}
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept", accept)
 	resp, err := c.httpClient(timeout).Do(req)
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GitHub answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+		return fail(fmt.Errorf("GitHub answered %d %s", resp.StatusCode, http.StatusText(resp.StatusCode)))
 	}
+	timer.Reset(idleTimeout)
+	resp.Body = &stallBody{ReadCloser: resp.Body, timer: timer, cancel: cancel, stalled: &stalled}
 	return resp, nil
 }
 
@@ -147,7 +204,7 @@ func (c *Client) Latest(ctx context.Context, repo string) (Release, error) {
 	if !allowedRepo(repo) {
 		return Release{}, fmt.Errorf("repository %q is not one this program uses", repo)
 	}
-	base := c.baseURL()
+	base := c.apiBase()
 	if u, err := url.Parse(base); err != nil || (u.Scheme != "https" && (!allowInsecure || !loopback(u.Hostname()))) {
 		return Release{}, errors.New("refusing a non-HTTPS release address")
 	}

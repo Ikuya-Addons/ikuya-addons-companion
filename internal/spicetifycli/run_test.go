@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -25,9 +28,30 @@ func TestMain(m *testing.M) {
 	case "userdata":
 		fmt.Printf("\x1b[32m%s\x1b[0m\n", os.Getenv("WOWIFY_TEST_USERDATA"))
 		os.Exit(0)
-	case "sleep":
-		time.Sleep(1 * time.Second)
+	case "hold":
+		// Write a marker, then outlive the test unless killed.
+		os.WriteFile(os.Getenv("WOWIFY_TEST_MARK"), []byte(strconv.Itoa(os.Getpid())), 0o644)
+		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "finish":
+		// Write a marker, keep going for a moment, then write a second one.
+		mark := os.Getenv("WOWIFY_TEST_MARK")
+		os.WriteFile(mark, []byte("started"), 0o644)
+		time.Sleep(1500 * time.Millisecond)
+		os.WriteFile(mark+".done", []byte("done"), 0o644)
+		os.Exit(0)
+	case "parent":
+		// Start a long-lived grandchild that holds our stdout, then exit.
+		gc := exec.Command(os.Args[0])
+		gc.Env = append(os.Environ(), childEnv+"=hold")
+		gc.Stdout = os.Stdout
+		if err := gc.Start(); err != nil {
+			os.Exit(99)
+		}
+		os.WriteFile(os.Getenv("WOWIFY_TEST_MARK"), []byte(strconv.Itoa(gc.Process.Pid)), 0o644)
+		fmt.Println("parent output")
+		exit, _ := strconv.Atoi(os.Getenv("WOWIFY_TEST_EXIT"))
+		os.Exit(exit)
 	}
 	os.Exit(m.Run())
 }
@@ -53,17 +77,124 @@ func TestRunnerStartFailure(t *testing.T) {
 	}
 }
 
-func TestRunnerAbandonsOnCancel(t *testing.T) {
-	t.Setenv(childEnv, "sleep")
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	_, _, err := NewRunner().Run(ctx, os.Args[0])
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v, want deadline exceeded", err)
+// waitForFile waits for a file to exist and returns its content.
+func waitForFile(t *testing.T, p string) string {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+			return string(b)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if time.Since(start) > 2*time.Second {
-		t.Fatal("Run kept waiting after the context ended")
+	t.Fatalf("%s never appeared", p)
+	return ""
+}
+
+// processGone reports whether the process no longer exists, allowing a
+// moment for the system to finish tearing it down.
+func processGone(pid int) bool {
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		p, err := os.FindProcess(pid)
+		if err != nil {
+			return true
+		}
+		waited := make(chan struct{})
+		go func() { p.Wait(); close(waited) }()
+		select {
+		case <-waited:
+			return true
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+func TestRunKillsTheProgramWhenTheContextEnds(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), "mark")
+	t.Setenv(childEnv, "hold")
+	t.Setenv("WOWIFY_TEST_MARK", mark)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { waitForFile(t, mark); cancel() }()
+	_, _, err := NewRunner().Run(ctx, os.Args[0])
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want canceled", err)
+	}
+	pid, _ := strconv.Atoi(waitForFile(t, mark))
+	if !processGone(pid) {
+		t.Fatal("the program was left running")
+	}
+}
+
+func TestRunToEndLeavesTheProgramRunning(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), "mark")
+	t.Setenv(childEnv, "finish")
+	t.Setenv("WOWIFY_TEST_MARK", mark)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { waitForFile(t, mark); cancel() }()
+	_, _, err := NewRunner().RunToEnd(ctx, os.Args[0])
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want canceled", err)
+	}
+	// The program was not killed: it goes on to write its second marker.
+	waitForFile(t, mark+".done")
+}
+
+func TestRunDoesNotWaitForWhatTheProgramStarted(t *testing.T) {
+	for _, run := range []struct {
+		name string
+		call func(Runner, context.Context, string) (string, int, error)
+	}{
+		{"Run", func(r Runner, c context.Context, e string) (string, int, error) { return r.Run(c, e) }},
+		{"RunToEnd", func(r Runner, c context.Context, e string) (string, int, error) { return r.RunToEnd(c, e) }},
+	} {
+		for _, code := range []string{"0", "7"} {
+			t.Run(run.name+" exit "+code, func(t *testing.T) {
+				mark := filepath.Join(t.TempDir(), "mark")
+				t.Setenv(childEnv, "parent")
+				t.Setenv("WOWIFY_TEST_MARK", mark)
+				t.Setenv("WOWIFY_TEST_EXIT", code)
+				t.Cleanup(func() {
+					if b, err := os.ReadFile(mark); err == nil {
+						if pid, _ := strconv.Atoi(string(b)); pid > 0 {
+							if p, err := os.FindProcess(pid); err == nil {
+								p.Kill()
+							}
+						}
+					}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				start := time.Now()
+				out, exit, err := run.call(NewRunner(), ctx, os.Args[0])
+				if err != nil {
+					t.Fatalf("err = %v", err)
+				}
+				if want, _ := strconv.Atoi(code); exit != want {
+					t.Fatalf("exit = %d, want %s", exit, code)
+				}
+				if !strings.Contains(out, "parent output") {
+					t.Fatalf("out = %q", out)
+				}
+				if time.Since(start) > 15*time.Second {
+					t.Fatal("Run waited for the grandchild")
+				}
+			})
+		}
+	}
+}
+
+func TestRunRefusesARelativeProgram(t *testing.T) {
+	for _, exe := range []string{"spicetify", "spicetify.exe", `.\spicetify.exe`, `sub\spicetify.exe`} {
+		if _, _, err := NewRunner().Run(context.Background(), exe); err == nil {
+			t.Errorf("Run accepted %q", exe)
+		}
+		if _, _, err := NewRunner().RunToEnd(context.Background(), exe); err == nil {
+			t.Errorf("RunToEnd accepted %q", exe)
+		}
 	}
 }
 
@@ -116,6 +247,23 @@ func TestUserData(t *testing.T) {
 		t.Setenv("SPICETIFY_CONFIG", "")
 		if got := UserData(context.Background(), &fakeRunner{out: "warning: something"}, "x"); got != fallback {
 			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("env that is not absolute is ignored", func(t *testing.T) {
+		for _, bad := range []string{`cfg`, `.\cfg`, `\\server\share\cfg`, `C:\a\..\b`, `C:\a\`, `\\?\C:\cfg`} {
+			t.Setenv("SPICETIFY_CONFIG", bad)
+			if got := UserData(context.Background(), &fakeRunner{out: "warning: x"}, "x"); got != fallback {
+				t.Errorf("env %q: got %q", bad, got)
+			}
+		}
+	})
+	t.Run("program output that is not absolute is ignored", func(t *testing.T) {
+		t.Setenv("SPICETIFY_CONFIG", "")
+		// a relative name that exists as a folder under the working directory
+		for _, bad := range []string{".", "..", `\\localhost\c$`} {
+			if got := UserData(context.Background(), &fakeRunner{out: bad}, "x"); got != fallback {
+				t.Errorf("output %q: got %q", bad, got)
+			}
 		}
 	})
 	t.Run("run failure", func(t *testing.T) {

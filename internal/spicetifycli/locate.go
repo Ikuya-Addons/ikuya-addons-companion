@@ -87,11 +87,18 @@ func Version(ctx context.Context, r Runner, exe string) (string, error) {
 	return "", errors.New("could not read the Spicetify version")
 }
 
+// localAbs reports whether p is an absolute, cleaned path on a local drive
+// (not a network share or a device path).
+func localAbs(p string) bool {
+	return p != "" && filepath.IsAbs(p) && filepath.Clean(p) == p &&
+		!strings.HasPrefix(p, `\`) && !strings.HasPrefix(p, "//")
+}
+
 // UserData returns Spicetify's user data folder: SPICETIFY_CONFIG if set,
 // else what `path userdata` names if that is an existing folder, else
 // %APPDATA%\spicetify.
 func UserData(ctx context.Context, r Runner, exe string) string {
-	if v := os.Getenv("SPICETIFY_CONFIG"); v != "" {
+	if v := os.Getenv("SPICETIFY_CONFIG"); localAbs(v) {
 		return v
 	}
 	if out, _, err := r.Run(ctx, exe, "path", "userdata"); err == nil {
@@ -100,8 +107,10 @@ func UserData(ctx context.Context, r Runner, exe string) string {
 			if line == "" {
 				continue
 			}
-			if fi, serr := os.Stat(line); serr == nil && fi.IsDir() {
-				return line
+			if localAbs(line) {
+				if fi, serr := os.Stat(line); serr == nil && fi.IsDir() {
+					return line
+				}
 			}
 			break
 		}

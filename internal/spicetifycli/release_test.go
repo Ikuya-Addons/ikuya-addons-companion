@@ -26,7 +26,7 @@ func releaseServer(t *testing.T, body string, seen *http.Request) *Client {
 		w.Write([]byte(body))
 	}))
 	t.Cleanup(srv.Close)
-	return &Client{BaseURL: srv.URL}
+	return &Client{base: srv.URL}
 }
 
 func TestLatest(t *testing.T) {
@@ -91,7 +91,7 @@ func TestLatestStatusAndMarketplace(t *testing.T) {
 		w.Write([]byte(`{"tag_name":"v1.0.9","assets":[]}`))
 	}))
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL}
+	c := &Client{base: srv.URL}
 	rel, err := c.Latest(context.Background(), "spicetify/marketplace")
 	if err != nil || rel.Version != "1.0.9" {
 		t.Fatalf("%+v %v", rel, err)
@@ -102,7 +102,7 @@ func TestLatestStatusAndMarketplace(t *testing.T) {
 }
 
 func TestLatestRefusesPlainHTTPBase(t *testing.T) {
-	c := &Client{BaseURL: "http://api.github.com"}
+	c := &Client{base: "http://api.github.com"}
 	if _, err := c.Latest(context.Background(), "spicetify/cli"); err == nil {
 		t.Fatal("expected an error for a non-HTTPS base")
 	}

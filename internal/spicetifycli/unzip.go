@@ -121,6 +121,8 @@ func splitName(name string) ([]string, error) {
 			return nil, badEntry(name, "has characters Windows does not allow")
 		case p[len(p)-1] == '.' || p[len(p)-1] == ' ':
 			return nil, badEntry(name, "has a name Windows would change")
+		case reservedName(p):
+			return nil, badEntry(name, "uses a name Windows reserves for a device")
 		}
 		for i := 0; i < len(p); i++ {
 			if p[i] < 0x20 {
@@ -129,6 +131,20 @@ func splitName(name string) ([]string, error) {
 		}
 	}
 	return parts, nil
+}
+
+// reservedName reports whether a path element is a Windows device name: CON,
+// PRN, AUX, NUL, COM1-COM9 or LPT1-LPT9 in any case, with or without an
+// extension.
+func reservedName(p string) bool {
+	base, _, _ := strings.Cut(p, ".")
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }
 
 // claim records rel and refuses a second claim on the same name, or a file

@@ -165,6 +165,17 @@ func TestUnzipRefusals(t *testing.T) {
 		"empty segment":     {good, {name: "a//b.txt", body: "x"}},
 		"dot segment":       {good, {name: "./b.txt", body: "x"}},
 		"trailing dot":      {good, {name: "a./b.txt", body: "x"}},
+		"trailing space":    {good, {name: "a /b.txt", body: "x"}},
+		"file trailing dot": {good, {name: "b.txt.", body: "x"}},
+		"CON":               {good, {name: "CON", body: "x"}},
+		"con lower":         {good, {name: "con", body: "x"}},
+		"nul with ext":      {good, {name: "a/nul.txt", body: "x"}},
+		"Aux two ext":       {good, {name: "Aux.tar.gz", body: "x"}},
+		"PRN dir":           {good, {name: "prn/b.txt", body: "x"}},
+		"COM1":              {good, {name: "COM1", body: "x"}},
+		"com9 ext":          {good, {name: "x/com9.js", body: "x"}},
+		"LPT1":              {good, {name: "LPT1.txt", body: "x"}},
+		"lpt9":              {good, {name: "lpt9", body: "x"}},
 		"control char":      {good, {name: "a\x01b.txt", body: "x"}},
 		"symlink":           {good, {name: "link", body: "target", mode: fs.ModeSymlink | 0o777}},
 		"device":            {good, {name: "dev", body: "", mode: fs.ModeDevice | 0o644}},
@@ -251,5 +262,13 @@ func TestUnzipNotAZip(t *testing.T) {
 	}
 	if err := Unzip(filepath.Join(t.TempDir(), "missing.zip"), t.TempDir(), ""); err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+func TestUnzipAllowsNamesThatOnlyLookReserved(t *testing.T) {
+	zp := buildZip(t, zent{name: "console.js", body: "1"}, zent{name: "com10.txt", body: "2"},
+		zent{name: "lpt0", body: "3"}, zent{name: "aux1/x.txt", body: "4"}, zent{name: "my.con", body: "5"})
+	if err := Unzip(zp, t.TempDir(), ""); err != nil {
+		t.Fatal(err)
 	}
 }

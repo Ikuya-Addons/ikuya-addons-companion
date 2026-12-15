@@ -7,10 +7,12 @@ import (
 	"unicode/utf8"
 )
 
-// ansi matches CSI sequences and OSC sequences (ended by BEL or ST).
-var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]`)
+// ansi matches CSI sequences (the two-character form and the single
+// character U+009B) and OSC sequences (ended by BEL or ST).
+var ansi = regexp.MustCompile(`(?:\x1b\[|\x{9b})[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]`)
 
-// Clean strips ANSI escapes and control characters from program output. It
+// Clean strips ANSI escapes, control characters and format characters (such
+// as the bidirectional overrides) from program output. It
 // keeps printable text and newlines; a tab becomes a space.
 func Clean(out string) string {
 	out = ansi.ReplaceAllString(out, "")
@@ -21,7 +23,7 @@ func Clean(out string) string {
 			return r
 		case r == '\t':
 			return ' '
-		case unicode.IsControl(r):
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
 			return -1
 		}
 		return r

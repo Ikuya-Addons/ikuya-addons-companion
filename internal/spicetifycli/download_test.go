@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const relPath = "/spicetify/cli/releases/download/v1.0.0/"
@@ -181,6 +182,7 @@ func TestCheckRedirectRules(t *testing.T) {
 		"https://api.github.com/x",
 		"https://objects.githubusercontent.com/x",
 		"https://release-assets.githubusercontent.com/x",
+		"https://raw.githubusercontent.com/x",
 	} {
 		if err := checkRedirect(mk(ok), via(1)); err != nil {
 			t.Errorf("refused %q: %v", ok, err)
@@ -190,6 +192,9 @@ func TestCheckRedirectRules(t *testing.T) {
 		"http://github.com/x",
 		"https://evil.example/x",
 		"https://githubusercontent.com/x",
+		"https://avatars.githubusercontent.com/x",
+		"https://gist.githubusercontent.com/x",
+		"https://a.objects.githubusercontent.com/x",
 		"https://evilgithubusercontent.com/x",
 		"https://github.com.evil.example/x",
 		"https://github.com:8443/x",
@@ -240,5 +245,76 @@ func TestFetchSmall(t *testing.T) {
 		if _, err := c.FetchSmall(context.Background(), bad, 64<<10); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+// stall shortens the idle limit for a test.
+func stall(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := idleTimeout
+	idleTimeout = d
+	t.Cleanup(func() { idleTimeout = old })
+}
+
+func TestDownloadFailsWhenTheBodyStalls(t *testing.T) {
+	stall(t, 300*time.Millisecond)
+	body := bytes.Repeat([]byte("x"), 1000)
+	c, srv := newDL(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "5000")
+		w.Write(body)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	dest := filepath.Join(t.TempDir(), "f")
+	a := Asset{URL: srv.URL + relPath + "f", SHA256: sha(body)}
+	start := time.Now()
+	if err := c.Download(context.Background(), a, "spicetify/cli", dest, 1<<20, nil); err == nil {
+		t.Fatal("a stalled download must fail")
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Fatal("took far longer than the idle limit")
+	}
+	if _, err := os.Stat(dest); err == nil {
+		t.Fatal("dest left behind")
+	}
+}
+
+func TestDownloadFailsWhenNoHeadersArrive(t *testing.T) {
+	stall(t, 300*time.Millisecond)
+	c, srv := newDL(t, func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	a := Asset{URL: srv.URL + relPath + "f", SHA256: sha(nil)}
+	if err := c.Download(context.Background(), a, "spicetify/cli", filepath.Join(t.TempDir(), "f"), 1<<20, nil); err == nil {
+		t.Fatal("a server that never answers must fail")
+	}
+}
+
+func TestDownloadSlowButSteadyIsFine(t *testing.T) {
+	stall(t, 400*time.Millisecond)
+	body := bytes.Repeat([]byte("y"), 10)
+	c, srv := newDL(t, func(w http.ResponseWriter, r *http.Request) {
+		for i := range body {
+			w.Write(body[i : i+1])
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+	})
+	a := Asset{URL: srv.URL + relPath + "f", SHA256: sha(body)}
+	if err := c.Download(context.Background(), a, "spicetify/cli", filepath.Join(t.TempDir(), "f"), 1<<20, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFetchSmallFailsWhenTheBodyStalls(t *testing.T) {
+	useInsecure(t)
+	stall(t, 300*time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "500")
+		w.Write([]byte("[a]\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	if _, err := (&Client{}).FetchSmall(context.Background(), srv.URL+colorINIPath, 64<<10); err == nil {
+		t.Fatal("a stalled fetch must fail")
 	}
 }

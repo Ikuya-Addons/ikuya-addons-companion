@@ -16,6 +16,9 @@ func TestClean(t *testing.T) {
 		{"line1\nline2", "line1\nline2"},
 		{"bad\xffbyte", "badbyte"},
 		{"\x1b[2K\x1b[1Gprogress", "progress"},
+		{"a\u202eb\u200bc\u2066d\u2069e\ufeff", "abcde"},
+		{"\u009b31mred\u009b0m", "red"},
+		{"\u009b2K\u009b1Gprogress", "progress"},
 	}
 	for _, c := range cases {
 		if got := Clean(c.in); got != c.want {
@@ -51,6 +54,10 @@ func TestLastLinesClips(t *testing.T) {
 	if len(got[0]) != 198 || strings.ContainsRune(got[0], '\ufffd') {
 		t.Fatalf("rune clip: %d bytes %q", len(got[0]), got[0])
 	}
+}
+
+func (f *fakeRunner) RunToEnd(ctx context.Context, exe string, args ...string) (string, int, error) {
+	return f.Run(ctx, exe, args...)
 }
 
 type fakeRunner struct {
