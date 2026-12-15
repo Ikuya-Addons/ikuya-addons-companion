@@ -45,6 +45,7 @@
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen' },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
+      direct: { state: 'off', error: '', autoReopen: true },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
         redirectUri: 'http://127.0.0.1:47620/callback', yielding: false },
       toast: null
@@ -57,6 +58,13 @@
   function fixture(name) {
     var s = baseSnapshot();
     switch (name) {
+      case 'direct-off': break;
+      case 'direct-starting': s.direct.state = 'starting'; break;
+      case 'direct-connected': s.direct.state = 'connected'; break;
+      case 'direct-reopen': s.direct.state = 'needsReopen'; s.sub = 'Linked. Using the Windows media session'; break;
+      case 'direct-failed': s.direct.state = 'failed'; s.direct.error = 'Spotify did not answer. Try again.'; break;
+      case 'direct-unsupported': s.direct.state = 'unsupported';
+        s.direct.error = 'This is the Microsoft Store version of Spotify. Install Spotify from spotify.com to use this.'; break;
       case 'linked':
         s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
         s.toast = { text: 'WoWify 0.2.0 is ready to install', action: 'showPage:updates', label: 'See what changed' };
@@ -171,6 +179,7 @@
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     fixtureSpotify(s.spotify, action, arg);
+    fixtureDirect(s.direct, action, arg);
     fixtureAccount(s.account, action, arg);
     render(s);
   }
@@ -184,6 +193,12 @@
     if (action === 'accountCancel' && a.state === 'waiting') { a.state = 'off'; }
     if (action === 'accountDisconnect') { a.state = 'off'; a.name = ''; }
     if (action === 'accountFollow') { a.follow = arg === 'any' ? 'any' : 'pc'; }
+  }
+
+  function fixtureDirect(d, action, arg) {
+    if (action === 'setSpotifyDirect') { d.state = arg === true ? 'connected' : 'off'; d.error = ''; }
+    if (action === 'directReopen') { d.state = 'connected'; d.error = ''; }
+    if (action === 'setSpotifyDirectAutoReopen') { d.autoReopen = !!arg; }
   }
 
   // Just enough of the Go side's behaviour to click through the Spotify section.
@@ -377,7 +392,42 @@
     portsBusy: 'Could not listen on this PC (ports 47611-47615 are in use).'
   };
 
+  var directLines = {
+    starting: 'Starting Spotify.',
+    connected: 'Connected to Spotify.',
+    needsReopen: 'Spotify was opened another way. WoWify needs to reopen it.',
+    failed: 'Could not connect to Spotify.',
+    unsupported: 'Spotify was not found on this PC.'
+  };
+  var directAsk = '';       // 'on' or 'off' while the page is asking before the switch takes effect
+
+  function renderDirect(s) {
+    var d = s.direct || { state: 'off', error: '', autoReopen: true };
+    var on = d.state !== 'off';
+    // The answer the player was asked for no longer applies once the state moved.
+    if ((directAsk === 'on' && on) || (directAsk === 'off' && !on)) { directAsk = ''; }
+    $('set-direct').checked = directAsk ? directAsk === 'on' : on;
+
+    show($('direct-body'), on || !!directAsk);
+    show($('direct-ask'), !!directAsk);
+    show($('direct-terms'), directAsk === 'on');
+    setText($('direct-ask-lead'), directAsk === 'on' ? 'Before this is turned on:' : (directAsk === 'off' ? 'Spotify will close.' : ''));
+    setText($('direct-yes'), directAsk === 'off' ? 'Turn off' : 'Turn on');
+
+    var line = '';
+    if (on && !directAsk) {
+      line = (d.state === 'failed' || d.state === 'unsupported') && d.error ? d.error : (directLines[d.state] || '');
+    }
+    setText($('direct-line'), line);
+    var act = $('direct-reopen');
+    show(act, !directAsk && (d.state === 'needsReopen' || d.state === 'failed'));
+    setText(act, d.state === 'failed' ? 'Try again' : 'Reopen Spotify');
+    show($('direct-auto-set'), on && d.state !== 'unsupported');
+    $('set-direct-auto').checked = !!d.autoReopen;
+  }
+
   function renderSpotify(s) {
+    renderDirect(s);
     var sp = s.spotify;
     var state = sp.state;
     $('set-spotify').checked = !!sp.enabled;
@@ -490,7 +540,7 @@
   function renderAccount(s) {
     var a = account(s);
     var title = 'Connect your Spotify account';
-    var line = 'For Spotify Premium. Works without Spicetify, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.';
+    var line = 'For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.';
     var act = 'Set up';
     switch (a.state) {
       case 'connected':
@@ -881,6 +931,31 @@
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
     $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
     $('set-spotify').addEventListener('change', function (e) { send('setSpicetify', e.target.checked); });
+    $('set-direct').addEventListener('change', function (e) {
+      var d = (last && last.direct) || { state: 'off' };
+      if (e.target.checked) {
+        if (d.state === 'off') { directAsk = 'on'; } else { directAsk = ''; }
+      } else if (d.state === 'connected' || d.state === 'starting') {
+        directAsk = 'off';
+      } else {
+        directAsk = '';
+        if (d.state !== 'off') { send('setSpotifyDirect', { on: false, confirm: true }); }
+      }
+      if (last) { renderDirect(last); }
+      if (directAsk) { $('direct-yes').focus(); }
+    });
+    $('direct-yes').addEventListener('click', function () {
+      var ask = directAsk;
+      if (ask === 'on') { send('setSpotifyDirect', true); }
+      if (ask === 'off') { send('setSpotifyDirect', { on: false, confirm: true }); }
+    });
+    $('direct-no').addEventListener('click', function () {
+      directAsk = '';
+      if (last) { renderDirect(last); }
+      $('set-direct').focus();
+    });
+    $('direct-reopen').addEventListener('click', function () { send('directReopen'); });
+    $('set-direct-auto').addEventListener('change', function (e) { send('setSpotifyDirectAutoReopen', e.target.checked); });
     $('spot-install').addEventListener('click', function () { send('installExtension'); });
     $('spot-remove').addEventListener('click', function () { send('removeExtension'); });
     $('spot-forget').addEventListener('click', function () { send('forgetExtension'); });

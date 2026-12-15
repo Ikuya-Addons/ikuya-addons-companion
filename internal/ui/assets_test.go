@@ -40,7 +40,7 @@ func TestOnlineLyricsToggleIsWiredEndToEnd(t *testing.T) {
 	for _, want := range []string{
 		`<label for="set-lyrics">Online lyrics</label>`,
 		`<input class="box" type="checkbox" id="set-lyrics">`,
-		"When Spotify has no lyrics for a song, or you are not using the Spicetify link, look them up on lrclib.net. " +
+		"When Spotify has no lyrics for a song, or your Spotify connection gives none, look them up on lrclib.net. " +
 			"The song's title, artist, album and length are sent to that site. Off by default.",
 	} {
 		if !strings.Contains(html, want) {

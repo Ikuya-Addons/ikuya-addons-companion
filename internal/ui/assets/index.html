@@ -95,7 +95,7 @@
         </div>
         <div>
           <dt><label for="set-lyrics">Online lyrics</label></dt>
-          <dd>When Spotify has no lyrics for a song, or you are not using the Spicetify link, look them up on lrclib.net. The song's title, artist, album and length are sent to that site. Off by default.</dd>
+          <dd>When Spotify has no lyrics for a song, or your Spotify connection gives none, look them up on lrclib.net. The song's title, artist, album and length are sent to that site. Off by default.</dd>
           <div class="ctl"><input class="box" type="checkbox" id="set-lyrics"></div>
         </div>
         <div>
@@ -112,8 +112,40 @@
       <h2 class="subhead display" id="spot-title">Spotify</h2>
       <dl class="set">
         <div>
+          <dt><label for="set-direct">Connect to Spotify</label></dt>
+          <dd><strong>The best experience:</strong> every feature, including Spotify's own lyrics and queue editing, and the fastest controls. Nothing to install and no sign-in.</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-direct"></div>
+        </div>
+      </dl>
+      <div class="spotbody" id="direct-body" hidden>
+        <div class="ask" id="direct-ask" role="group" aria-labelledby="direct-ask-lead" hidden>
+          <p class="spotline strong" id="direct-ask-lead"></p>
+          <ul class="terms" id="direct-terms">
+            <li>WoWify starts Spotify itself. A Spotify that is already open is restarted, so the song stops once.</li>
+            <li>Spotify opened by WoWify closes when WoWify closes.</li>
+            <li>This controls the Spotify app in a way Spotify's terms do not allow, like Spicetify does, although no Spotify file is changed. It is optional.</li>
+          </ul>
+          <div class="spotacts">
+            <button class="btn go" id="direct-yes" type="button">Turn on</button>
+            <button class="text" id="direct-no" type="button">Cancel</button>
+          </div>
+        </div>
+        <p class="spotline" id="direct-line" aria-live="polite"></p>
+        <div class="spotacts">
+          <button class="btn go" id="direct-reopen" type="button">Reopen Spotify</button>
+        </div>
+      </div>
+      <dl class="set" id="direct-auto-set" hidden>
+        <div>
+          <dt><label for="set-direct-auto">Reopen Spotify automatically</label></dt>
+          <dd>When Spotify was opened another way, WoWify reopens it once nothing is playing.</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-direct-auto"></div>
+        </div>
+      </dl>
+      <dl class="set">
+        <div>
           <dt><label for="set-spotify">Connect to Spotify through Spicetify</label></dt>
-          <dd><strong>The best experience:</strong> every feature, including Spotify's own lyrics and queue editing, and the fastest controls. Spicetify modifies the Spotify app, which Spotify's terms do not allow. This is optional.</dd>
+          <dd>Every feature too, for people who already use Spicetify. Spicetify modifies the Spotify app, which Spotify's terms do not allow. This is optional.</dd>
           <div class="ctl"><input class="box" type="checkbox" id="set-spotify"></div>
         </div>
       </dl>
@@ -134,7 +166,7 @@
       <dl class="set" id="acct-set">
         <div>
           <dt id="acct-title">Connect your Spotify account</dt>
-          <dd id="acct-line" aria-live="polite">For Spotify Premium. Works without Spicetify, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.</dd>
+          <dd id="acct-line" aria-live="polite">For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.</dd>
           <div class="ctl"><button class="btn" id="acct-act" type="button">Set up</button></div>
         </div>
         <div id="acct-follow" hidden>
@@ -148,7 +180,7 @@
           </div>
         </div>
       </dl>
-      <p class="spotline quiet" id="acct-yield" hidden>The Spicetify link is being used.</p>
+      <p class="spotline quiet" id="acct-yield" hidden>A fuller Spotify connection is being used.</p>
       <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
     </section>
 

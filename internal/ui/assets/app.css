@@ -208,6 +208,13 @@ select:hover { border-color: var(--soft); }
 .cmds .text { flex: none; }
 .spotacts { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
 .spotacts:not(:has(> :not([hidden]))) { display: none; }
+.spotbody:not(:has(> :not([hidden]):not(:empty))) { display: none; }
+.spotline.strong { color: var(--ink); font-weight: 600; }
+.ask { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; animation: page-in .28s var(--out) both; }
+.ask[hidden] { display: none; }
+.terms { margin: 0; padding-left: 17px; max-width: 62ch; color: var(--soft); font-size: 12.5px; }
+.terms li { margin: 4px 0; }
+.terms li::marker { color: var(--arcane); }
 
 /* ---- connecting a Spotify account ---- */
 .spotline.quiet { color: var(--faint); margin-top: 8px; }
