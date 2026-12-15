@@ -224,7 +224,8 @@ select:hover { border-color: var(--soft); }
 .trace { align-self: stretch; margin: 0; padding: 6px 9px; font: 12px/1.4 var(--mono); color: var(--soft); background: var(--field);
   border: 1px solid var(--rule); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #cli-line:focus { outline: none; }
-#cli-cmds { align-self: stretch; display: flex; flex-direction: column; gap: 10px; }
+#cli-meter { align-self: stretch; }
+#cli-left { overflow-wrap: anywhere; }
 
 /* ---- connecting a Spotify account ---- */
 .spotline.quiet { color: var(--faint); margin-top: 8px; }

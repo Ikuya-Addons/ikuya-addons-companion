@@ -297,6 +297,7 @@
 
   function render(s) {
     last = s;
+    cliSent = false;
     applyTheme(s);
     root.setAttribute('data-field', s.flowing ? 'on' : 'off');
     root.setAttribute('data-linked', s.linked ? 'on' : 'off');
@@ -629,18 +630,6 @@
     show($('cli-ask-remove'), cliAsk === 'remove');
     if (cliAsk === 'remove') { renderRemoveTerms(c); }
 
-    var cmds = null, lead = '';
-    if (st === 'failed') {
-      cmds = sp.commands;
-      lead = 'To do it yourself, run these two commands and restart Spotify:';
-    } else if (c.external && sp.state && sp.state !== 'off' && sp.installed && sp.state !== 'connected') {
-      cmds = sp.commands;
-      lead = 'Then run these two commands and restart Spotify:';
-    }
-    show($('cli-cmds'), !!cmds && !cliAsk);
-    setText($('cli-cmds-lead'), lead);
-    renderCommands($('cli-cmds-list'), cmds || []);
-
     var primary = $('cli-primary');
     var act = '', label = '';
     if (st === 'notInstalled') { act = 'install'; label = 'Install Spicetify'; }
@@ -653,6 +642,10 @@
     show($('cli-marketplace'), (st === 'installed' || st === 'updateAvailable') && !c.marketplace);
     show($('cli-remove'), present);
     show($('cli-acts'), !cliAsk);
+    // One click, one job: nothing more is sent until the next state arrives.
+    ['cli-primary', 'cli-marketplace', 'cli-remove', 'cli-install-yes', 'cli-remove-yes'].forEach(function (id) {
+      $(id).disabled = cliSent;
+    });
 
     var pointer = present && !sp.enabled && !cliAsk;
     show($('cli-use'), pointer);
@@ -696,20 +689,30 @@
   // After the player agrees, focus moves to the state line, which is announced as it changes.
   function confirmCliAsk(action, arg) {
     cliAsk = '';
+    cliJob(action, arg);
+    $('cli-line').focus();
+  }
+
+  // cliJob starts a Spicetify job once; the buttons stay off until the page
+  // hears back (or a few seconds pass with no word).
+  var cliSent = false;
+  function cliJob(action, arg) {
+    if (cliSent) { return; }
+    cliSent = true;
     send(action, arg);
     if (last) { renderTools(last); }
-    $('cli-line').focus();
+    setTimeout(function () { if (cliSent) { cliSent = false; if (last) { renderTools(last); } } }, 4000);
   }
 
   function wireTools() {
     $('cli-primary').addEventListener('click', function () {
       var act = $('cli-primary').getAttribute('data-act');
       if (act === 'install') { openCliAsk('install'); }
-      else if (act === 'apply') { send('cliApply'); }
-      else if (act === 'update') { send('cliUpdate'); }
-      else if (act === 'retry') { send('cliRetry'); }
+      else if (act === 'apply') { cliJob('cliApply'); }
+      else if (act === 'update') { cliJob('cliUpdate'); }
+      else if (act === 'retry') { cliJob('cliRetry'); }
     });
-    $('cli-marketplace').addEventListener('click', function () { send('cliMarketplace'); });
+    $('cli-marketplace').addEventListener('click', function () { cliJob('cliMarketplace'); });
     $('cli-remove').addEventListener('click', function () { openCliAsk('remove'); });
     $('cli-install-yes').addEventListener('click', function () {
       confirmCliAsk('cliInstall', { marketplace: $('cli-mkt-tick').checked });
