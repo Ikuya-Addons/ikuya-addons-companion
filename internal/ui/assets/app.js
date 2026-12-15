@@ -216,7 +216,7 @@
       if (m.ok && req.a === 'removeExtension') { removedAsked = true; }
       if (m.ok && req.a === 'installExtension') { removedAsked = false; }
     }
-    if (m.snapshot) { render(m.snapshot); }
+    if (m.snapshot) { render(m.snapshot); } else if (last) { render(last); }
   }
 
   function armToastTimer() {
@@ -447,9 +447,16 @@
   }
 
   function copyCommand(code, btn) {
+    // The label is swapped with the text, so a screen reader hears the confirmation too.
     var done = function () {
+      if (btn.textContent === 'Copied') { return; }
+      var label = btn.getAttribute('aria-label');
       btn.textContent = 'Copied';
-      setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
+      if (label) { btn.setAttribute('aria-label', 'Copied'); }
+      setTimeout(function () {
+        btn.textContent = 'Copy';
+        if (label) { btn.setAttribute('aria-label', label); }
+      }, 2000);
     };
     // Without clipboard access the text is selected, ready for Ctrl+C.
     var select = function () {
@@ -603,8 +610,8 @@
     if (n === 4) {
       var st = walk.starting ? 'starting' : a.state;
       if (st === 'connected') { goLabel = 'Done'; }
-      else if (st === 'failed') { goLabel = 'Try again'; }
       else if (st === 'waiting') { altLabel = 'Start again'; }
+      else if (st !== 'starting') { goLabel = 'Try again'; }
     }
     setText(go, goLabel);
     show(go, goLabel !== '');
@@ -633,9 +640,13 @@
       case 'failed':
         status = a.error || 'The sign-in did not finish. Try again.';
         break;
-      default:
+      case 'starting':
         status = 'Opening Spotify in your browser';
         busy = true;
+        break;
+      default:
+        // The sign-in never began, so nothing is waiting in the browser.
+        status = 'The sign-in did not start. Try again.';
     }
     setText($('walk-status'), status);
     setText($('walk-note'), note);
@@ -651,7 +662,7 @@
     else {
       var st = walk.starting ? 'starting' : account(last).state;
       if (st === 'connected') { leaveWalk(); }
-      else if (st === 'failed') { beginSignIn(); render(last); focusTitle(); }
+      else if (st !== 'starting' && st !== 'waiting') { beginSignIn(); render(last); focusTitle(); }
     }
   }
 
@@ -691,7 +702,7 @@
         copyCommand($(btn.getAttribute('data-copy')), btn);
       });
     }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && walk && !notices) { leaveWalk(); } });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && walk && !notices && e.target !== input) { leaveWalk(); } });
   }
 
   function megabytes(n) { return (n / 1048576).toFixed(1); }
