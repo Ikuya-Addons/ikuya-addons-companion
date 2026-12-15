@@ -718,6 +718,22 @@
     return r;
   }
 
+  // What a row of a mixed result list is, from its type name (Track,
+  // TrackResponseWrapper, Artist, Album, Playlist, ...); null for anything else.
+  function mixedKind(raw) {
+    const item = raw && typeof raw === "object" ? raw.item || raw : null;
+    if (!item || typeof item !== "object") return null;
+    const names = [item.__typename, item.data && item.data.__typename];
+    for (const n of names) {
+      if (typeof n !== "string") continue;
+      if (n.indexOf("Track") === 0) return "song";
+      if (n.indexOf("Artist") === 0) return "artist";
+      if (n.indexOf("Album") === 0) return "album";
+      if (n.indexOf("Playlist") === 0) return "playlist";
+    }
+    return null;
+  }
+
   // The results of a search as {song, artist, album, playlist}: each a list of
   // raw rows or null when the answer has no such section; null when it has
   // none at all. GraphQL: data.searchV2 {tracksV2, artists, albumsV2,
@@ -736,7 +752,18 @@
       return null;
     };
     const s = { song: rows(["tracksV2", "tracks"]), artist: rows(["artists"]), album: rows(["albumsV2", "albums"]), playlist: rows(["playlists"]) };
-    return s.song || s.artist || s.album || s.playlist ? s : null;
+    if (s.song || s.artist || s.album || s.playlist) return s;
+    // One mixed list, best match first (searchModalResults): each row says
+    // what it is, and is filed under its kind in the order it came.
+    const top = root.topResultsV2;
+    const mixed = top && Array.isArray(top.itemsV2) ? top.itemsV2 : null;
+    if (!mixed) return null;
+    const out = { song: [], artist: [], album: [], playlist: [] };
+    for (const raw of mixed) {
+      const kind = mixedKind(raw);
+      if (kind) out[kind].push(raw);
+    }
+    return out;
   }
 
   // The wire items and the cover addresses of a set of sections, in the order
@@ -858,34 +885,47 @@
     return env.timeout(Promise.resolve().then(fn), ms);
   }
 
-  // UNVERIFIED: GraphQL.Request(Definitions.searchDesktop, {searchTerm, offset,
-  // limit, numberOfTopResults, includeAudiobooks, ...}) answers
+  // The variables of a search query. Spotify refuses the query when one it
+  // expects is missing, so all of them are always sent.
+  function searchVariables(query) {
+    return {
+      searchTerm: query, offset: 0, limit: 50, numberOfTopResults: 50,
+      includeAudiobooks: false, includeArtistHasConcertsField: false,
+      includePreReleases: false, includeLocalConcertsField: false, includeAuthors: false,
+    };
+  }
+
+  // The names of the search queries tried, in order. Which one a Spotify
+  // version has varies.
+  const SEARCH_DEFINITIONS = ["searchDesktop", "searchModalResults"];
+
+  // Seen working against a live Spotify: GraphQL.Request(Definitions.
+  // searchModalResults, searchVariables(q)) answers {data: {searchV2:
+  // {topResultsV2: {itemsV2: [{item: {__typename, data}}]}}}}, one mixed list.
+  // UNVERIFIED: Definitions.searchDesktop, on versions that have it, answers
   // {data: {searchV2: {tracksV2, artists, albumsV2, playlists}}} (each with
-  // items). The fallback, CosmosAsync.get on the Web API search address,
-  // answers {tracks, artists, albums, playlists} (each with items). Both
-  // shapes are read by parseSearchResponse. env: {now, timeout, searchDef,
-  // request(def, variables), cosmos}.
+  // items). The last resort, CosmosAsync.get on the Web API search address,
+  // answers {tracks, artists, albums, playlists} (each with items); Spotify
+  // often refuses it. All shapes are read by parseSearchResponse. env: {now,
+  // timeout, searchDefs, request(def, variables), cosmos}.
   async function readSearchBudgeted(env, query, totalMs) {
     const end = env.now() + totalMs;
-    if (env.searchDef) {
+    const defs = env.searchDefs || (env.searchDef ? [env.searchDef] : []);
+    for (const def of defs) {
       try {
         const r = await callWithin(env, end, SEARCH_FIRST_MS, function () {
-          return env.request(env.searchDef, {
-            searchTerm: query, offset: 0, limit: 10, numberOfTopResults: 5,
-            includeAudiobooks: false, includeArtistHasConcertsField: false,
-            includePreReleases: false, includeLocalConcertsField: false,
-          });
+          return env.request(def, searchVariables(query));
         });
         const out = parseSearchResponse(r);
         if (out) return out;
-      } catch (e) { /* try the Web API */ }
+      } catch (e) { /* try the next way */ }
     }
     if (!env.cosmos) return null;
     const url = "https://api.spotify.com/v1/search?q=" + encodeURIComponent(query) + "&type=track,artist,album,playlist&limit=10";
     return parseSearchResponse(await callWithin(env, end, Infinity, function () { return env.cosmos.get(url); }));
   }
 
-  // UNVERIFIED: GraphQL.Request(Definitions.queryArtistOverview, {uri,
+  // Seen working against a live Spotify: GraphQL.Request(Definitions.queryArtistOverview, {uri,
   // locale: "", includePrerelease: false}) answers {data: {artistUnion:
   // {profile.name, discography: {topTracks.items[].track,
   // popularReleasesAlbums.items, albums.items[].releases.items}}}}. The
@@ -1557,9 +1597,9 @@
     function definition(name) { return (graphql() && Spicetify.GraphQL.Definitions && Spicetify.GraphQL.Definitions[name]) || null; }
     function cosmos() { return Spicetify.CosmosAsync && typeof Spicetify.CosmosAsync.get === "function" ? Spicetify.CosmosAsync : null; }
 
-    // UNVERIFIED: searching needs GraphQL.Definitions.searchDesktop or
-    // CosmosAsync.get.
-    function searchAvailable() { return !!(definition("searchDesktop") || cosmos()); }
+    // Searching needs one of the search queries, or CosmosAsync.get.
+    function searchDefinitions() { return SEARCH_DEFINITIONS.map(definition).filter(Boolean); }
+    function searchAvailable() { return searchDefinitions().length > 0 || !!cosmos(); }
 
     // The environment readSearchBudgeted and readArtistBudgeted run in.
     function searchEnv() {
@@ -1567,7 +1607,7 @@
       return {
         now: function () { return Date.now(); },
         timeout: withTimeout,
-        searchDef: definition("searchDesktop"),
+        searchDefs: searchDefinitions(),
         artistDef: definition("queryArtistOverview"),
         request: function (def, vars) { return g.Request(def, vars); },
         cosmos: cosmos(),
