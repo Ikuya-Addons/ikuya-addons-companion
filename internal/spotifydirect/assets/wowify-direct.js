@@ -34,7 +34,9 @@
 //   GraphQL.Request       Spotify's own query loader
 //   GraphQL.Definitions   the four saved queries wowify.js uses (search, an
 //                         artist's songs, song details), read from the text of
-//                         the scripts Spotify's page has already loaded
+//                         the scripts Spotify's page has already loaded, and of
+//                         the ones its loader would load for the artist, album
+//                         and search screens
 
 (function () {
   "use strict";
@@ -54,6 +56,14 @@
   const PLATFORM_SERVICES = ["PlayerAPI", "LibraryAPI", "RootlistAPI", "PlaylistAPI"];
   const SEARCH_QUERIES = ["searchDesktop", "searchModalResults"];
   const SCAN_AGAIN_MS = [15000, 60000];
+  // Spotify's script loader keeps its list of loaded scripts under one of these names.
+  const LOADER_LISTS = ["rspackChunk", "webpackChunkclient_web", "webpackChunkopen"];
+  const MAX_MODULES = 30000;
+  const MODULES_PER_SLICE = 250;
+  const MAX_LAZY_SCRIPTS = 24;
+  // Scripts loaded together with one of these screens may hold a saved query.
+  const LAZY_SCREENS = /routes-(artist|album|search)[.]js$/;
+  const LAZY_GAP_CHARS = 24;
 
   // ---- Pure parts (tested without Spotify) ---------------------------------
 
@@ -175,6 +185,81 @@
       if (typeof text === "string") findDefinitions(text, names, into);
     }
     return into;
+  }
+
+  // takeLoader asks the page's script loader for itself: the object that holds
+  // the parts of every script loaded so far (m) and names the file of a script
+  // it would load later (u). Null when this build has no such loader.
+  function takeLoader(page) {
+    for (const name of LOADER_LISTS) {
+      const list = page && page[name];
+      if (!list || typeof list.push !== "function") continue;
+      let got = null;
+      try { list.push([[Symbol("wowify")], {}, function (r) { got = r; }]); } catch (e) { got = null; }
+      if (got && got.m && typeof got.m === "object") return got;
+    }
+    return null;
+  }
+
+  // lazyFiles reads, in a script part's text, the places where it asks for
+  // scripts to be loaded later, and returns the file names asked for together
+  // with one of the screens in LAZY_SCREENS. nameOf turns a script's number
+  // into its file name.
+  function lazyFiles(text, nameOf) {
+    const asks = [];
+    const re = /[.]e[(](\d{1,7})[)]|\[(\d{1,7}(?:,\d{1,7}){0,15})\][.]map[(]\w{1,3}[.]e\b/g;
+    let m;
+    while ((m = re.exec(text)) && asks.length < 2000) {
+      const ids = m[1] ? [m[1]] : m[2].split(",");
+      for (const id of ids) {
+        let name = "";
+        try { name = String(nameOf(Number(id)) || ""); } catch (e) { name = ""; }
+        if (name) asks.push({ at: m.index, name: name });
+      }
+    }
+    // Scripts asked for in one breath stand right behind each other in the text.
+    const out = [];
+    let group = [];
+    const close = function () {
+      if (group.some(function (g) { return LAZY_SCREENS.test(g.name); })) {
+        for (const g of group) if (out.indexOf(g.name) < 0) out.push(g.name);
+      }
+      group = [];
+    };
+    for (const a of asks) {
+      if (group.length && a.at - group[group.length - 1].at > LAZY_GAP_CHARS) close();
+      group.push(a);
+    }
+    close();
+    return out;
+  }
+
+  // readLoader looks for the saved queries in names in the parts the loader
+  // already holds, a slice at a time so the page stays smooth, and returns the
+  // names of the scripts worth reading next: the ones loaded with a screen in
+  // LAZY_SCREENS. It stops once every name is found.
+  async function readLoader(loader, names, into, pause) {
+    const files = [];
+    const parts = loader && loader.m;
+    if (!parts || typeof parts !== "object") return files;
+    const nameOf = typeof loader.u === "function" ? function (id) { return loader.u(id); } : function () { return ""; };
+    let n = 0;
+    for (const key in parts) {
+      if (names.every(function (q) { return !!into[q]; })) break;
+      if (++n > MAX_MODULES) break;
+      const part = parts[key];
+      if (typeof part !== "function") continue;
+      let text = "";
+      try { text = Function.prototype.toString.call(part); } catch (e) { continue; }
+      findDefinitions(text, names, into);
+      if (text.indexOf(".e") >= 0) {
+        for (const f of lazyFiles(text, nameOf)) {
+          if (files.indexOf(f) < 0) files.push(f);
+        }
+      }
+      if (n % MODULES_PER_SLICE === 0) await pause();
+    }
+    return files;
   }
 
   // missing lists what the extension cannot do without, given the services.
@@ -362,6 +447,7 @@
     looksLikePlatform, findPlatform, fiberRoot, readServices, allowedUrl, versionOf, missing,
     scriptUrls, findDefinitions, readDefinitions,
     buildHost, createBridge, MAX_FIBERS, MAX_SEND_BYTES, MAX_SCRIPTS, QUERY_NAMES, PLATFORM_SERVICES,
+    takeLoader, lazyFiles, readLoader, MAX_LAZY_SCRIPTS,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = exported;
   if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -383,10 +469,32 @@
     const urls = scriptUrls(loaded, window.location.origin);
     const read = function (u) { return window.fetch(u).then(function (r) { return r.ok ? r.text() : ""; }); };
     readDefinitions(urls, read, QUERY_NAMES, definitions).then(function () {
+      scanLoader(read);
       // Spotify loads the search screen's script late; look again if it was not there yet.
       const found = SEARCH_QUERIES.some(function (n) { return !!definitions[n]; });
       if (!found && attempt < SCAN_AGAIN_MS.length) setTimeout(function () { scanScripts(attempt + 1); }, SCAN_AGAIN_MS[attempt]);
     }, function () { /* search then uses the plain request */ });
+  }
+
+  // Some saved queries are in no script the page has loaded yet: an artist's
+  // page is in one Spotify loads only when an artist is opened. Once, the
+  // loader is asked what it holds and which scripts go with those screens,
+  // and those are read as text. Nothing is run.
+  let loaderScanned = false;
+  function scanLoader(read) {
+    if (loaderScanned || QUERY_NAMES.every(function (n) { return !!definitions[n]; })) return;
+    loaderScanned = true;
+    const loader = takeLoader(window);
+    if (!loader) return;
+    const pause = function () { return new Promise(function (done) { setTimeout(done, 0); }); };
+    readLoader(loader, QUERY_NAMES, definitions, pause).then(function (files) {
+      const base = typeof loader.p === "string" && loader.p ? loader.p : "/";
+      const list = [];
+      for (const f of files.slice(0, MAX_LAZY_SCRIPTS)) {
+        try { list.push(new URL(base + f, window.location.href).href); } catch (e) { /* not an address */ }
+      }
+      return readDefinitions(scriptUrls(list, window.location.origin), read, QUERY_NAMES, definitions);
+    }).catch(function () { /* the plain request is used instead */ });
   }
 
   function tryBuild() {
