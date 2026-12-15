@@ -618,7 +618,9 @@
   const ARTIST_CAPS = [["song", 10], ["album", 10]];
   const MAX_SEARCH_ITEMS = 60;
   const MAX_SEARCH_BYTES = 60000;
-  const KEEP_SEARCH_COVERS = 2; // the companion keeps the current result set and the one before
+  const KEEP_SEARCH_COVERS = 8; // the companion holds two sets; a few more replies of slack cost little (25 small entries each)
+  const SEARCH_BUDGET_MS = 5000; // one request, whatever it takes; the companion gives up after 6 s
+  const SEARCH_FIRST_MS = 2500; // the most the first call may take
   const ENTITY_TYPE = { song: "track", artist: "artist", album: "album", playlist: "playlist" };
 
   // The address of a result of this kind (song, artist, album, playlist) when
@@ -846,6 +848,70 @@
   // The cover maps kept for the companion's current and previous result sets.
   function rememberSearchCovers(list, map) {
     return [map].concat(list || []).slice(0, KEEP_SEARCH_COVERS);
+  }
+
+  // A search or artist request has one budget. Each call gets what is left of
+  // it, up to maxMs; with nothing left it fails at once. env: {now, timeout}.
+  function callWithin(env, end, maxMs, fn) {
+    const ms = Math.min(maxMs, end - env.now());
+    if (!(ms > 0)) return Promise.reject(new Error("timeout"));
+    return env.timeout(Promise.resolve().then(fn), ms);
+  }
+
+  // UNVERIFIED: GraphQL.Request(Definitions.searchDesktop, {searchTerm, offset,
+  // limit, numberOfTopResults, includeAudiobooks, ...}) answers
+  // {data: {searchV2: {tracksV2, artists, albumsV2, playlists}}} (each with
+  // items). The fallback, CosmosAsync.get on the Web API search address,
+  // answers {tracks, artists, albums, playlists} (each with items). Both
+  // shapes are read by parseSearchResponse. env: {now, timeout, searchDef,
+  // request(def, variables), cosmos}.
+  async function readSearchBudgeted(env, query, totalMs) {
+    const end = env.now() + totalMs;
+    if (env.searchDef) {
+      try {
+        const r = await callWithin(env, end, SEARCH_FIRST_MS, function () {
+          return env.request(env.searchDef, {
+            searchTerm: query, offset: 0, limit: 10, numberOfTopResults: 5,
+            includeAudiobooks: false, includeArtistHasConcertsField: false,
+            includePreReleases: false, includeLocalConcertsField: false,
+          });
+        });
+        const out = parseSearchResponse(r);
+        if (out) return out;
+      } catch (e) { /* try the Web API */ }
+    }
+    if (!env.cosmos) return null;
+    const url = "https://api.spotify.com/v1/search?q=" + encodeURIComponent(query) + "&type=track,artist,album,playlist&limit=10";
+    return parseSearchResponse(await callWithin(env, end, Infinity, function () { return env.cosmos.get(url); }));
+  }
+
+  // UNVERIFIED: GraphQL.Request(Definitions.queryArtistOverview, {uri,
+  // locale: "", includePrerelease: false}) answers {data: {artistUnion:
+  // {profile.name, discography: {topTracks.items[].track,
+  // popularReleasesAlbums.items, albums.items[].releases.items}}}}. The
+  // fallback is the Web API: artists/<id>/top-tracks and artists/<id>/albums
+  // through CosmosAsync.get, which share what is left of the budget (the songs
+  // first, up to 60% of it; the albums alone may be missing). env as for
+  // readSearchBudgeted, with artistDef.
+  async function readArtistBudgeted(env, uri, totalMs) {
+    const end = env.now() + totalMs;
+    if (env.artistDef) {
+      try {
+        const r = await callWithin(env, end, SEARCH_FIRST_MS, function () {
+          return env.request(env.artistDef, { uri: uri, locale: "", includePrerelease: false });
+        });
+        const out = parseArtistResponse(r);
+        if (out) return out;
+      } catch (e) { /* try the Web API */ }
+    }
+    if (!env.cosmos) return null;
+    const base = "https://api.spotify.com/v1/artists/" + uri.slice("spotify:artist:".length);
+    const tops = await callWithin(env, end, (end - env.now()) * 0.6, function () { return env.cosmos.get(base + "/top-tracks?market=from_token"); });
+    let albums = null;
+    try {
+      albums = await callWithin(env, end, Infinity, function () { return env.cosmos.get(base + "/albums?limit=10&include_groups=album,single"); });
+    } catch (e) { /* the songs alone are an answer */ }
+    return parseArtistResponse({ tracks: tops && tops.tracks, albums: albums });
   }
 
   // Search generations: only the newest request gets an answer with rows.
@@ -1114,7 +1180,7 @@
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
     entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse,
-    artistSections, parseArtistResponse, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
+    artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
@@ -1484,9 +1550,8 @@
     // from the game. It is Spotify's own client asking Spotify, as the library
     // and the covers are; the companion makes no request. The text of a search
     // is used for this one request and kept nowhere.
-    const SEARCH_TIMEOUT_MS = 5000; // the companion gives up after 6 s
     const latestSearch = createLatest();
-    let searchCovers = []; // {uri: https image address} of the last two answers; never sent anywhere
+    let searchCovers = []; // {uri: https image address} of the last answers; never sent anywhere
 
     function graphql() { return Spicetify.GraphQL && typeof Spicetify.GraphQL.Request === "function" ? Spicetify.GraphQL : null; }
     function definition(name) { return (graphql() && Spicetify.GraphQL.Definitions && Spicetify.GraphQL.Definitions[name]) || null; }
@@ -1496,64 +1561,17 @@
     // CosmosAsync.get.
     function searchAvailable() { return !!(definition("searchDesktop") || cosmos()); }
 
-    function searchCall(fn) {
-      return withTimeout(Promise.resolve().then(fn), SEARCH_TIMEOUT_MS);
-    }
-
-    // UNVERIFIED: GraphQL.Request(Definitions.searchDesktop, {searchTerm, offset,
-    // limit, numberOfTopResults, includeAudiobooks, ...}) answers
-    // {data: {searchV2: {tracksV2, artists, albumsV2, playlists}}} (each with
-    // items). The fallback, CosmosAsync.get on the Web API search address,
-    // answers {tracks, artists, albums, playlists} (each with items). Both
-    // shapes are read by parseSearchResponse.
-    async function readSearch(query) {
-      const def = definition("searchDesktop");
-      if (def) {
-        try {
-          const r = await searchCall(function () {
-            return Spicetify.GraphQL.Request(def, {
-              searchTerm: query, offset: 0, limit: 10, numberOfTopResults: 5,
-              includeAudiobooks: false, includeArtistHasConcertsField: false,
-              includePreReleases: false, includeLocalConcertsField: false,
-            });
-          });
-          const out = parseSearchResponse(r);
-          if (out) return out;
-        } catch (e) { /* try the Web API */ }
-      }
-      const c = cosmos();
-      if (!c) return null;
-      const url = "https://api.spotify.com/v1/search?q=" + encodeURIComponent(query) + "&type=track,artist,album,playlist&limit=10";
-      return parseSearchResponse(await searchCall(function () { return c.get(url); }));
-    }
-
-    // UNVERIFIED: GraphQL.Request(Definitions.queryArtistOverview, {uri,
-    // locale: "", includePrerelease: false}) answers {data: {artistUnion:
-    // {profile.name, discography: {topTracks.items[].track,
-    // popularReleasesAlbums.items, albums.items[].releases.items}}}}. The
-    // fallback is the Web API: artists/<id>/top-tracks and artists/<id>/albums
-    // through CosmosAsync.get.
-    async function readArtist(uri) {
-      const def = definition("queryArtistOverview");
-      if (def) {
-        try {
-          const r = await searchCall(function () {
-            return Spicetify.GraphQL.Request(def, { uri: uri, locale: "", includePrerelease: false });
-          });
-          const out = parseArtistResponse(r);
-          if (out) return out;
-        } catch (e) { /* try the Web API */ }
-      }
-      const c = cosmos();
-      if (!c) return null;
-      const id = uri.slice("spotify:artist:".length);
-      const base = "https://api.spotify.com/v1/artists/" + id;
-      const tops = await searchCall(function () { return c.get(base + "/top-tracks?market=from_token"); });
-      let albums = null;
-      try {
-        albums = await searchCall(function () { return c.get(base + "/albums?limit=10&include_groups=album,single"); });
-      } catch (e) { /* the songs alone are an answer */ }
-      return parseArtistResponse({ tracks: tops && tops.tracks, albums: albums });
+    // The environment readSearchBudgeted and readArtistBudgeted run in.
+    function searchEnv() {
+      const g = graphql();
+      return {
+        now: function () { return Date.now(); },
+        timeout: withTimeout,
+        searchDef: definition("searchDesktop"),
+        artistDef: definition("queryArtistOverview"),
+        request: function (def, vars) { return g.Request(def, vars); },
+        cosmos: cosmos(),
+      };
     }
 
     // search and artist: always one reply of type "search", with rows or with
@@ -1570,7 +1588,7 @@
           err = "unavailable";
         } else {
           out = await runLatest(latestSearch, function () {
-            return m.name === "artist" ? readArtist(v.uri) : readSearch(v.query);
+            return m.name === "artist" ? readArtistBudgeted(searchEnv(), v.uri, SEARCH_BUDGET_MS) : readSearchBudgeted(searchEnv(), v.query, SEARCH_BUDGET_MS);
           });
           if (!out) err = "no results found";
         }
