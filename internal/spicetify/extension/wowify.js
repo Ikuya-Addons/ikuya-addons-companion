@@ -1290,7 +1290,75 @@
     );
   }
 
+  // ---- The mark in Spotify's top bar ----
+  // While the companion is connected, a small WoWify mark sits at the left of
+  // the top bar's buttons (the ones beside the profile picture). It is a
+  // picture, not a button: it does nothing when clicked.
+  const BADGE_ID = "wowify-connected";
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const BADGE_SHAPES = [
+    ["circle", { cx: "16", cy: "16", r: "14", fill: "#4631B0" }],
+    ["circle", { cx: "16", cy: "16", r: "12.5", fill: "#7B4DFF" }],
+    ["circle", { cx: "16", cy: "16", r: "11", fill: "#F062E6" }],
+    ["circle", { cx: "16", cy: "16", r: "6.5", fill: "#FFD9FA" }],
+    ["path", { d: "M25.7 19.5C25.2 20.1 23.7 22 22.6 22.8C21.4 23.6 20.1 24.2 18.8 24.6C17.5 24.9 16.1 25.1 14.7 24.9C13.4 24.8 12 24.5 10.7 23.8C9.4 23.2 7.6 21.6 7 21.2C7.5 21.9 8.5 24.3 9.7 25.3C10.9 26.4 12.7 27.3 14.4 27.6C16 27.9 18 27.7 19.6 27.1C21.2 26.6 22.8 25.4 23.8 24.1C24.9 22.8 25.4 20.3 25.7 19.5Z", fill: "#FFFFFF", "fill-opacity": ".95" }],
+    ["path", { d: "M4.34 9.2L10.96 23.13L15.27 16.04L19.62 23.2L26.27 9.2L23.73 9.2L20.66 15.66L16.73 9.2L12.76 15.73L9.66 9.2Z", fill: "#171C36" }],
+  ];
+
+  // badgeHome finds where the mark goes: first in the group of buttons just
+  // before the profile button, else just before the profile button itself.
+  // Null when the top bar is not there (yet).
+  function badgeHome(doc) {
+    const user = doc.querySelector('[data-testid="user-widget-link"]');
+    if (!user || !user.parentElement) return null;
+    const group = user.previousElementSibling;
+    if (group && group.tagName === "DIV" && group.id !== BADGE_ID) {
+      let first = group.firstElementChild;
+      if (first && first.id === BADGE_ID) first = first.nextElementSibling;
+      return { parent: group, before: first || null };
+    }
+    return { parent: user.parentElement, before: user };
+  }
+
+  function makeBadge(doc, label) {
+    const el = doc.createElement("div");
+    el.id = BADGE_ID;
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", label);
+    el.setAttribute("title", label);
+    el.setAttribute("style", "display:flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px");
+    const svg = doc.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 32 32");
+    svg.setAttribute("width", "22");
+    svg.setAttribute("height", "22");
+    svg.setAttribute("aria-hidden", "true");
+    for (const shape of BADGE_SHAPES) {
+      const node = doc.createElementNS(SVG_NS, shape[0]);
+      for (const k of Object.keys(shape[1])) node.setAttribute(k, shape[1][k]);
+      svg.appendChild(node);
+    }
+    el.appendChild(svg);
+    return el;
+  }
+
+  // placeBadge shows the mark when on, in its place, and takes it away when
+  // not. Safe to call again and again: it changes the page only when the mark
+  // is missing or Spotify has redrawn the bar around it.
+  function placeBadge(doc, on, label) {
+    const have = doc.getElementById(BADGE_ID);
+    const home = on ? badgeHome(doc) : null;
+    if (!home) {
+      if (have && have.parentElement) have.parentElement.removeChild(have);
+      return null;
+    }
+    if (have && have.parentElement === home.parent && have.nextElementSibling === home.before) return have;
+    const el = have || makeBadge(doc, label);
+    home.parent.insertBefore(el, home.before);
+    return el;
+  }
+
   const helpers = {
+    badgeHome, makeBadge, placeBadge, BADGE_ID,
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
     byteLen, clipBytes, flattenRootlist, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
     assembleLibrary, libraryKey, coverKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
@@ -1393,6 +1461,12 @@
     function setStatus(s) {
       statusText = s;
       if (statusEl) statusEl.textContent = s;
+      syncBadge();
+    }
+
+    // Keeps the mark in Spotify's top bar in step with the connection.
+    function syncBadge() {
+      try { placeBadge(document, connected, "WoWify is connected"); } catch (e) { /* the bar is Spotify's to change */ }
     }
 
     function idleStatus() {
@@ -2030,6 +2104,7 @@
     Player.addEventListener("songchange", sendState);
     Player.addEventListener("onplaypause", sendState);
     setInterval(function () {
+      syncBadge(); // Spotify redraws its top bar now and then
       if (!connected) return;
       if (!last || Date.now() - last.at >= RESYNC_MS || stateChanged()) sendState();
     }, 1000);
