@@ -125,6 +125,8 @@ func (c *Client) Download(ctx context.Context, a Asset, repo, dest string, limit
 	return nil
 }
 
+var errTooLarge = errors.New("the file is larger than expected")
+
 // FetchSmall downloads the one small raw file this program needs (the
 // Marketplace placeholder theme's color.ini), at most limit bytes.
 func (c *Client) FetchSmall(ctx context.Context, rawURL string, limit int64) ([]byte, error) {
@@ -145,7 +147,7 @@ func (c *Client) FetchSmall(ctx context.Context, rawURL string, limit int64) ([]
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, errors.New("the file is larger than expected")
+		return nil, errTooLarge
 	}
 	return data, nil
 }

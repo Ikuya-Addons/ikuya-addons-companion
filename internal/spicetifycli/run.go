@@ -101,7 +101,8 @@ func run(ctx context.Context, kill bool, exe string, args []string) (string, int
 	case <-ctx.Done():
 		if kill {
 			_ = cmd.Process.Kill()
-			<-done
+			killedErr := <-done // the kill itself is the expected end
+			_ = killedErr
 		}
 		return out.String(), 0, ctx.Err()
 	}
