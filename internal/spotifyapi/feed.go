@@ -89,11 +89,15 @@ type Feed struct {
 	likedFor     string
 	liked        bool
 	likedStale   bool
+	likedAt      time.Time         // when liked was last asked of Spotify
 	libImages    map[string]string // address -> picture, of the library rows
 	findImages   map[string]string // address -> picture, of the last search and the artist pages since
 	findOrder    []string          // the addresses in findImages, oldest first
 	recentTracks []Track           // the last good read of the recently played songs
 	hasRecent    bool
+	recentShown  []Track        // the songs of the Recent page the game was last given
+	hasShown     bool           //
+	likedSeen    map[int]string // row -> track id of the Liked Songs rows the game was given, "" for one that cannot be played
 	cover        []byte
 	coverGen     uint64
 	coverForKey  string

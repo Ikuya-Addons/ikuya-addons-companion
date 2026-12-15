@@ -31,7 +31,7 @@ func (f *Feed) readState(now time.Time) {
 	// Liked and the cover cost requests of their own; they do not count as
 	// reads of the state.
 	if item != nil && st.TrackID != "" {
-		st.Liked = f.likedOf(st.TrackID)
+		st.Liked = f.likedOf(st.TrackID, now, extrasInterval(st.Playing))
 	}
 	if f.ctx.Err() != nil || f.NeedsSignIn() {
 		return
@@ -180,11 +180,12 @@ func (f *Feed) fetchCover(it *Track, key string) {
 	f.mu.Unlock()
 }
 
-// likedOf says whether track id is saved, asking Spotify once per track and
-// again after a like command.
-func (f *Feed) likedOf(id string) bool {
+// likedOf says whether track id is saved, asking Spotify when the track is new,
+// after a like command, and again when the last answer is older than every (the
+// pace of the extras), so a like made in the Spotify app shows in the game.
+func (f *Feed) likedOf(id string, now time.Time, every time.Duration) bool {
 	f.mu.Lock()
-	if f.likedFor == id && !f.likedStale {
+	if f.likedFor == id && !f.likedStale && now.Sub(f.likedAt) < every {
 		v := f.liked
 		f.mu.Unlock()
 		return v
@@ -205,7 +206,7 @@ func (f *Feed) likedOf(id string) bool {
 		// like command has stored the new value; it is asked for again.
 		return f.likedFor == id && f.liked
 	}
-	f.likedFor, f.liked, f.likedStale = id, v, false
+	f.likedFor, f.liked, f.likedStale, f.likedAt = id, v, false, now
 	return v
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -149,10 +150,23 @@ func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string)
 		uri := strOf(m, "uri")
 		idx, _ := intOf(m["index"])
 		if f.isLikedURI(uri) {
-			return func(ctx context.Context, dev string) error { return f.playLiked(ctx, dev, idx) }, nil
+			expect, known := f.likedRowID(idx)
+			if known && expect == "" {
+				return nil, unsupported("this song cannot be played")
+			}
+			return func(ctx context.Context, dev string) error { return f.playLiked(ctx, dev, idx, expect) }, nil
 		}
 		if uri == recentURI {
-			return func(ctx context.Context, dev string) error { return f.playRecent(ctx, dev, idx) }, nil
+			if tracks, ok := f.recentShownList(); ok {
+				// The list the game was given, not a fresh one: a song that finished
+				// since would shift the rows.
+				ids, err := idsFrom(tracks, idx)
+				if err != nil {
+					return nil, err
+				}
+				return func(ctx context.Context, dev string) error { return c.PlayTracks(ctx, dev, ids, 0) }, nil
+			}
+			return func(ctx context.Context, dev string) error { return f.playRecentFresh(ctx, dev, idx) }, nil
 		}
 		return func(ctx context.Context, dev string) error { return c.PlayContext(ctx, dev, uri, idx) }, nil
 	}
@@ -160,17 +174,27 @@ func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string)
 }
 
 // playLiked plays the liked songs from the chosen row to the end of the page
-// read from there (at most 50 songs).
-func (f *Feed) playLiked(ctx context.Context, dev string, idx int) error {
+// read from there (at most 50 songs). expect is the track the game was shown at
+// that row, "" when it was not shown one. The list may have moved since (a song
+// was liked or unliked): the song is then looked for in the page read, and
+// played alone when it is not there.
+func (f *Feed) playLiked(ctx context.Context, dev string, idx int, expect string) error {
 	pg, err := f.o.Client.SavedTracks(ctx, idx)
 	if err != nil {
 		return err
 	}
-	if len(pg.Items) == 0 || trackIDOf(&pg.Items[0]) == "" {
+	start := 0
+	if expect != "" {
+		start = slices.IndexFunc(pg.Items, func(t Track) bool { return trackIDOf(&t) == expect })
+		if start < 0 {
+			return f.o.Client.PlayTracks(ctx, dev, []string{expect}, 0)
+		}
+	}
+	if len(pg.Items) == 0 || trackIDOf(&pg.Items[start]) == "" {
 		return unsupported("this song cannot be played")
 	}
 	var ids []string
-	for i := range pg.Items {
+	for i := start; i < len(pg.Items); i++ {
 		if id := trackIDOf(&pg.Items[i]); id != "" {
 			ids = append(ids, id)
 		}
@@ -178,15 +202,11 @@ func (f *Feed) playLiked(ctx context.Context, dev string, idx int) error {
 	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
 }
 
-// playRecent plays the recently played songs from the chosen row to the end
-// of the list (at most 50 songs).
-func (f *Feed) playRecent(ctx context.Context, dev string, idx int) error {
-	tracks, err := f.recentList(ctx)
-	if err != nil {
-		return err
-	}
+// idsFrom is the ids of the playable songs from row idx to the end of tracks (at
+// most 50 songs), or the refusal when that row cannot be played.
+func idsFrom(tracks []Track, idx int) ([]string, error) {
 	if idx < 0 || idx >= len(tracks) || trackIDOf(&tracks[idx]) == "" {
-		return unsupported("this song cannot be played")
+		return nil, unsupported("this song cannot be played")
 	}
 	var ids []string
 	for i := idx; i < len(tracks); i++ {
@@ -194,8 +214,61 @@ func (f *Feed) playRecent(ctx context.Context, dev string, idx int) error {
 			ids = append(ids, id)
 		}
 	}
-	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
+	return ids[:min(len(ids), maxPlayTracks)], nil
 }
+
+// playRecentFresh plays the recently played songs from the chosen row when the
+// game was never given the list: it reads the history.
+func (f *Feed) playRecentFresh(ctx context.Context, dev string, idx int) error {
+	tracks, err := f.recentList(ctx)
+	if err != nil {
+		return err
+	}
+	ids, err := idsFrom(tracks, idx)
+	if err != nil {
+		return err
+	}
+	return f.o.Client.PlayTracks(ctx, dev, ids, 0)
+}
+
+// recentShownList is the songs of the Recent page the game was given, or else
+// those of the last good read of the history; false when there is neither.
+func (f *Feed) recentShownList() ([]Track, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.hasShown:
+		return f.recentShown, true
+	case f.hasRecent:
+		return f.recentTracks, true
+	}
+	return nil, false
+}
+
+// likedRowID is the id of the song the game was given at row idx of Liked
+// Songs ("" for a row that cannot be played), and whether it was given that row.
+func (f *Feed) likedRowID(idx int) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id, ok := f.likedSeen[idx]
+	return id, ok
+}
+
+// noteLikedPage remembers the songs of a page of Liked Songs given to the game.
+// What is kept is bounded: past maxSeenLiked rows only the newest page stays.
+func (f *Feed) noteLikedPage(off int, rows []spicetify.TrackRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.likedSeen == nil || len(f.likedSeen)+len(rows) > maxSeenLiked {
+		f.likedSeen = make(map[int]string, len(rows))
+	}
+	for i, r := range rows {
+		f.likedSeen[off+i] = r.TrackID
+	}
+}
+
+// maxSeenLiked bounds the Liked Songs rows remembered.
+const maxSeenLiked = 400
 
 // device names the device a playback command is for. In FollowPC the control
 // commands go to this PC's device, known from the last state read, and are
@@ -327,6 +400,9 @@ func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 		}
 		out.Rows = append(out.Rows, row)
 	}
+	if f.isLikedURI(uri) {
+		f.noteLikedPage(off, out.Rows)
+	}
 	return spicetify.Reply{Tracks: out}
 }
 
@@ -337,6 +413,9 @@ func (f *Feed) askRecentTracks(ctx context.Context, off int) spicetify.Reply {
 	if err != nil {
 		return spicetify.Reply{Err: err}
 	}
+	f.mu.Lock()
+	f.recentShown, f.hasShown = tracks, true
+	f.mu.Unlock()
 	off = min(max(off, 0), len(tracks))
 	out := &spicetify.TrackPage{Total: len(tracks), Offset: off}
 	for i := range tracks[off:min(len(tracks), off+protocol.MaxListRows)] {

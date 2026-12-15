@@ -167,6 +167,9 @@ func TestLikedSongsComeFirstAndPlay(t *testing.T) {
 	if tr.Total != 2 || len(tr.Tracks) != 2 || tr.Tracks[0].Title != "First Like" || tr.Tracks[1].Title != "Second Like" {
 		t.Fatalf("tracks: %+v", tr)
 	}
+	// Spotify answers a read from offset 1 with the rows from there.
+	r.set("GET /me/tracks", 200, `{"total":2,"next":null,"items":[
+		{"added_at":"x","track":`+mustJSON(item(tid2, "Second Like", "Y"))+`}]}`)
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +178,7 @@ func TestLikedSongsComeFirstAndPlay(t *testing.T) {
 		t.Errorf("the songs were read from offset %q", got)
 	}
 	body := r.last("PUT", "/me/player/play").Body
-	want := `"uris":["spotify:track:` + tid1 + `","spotify:track:` + tid2 + `"]`
+	want := `"uris":["spotify:track:` + tid2 + `"]`
 	if !strings.Contains(body, want) || !strings.Contains(body, `"position":0`) {
 		t.Fatalf("play body %s", body)
 	}

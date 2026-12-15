@@ -88,8 +88,10 @@ func TestStateIsPushed(t *testing.T) {
 	}
 	r.fire()
 	r.fire()
-	if n := r.count("GET", "/me/library/contains"); n != 1 {
-		t.Fatalf("liked asked %d times for one track", n)
+	// Asked when the track began and again when the extras came round (5 s
+	// while playing), not at every read.
+	if n := r.count("GET", "/me/library/contains"); n < 1 || n > 2 {
+		t.Fatalf("liked asked %d times in four reads of one track", n)
 	}
 }
 
