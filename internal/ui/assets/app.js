@@ -253,7 +253,8 @@
     if (action === 'cliApply' || action === 'cliRetry') { c.state = 'installed'; c.error = ''; c.lines = []; }
     if (action === 'cliMarketplace') { c.marketplace = true; }
     if (action === 'cliRegister') { c.registered = true; }
-    if (action === 'cliRemove') { c.state = 'notInstalled'; c.version = ''; c.marketplace = false; c.external = false; c.lines = c.canRemoveFolders ? [] : ['Left in place: C:\\Users\\player\\AppData\\Local\\spicetify']; }
+    if (action === 'cliUnregister') { c.registered = false; s.spotify.installed = false; s.spotify.current = false; }
+    if (action === 'cliRemove') { c.state = 'notInstalled'; c.version = ''; c.marketplace = false; c.external = false; c.lines = c.canRemoveFolders ? [] : ['Left in place: C:\\Users\\player\\AppData\\Local\\spicetify', 'Spicetify itself was installed another way. Remove it with the tool you installed it with.']; }
     if (action.indexOf('cli') === 0) { s.spotifyMark = c.state === 'needsApply' || (c.state === 'updateAvailable' && !s.settings.spicetifyAutoUpdate && !c.external); }
   }
 
@@ -769,23 +770,25 @@
     var marketOffered = (st === 'installed' || st === 'updateAvailable') && !c.marketplace;
     show($('cli-marketplace'), marketOffered);
     // These four restart Spotify; the player is told before the click.
-    show($('cli-restarts'), !cliAsk && (act === 'apply' || act === 'update' || act === 'register' || marketOffered));
+    // The extension can be taken out on its own while there is something of it to take out.
+    var unregOffered = present && (c.registered !== false || !!(s.spotify && s.spotify.installed));
+    show($('cli-restarts'), !cliAsk && (act === 'apply' || act === 'update' || act === 'register' || marketOffered || unregOffered));
+    show($('cli-unregister'), unregOffered);
     show($('cli-remove'), present);
     show($('cli-acts'), !cliAsk);
     // One click, one job: nothing more is sent until the next state arrives.
-    ['cli-primary', 'cli-marketplace', 'cli-remove', 'cli-install-yes', 'cli-remove-yes'].forEach(function (id) {
+    ['cli-primary', 'cli-marketplace', 'cli-unregister', 'cli-remove', 'cli-install-yes', 'cli-remove-yes'].forEach(function (id) {
       $(id).disabled = cliSent;
     });
   }
 
   function renderRemoveTerms(c) {
-    var items = [c.canRemoveFolders ? 'Spotify is put back as it was.' : 'The WoWify extension is taken out of Spotify.', 'Spotify restarts.'];
+    var items = ['Spotify is put back to how it was.', 'Spotify restarts.'];
     if (c.canRemoveFolders) {
-      items.push('Spicetify and its folders are deleted, including any themes and extensions in them.');
-    } else if (c.external) {
-      items.push('Spicetify itself stays installed, with its folders and any themes and extensions in them. Only the WoWify extension is taken out.');
+      items.push("Spicetify's folders are deleted, and any themes and extensions in them go too.");
     } else {
-      items.push("Spicetify's folders are kept, with any themes and extensions in them. Only the WoWify extension is taken out.");
+      items.push('The WoWify extension is removed.');
+      items.push("Spicetify's own files stay.");
     }
     var list = $('cli-remove-terms');
     var key = items.join('\n');
@@ -840,6 +843,7 @@
       else if (act === 'retry') { cliJob('cliRetry'); }
     });
     $('cli-marketplace').addEventListener('click', function () { cliJob('cliMarketplace'); });
+    $('cli-unregister').addEventListener('click', function () { cliJob('cliUnregister'); });
     $('cli-remove').addEventListener('click', function () { openCliAsk('remove'); });
     $('cli-install-yes').addEventListener('click', function () {
       confirmCliAsk('cliInstall', { marketplace: $('cli-mkt-tick').checked });

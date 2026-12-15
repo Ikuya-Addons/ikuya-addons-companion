@@ -35,6 +35,9 @@ type SpicetifyCLI interface {
 	// Register adds the WoWify extension to a Spicetify that is already there
 	// (managed or external) and applies.
 	Register(ctx context.Context, progress func(step string)) error
+	// UnregisterExtension takes the WoWify extension out of Spicetify's
+	// configuration, applies and deletes the extension's file; Spicetify stays.
+	UnregisterExtension(ctx context.Context, progress func(step string)) error
 	// Fingerprint is a short text that changes when Spicetify's program, its
 	// configuration, the WoWify extension file or the Spotify install change. It
 	// only looks at the disk (it runs no program), so it may be asked often.
@@ -67,6 +70,9 @@ const (
 	msgCLIOther      = "Something went wrong."
 	msgCLINewerHint  = " Spotify may be newer than this Spicetify supports. Try updating Spicetify."
 	msgNothingToRetr = "There is nothing to try again."
+	// msgCLIInstalledElsewhere ends the result of a removal that left Spicetify's
+	// own program, which this app never uninstalls.
+	msgCLIInstalledElsewhere = "Spicetify itself was installed another way. Remove it with the tool you installed it with."
 
 	// cliLostFor is how long the extension may stay away from a running Spotify
 	// before the Spicetify is taken to be gone.
@@ -113,6 +119,7 @@ const (
 	cliJobMarketplace
 	cliJobRemove
 	cliJobRegister
+	cliJobUnregister
 )
 
 // cliSpec is one job and its arguments.
@@ -122,7 +129,7 @@ type cliSpec struct {
 }
 
 func (k cliJobKind) name() string {
-	return [...]string{"install", "update", "apply", "marketplace", "remove", "register"}[k]
+	return [...]string{"install", "update", "apply", "marketplace", "remove", "register", "unregister"}[k]
 }
 
 // cliFail is a failed job as the page shows it.
@@ -156,6 +163,7 @@ type cliState struct {
 	last        cliSpec
 	fail        *cliFail
 	left        []string
+	leftOther   bool // the removal left Spicetify itself, which was installed another way
 	marketplace bool
 
 	asking      bool   // an automatic job is asking whether music plays
@@ -262,6 +270,9 @@ func (a *App) cliViewLocked(cfg config.Config, now time.Time) (CLIView, bool) {
 	default:
 		for _, p := range c.left {
 			v.Lines = append(v.Lines, "Left in place: "+p)
+		}
+		if c.leftOther {
+			v.Lines = append(v.Lines, msgCLIInstalledElsewhere)
 		}
 	}
 	base := a.cliBaseLocked(cfg, now)
@@ -507,14 +518,14 @@ func (a *App) markCLIJob(spec cliSpec, auto bool) (deleteFolders bool, latest st
 	}
 	deleteFolders = cfg.SpicetifyByWoWify && c.kind == cliManaged
 	latest = c.latest
-	c.job, c.fail, c.left = true, nil, nil
+	c.job, c.fail, c.left, c.leftOther = true, nil, nil, false
 	if !auto {
 		// The player pressing Update or Apply lifts the rule that a failed one is
 		// not repeated by itself.
 		switch spec.kind {
 		case cliJobUpdate:
 			c.blocked = ""
-		case cliJobApply, cliJobRegister:
+		case cliJobApply, cliJobRegister, cliJobUnregister:
 			c.blocked = ""
 		}
 	}
@@ -550,7 +561,7 @@ func (a *App) cliAllowedLocked(spec cliSpec, base string) error {
 // ("" before the first one).
 func (s cliSpec) working(step string) string {
 	head := [...]string{"Installing Spicetify", "Updating Spicetify", "Applying Spicetify",
-		"Installing Marketplace", "Removing Spicetify", "Adding the WoWify extension"}[s.kind]
+		"Installing Marketplace", "Removing Spicetify", "Adding the WoWify extension", "Removing the WoWify extension"}[s.kind]
 	var what string
 	switch spicetifycli.Step(step) {
 	case spicetifycli.StepDownload:
@@ -622,6 +633,8 @@ func (a *App) runCLIJob(spec cliSpec, auto, deleteFolders bool, latest string) {
 		version, err = c.Update(ctx, progress)
 	case cliJobRegister:
 		err = c.Register(ctx, progress)
+	case cliJobUnregister:
+		err = c.UnregisterExtension(ctx, progress)
 	case cliJobApply:
 		err = c.Apply(ctx, progress)
 	case cliJobMarketplace:
@@ -629,7 +642,7 @@ func (a *App) runCLIJob(spec cliSpec, auto, deleteFolders bool, latest string) {
 	default:
 		left, err = c.Remove(ctx, deleteFolders, progress)
 	}
-	a.finishCLIJob(spec, auto, cliResult{err: err, left: left, fresh: fresh, version: version, latest: latest})
+	a.finishCLIJob(spec, auto, cliResult{err: err, left: left, fresh: fresh, version: version, latest: latest, other: !deleteFolders})
 }
 
 type cliResult struct {
@@ -638,6 +651,7 @@ type cliResult struct {
 	fresh   bool
 	version string
 	latest  string
+	other   bool // Spicetify itself was left: it was not installed by this app
 }
 
 // finishCLIJob records how a job ended and what that changes. The view stays
@@ -713,11 +727,12 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 			case cliJobRemove:
 				c.marketplace = false
 				c.left = r.left
+				c.leftOther = r.other
 			}
 			if spec.kind == cliJobUpdate || spec.kind == cliJobInstall || spec.kind == cliJobRemove {
 				c.latest = r.version // the newest release was just installed, or nothing is
 			}
-			if spec.kind == cliJobUpdate || spec.kind == cliJobApply || spec.kind == cliJobRegister {
+			if spec.kind == cliJobUpdate || spec.kind == cliJobApply || spec.kind == cliJobRegister || spec.kind == cliJobUnregister {
 				c.blocked = ""
 			}
 			c.lostAt = time.Time{}
@@ -780,6 +795,8 @@ func (a *App) doCLI(action string, arg json.RawMessage) error {
 		return a.startCLIJob(cliSpec{kind: cliJobRemove}, false)
 	case "cliRegister":
 		return a.startCLIJob(cliSpec{kind: cliJobRegister}, false)
+	case "cliUnregister":
+		return a.startCLIJob(cliSpec{kind: cliJobUnregister}, false)
 	default: // cliRetry
 		spec, done, err := a.retrySpec()
 		if err != nil || done {
@@ -811,6 +828,14 @@ func (a *App) retrySpec() (spec cliSpec, done bool, err error) {
 			return spec, true, nil
 		}
 		return cliSpec{kind: cliJobRemove}, false, nil
+	case c.last.kind == cliJobUnregister:
+		// Only an unregister is repeated, and only while there is still something
+		// of the extension to take out; otherwise it was done after all.
+		if c.kind != "" && (c.registered || a.spotInstalled) {
+			return cliSpec{kind: cliJobUnregister}, false, nil
+		}
+		c.fail, c.forceRead = nil, true
+		return spec, true, nil
 	case c.kind == "":
 		// Spicetify is gone. Only a failed install is started again; nothing
 		// else may turn into an install the player did not ask for.

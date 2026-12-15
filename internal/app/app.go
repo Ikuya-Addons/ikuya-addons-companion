@@ -574,7 +574,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return a.setSpotifyMode(arg)
 	case "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
-	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRegister", "cliRetry":
+	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRegister", "cliUnregister", "cliRetry":
 		return a.doCLI(action, arg)
 	case "setNotifications":
 		return a.setNotifications(arg)

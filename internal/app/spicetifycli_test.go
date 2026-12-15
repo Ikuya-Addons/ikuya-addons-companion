@@ -76,6 +76,9 @@ func (c *fakeCLI) Fingerprint() string {
 	return c.fp
 }
 func (c *fakeCLI) Register(_ context.Context, p func(string)) error { return c.job("Register", p) }
+func (c *fakeCLI) UnregisterExtension(_ context.Context, p func(string)) error {
+	return c.job("UnregisterExtension", p)
+}
 func (c *fakeCLI) SpotifyInstalled() bool {
 	c.rec("SpotifyInstalled")
 	c.mu.Lock()
@@ -400,7 +403,7 @@ func TestCLIBusyRefusesEveryAction(t *testing.T) {
 	if err := r.do("cliInstall", map[string]bool{"marketplace": true}); err != nil {
 		t.Fatal(err)
 	}
-	for _, act := range []string{"cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRetry"} {
+	for _, act := range []string{"cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliUnregister", "cliRetry"} {
 		err := r.do(act, nil)
 		if act == "cliRetry" {
 			if err == nil {
@@ -591,7 +594,18 @@ func TestCLIRemoveNamesTheFoldersItLeft(t *testing.T) {
 	r := newCLIRig(t, config.Config{}, c)
 	_ = r.do("cliRemove", nil)
 	r.a.wait()
-	if v := r.cli(); len(v.Lines) != 1 || !strings.Contains(v.Lines[0], `D:\keep`) {
+	if v := r.cli(); len(v.Lines) != 2 || !strings.Contains(v.Lines[0], `D:\keep`) ||
+		v.Lines[1] != "Spicetify itself was installed another way. Remove it with the tool you installed it with." {
+		t.Errorf("lines = %v", v.Lines)
+	}
+}
+
+func TestCLIRemoveOfAnInstallWoWifyMadeHasNoInstalledElsewhereLine(t *testing.T) {
+	c := &fakeCLI{kind: "managed", version: "2.46.7", spotify: true, registered: true}
+	r := newCLIRig(t, config.Config{SpicetifyByWoWify: true}, c)
+	_ = r.do("cliRemove", nil)
+	r.a.wait()
+	if v := r.cli(); len(v.Lines) != 0 {
 		t.Errorf("lines = %v", v.Lines)
 	}
 }
@@ -1488,6 +1502,12 @@ func TestCLITryAgainIsDecidedFromWhatIsOnDiskNow(t *testing.T) {
 		{"Marketplace failed", managed(), "cliMarketplace", nil, spicetifycli.StepMarketplace, func(c *fakeCLI) {}, "Marketplace"},
 		{"register failed", &fakeCLI{kind: "external", version: "2.46.1", spotify: true}, "cliRegister", nil, spicetifycli.StepSetup,
 			func(c *fakeCLI) {}, "Register"},
+		{"unregister failed, still registered", &fakeCLI{kind: "external", version: "2.46.1", spotify: true, registered: true}, "cliUnregister", nil, spicetifycli.StepApply,
+			func(c *fakeCLI) {}, "UnregisterExtension"},
+		{"unregister failed, only the file is left", &fakeCLI{kind: "external", version: "2.46.1", spotify: true, registered: true}, "cliUnregister", nil, spicetifycli.StepDelete,
+			func(c *fakeCLI) { c.registered, c.fp = false, "a" }, "UnregisterExtension"},
+		{"unregister failed and the program is gone", &fakeCLI{kind: "external", version: "2.46.1", spotify: true, registered: true}, "cliUnregister", nil, spicetifycli.StepApply,
+			func(c *fakeCLI) { c.kind, c.version, c.registered, c.fp = "", "", false, "a" }, ""},
 		{"Marketplace failed without the extension registered", &fakeCLI{kind: "external", version: "2.46.1", spotify: true}, "cliMarketplace", nil, spicetifycli.StepMarketplace,
 			func(c *fakeCLI) {}, "Marketplace"},
 		{"apply failed and the program is gone", managed(), "cliApply", nil, spicetifycli.StepApply,
@@ -1599,5 +1619,74 @@ func TestCLIDirectConnectionStaysOutOfAJobsWay(t *testing.T) {
 	r.tick()
 	if link.count("Open") != 1 {
 		t.Errorf("did not reopen after the quiet time: %v", link.calls)
+	}
+}
+
+func TestCLIUnregisterTakesOnlyTheExtensionOut(t *testing.T) {
+	c := &fakeCLI{kind: "managed", version: "2.46.1", spotify: true, registered: true}
+	c.gate, c.atGate = make(chan struct{}), make(chan struct{}, 1)
+	c.steps = []string{string(spicetifycli.StepDelete)}
+	r := newCLIRig(t, config.Config{SpicetifyByWoWify: true, SpicetifySeenConnected: true}, c)
+	if v := r.cli(); v.State != "installed" || !v.Registered {
+		t.Fatalf("before: %+v", v)
+	}
+	if err := r.do("cliUnregister", nil); err != nil {
+		t.Fatal(err)
+	}
+	<-c.atGate
+	if v := r.cli(); v.State != "working" || v.Step != "Removing the WoWify extension: removing files" {
+		t.Errorf("during: %+v", v)
+	}
+	c.mu.Lock()
+	c.registered = false // what the job did
+	c.mu.Unlock()
+	close(c.gate)
+	r.a.wait()
+	if v := r.cli(); v.State != "installed" || v.Registered || v.Version != "2.46.1" {
+		t.Errorf("after: %+v", v)
+	}
+	if !r.store.Get().SpicetifyByWoWify {
+		t.Error("Spicetify is still installed by WoWify")
+	}
+	if r.store.Get().SpicetifySeenConnected {
+		t.Error("the extension has to connect again after Spotify was changed")
+	}
+	if c.count("UnregisterExtension") != 1 || c.count("Remove") != 0 {
+		t.Errorf("calls %v", c.calls)
+	}
+	if !r.a.cli.quietUntil.After(r.a.d.Now()) {
+		t.Error("no quiet period for the direct connection after the job")
+	}
+}
+
+func TestCLIUnregisterNeedsSpicetify(t *testing.T) {
+	none := newCLIRig(t, config.Config{}, &fakeCLI{spotify: true})
+	if err := none.do("cliUnregister", nil); err == nil {
+		t.Error("unregistered from nothing")
+	}
+}
+
+func TestCLITryAgainAfterAnUnregisterThatLeftNothingOnlyClearsTheFailure(t *testing.T) {
+	c := &fakeCLI{kind: "external", version: "2.46.1", spotify: true, registered: true,
+		err: &spicetifycli.JobError{Step: spicetifycli.StepDelete, Err: errors.New("x")}}
+	r := newCLIRig(t, config.Config{}, c)
+	_ = r.do("cliUnregister", nil)
+	r.a.wait()
+	c.mu.Lock()
+	c.err, c.registered, c.fp, c.calls = nil, false, "a", nil
+	c.mu.Unlock()
+	r.link.mu.Lock()
+	r.link.present = false
+	r.link.mu.Unlock()
+	r.a.Refresh()
+	if r.state() != "failed" {
+		t.Fatalf("state %q", r.state())
+	}
+	if err := r.do("cliRetry", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+	if c.count("UnregisterExtension") != 0 || c.count("Apply") != 0 || c.count("Register") != 0 || r.state() == "failed" {
+		t.Errorf("calls %v state %q", c.calls, r.state())
 	}
 }

@@ -129,6 +129,14 @@ func (c *spicetifyCLI) Register(ctx context.Context, progress func(string)) erro
 	return spicetifycli.RegisterExtension(ctx, c.options(progress), in)
 }
 
+func (c *spicetifyCLI) UnregisterExtension(ctx context.Context, progress func(string)) error {
+	in, err := c.located()
+	if err != nil {
+		return err
+	}
+	return spicetifycli.UnregisterExtension(ctx, c.options(progress), in)
+}
+
 func (c *spicetifyCLI) Latest(ctx context.Context) (string, error) {
 	rel, err := c.client.Latest(ctx, spicetifycli.RepoCLI)
 	return rel.Version, err

@@ -320,6 +320,45 @@ func RegisterExtension(ctx context.Context, o Options, in Install) error {
 	return j.apply(ctx, in.Exe)
 }
 
+// UnregisterExtension takes the WoWify extension out of Spicetify's
+// configuration, applies, and then deletes its file; Spicetify stays. Nothing
+// being registered or the file being gone is success. When unregistering fails
+// nothing else is done; when applying fails the file is left in place.
+func UnregisterExtension(ctx context.Context, o Options, in Install) error {
+	j := newJob(o)
+	if in.Kind == None || in.Exe == "" {
+		return stepErr(StepDelete, errors.New("Spicetify was not found"))
+	}
+	if err := j.unregister(ctx, in.Exe); err != nil {
+		return err
+	}
+	if err := j.apply(ctx, in.Exe); err != nil {
+		return err
+	}
+	return j.removeFile()
+}
+
+// unregister is `config extensions wowify.js-`.
+func (j *job) unregister(ctx context.Context, exe string) error {
+	j.enter(StepDelete)
+	// The documented form (Spicetify's extensions page); not run here against a
+	// real Spicetify.
+	_, err := j.run(ctx, StepDelete, exe, "config", "extensions", extensionName+"-")
+	return err
+}
+
+// removeFile deletes the extension's file; a missing file is fine.
+func (j *job) removeFile() error {
+	if j.o.RemoveExtension == nil {
+		return nil
+	}
+	j.enter(StepDelete)
+	if err := j.o.RemoveExtension(); err != nil {
+		return stepErr(StepDelete, err)
+	}
+	return nil
+}
+
 // UpdateCLI downloads the newest Spicetify over a managed install and
 // applies it. A failed unpack is a failed job and nothing is rolled back; the
 // next attempt unpacks again over it.
@@ -509,48 +548,61 @@ func Registered(ctx context.Context, r Runner, exe string) bool {
 	return err == nil && exit == 0 && listsExtension(out)
 }
 
-// Remove takes WoWify out of Spicetify. For a managed install with
-// deleteFolders it restores Spotify and deletes the official folder, and the
-// user data folder when that is %APPDATA%\spicetify or inside the official
-// folder. Otherwise it removes the extension and applies, and leaves the
-// folders. left names the folders it chose not to delete.
+// Remove uninstalls Spicetify the way its documentation describes. For a
+// managed install with deleteFolders it restores Spotify and deletes the
+// official folder, and the user data folder when that is %APPDATA%\spicetify or
+// inside the official folder. Otherwise it unregisters and deletes the
+// extension, then restores Spotify (the documented uninstall that keeps the
+// configuration) and leaves the folders and the program. left names the
+// folders it chose not to delete.
 func Remove(ctx context.Context, o Options, in Install, deleteFolders bool) (left []string, err error) {
 	j := newJob(o)
 	ud := j.userData(ctx, in.Exe)
 	if in.Kind == Managed && deleteFolders {
 		return j.removeAll(ctx, in, ud)
 	}
-	j.enter(StepDelete)
-	// UNVERIFIED: a trailing "-" removes the item from `extensions`; not run
-	// against a real Spicetify. Unregister first, so a failure leaves the file
-	// in place rather than a registration for a missing file.
-	if _, err := j.run(ctx, StepDelete, in.Exe, "config", "extensions", extensionName+"-"); err != nil {
+	// Unregister first, so a failure leaves the file in place rather than a
+	// registration for a missing file.
+	if err := j.unregister(ctx, in.Exe); err != nil {
 		return nil, err
 	}
-	if o.RemoveExtension != nil {
-		if err := o.RemoveExtension(); err != nil {
-			return nil, stepErr(StepDelete, err)
-		}
+	if err := j.removeFile(); err != nil {
+		return nil, err
 	}
-	j.enter(StepApply)
-	if _, err := j.runLong(ctx, StepApply, in.Exe, "apply"); err != nil {
+	if err := j.restore(ctx, in.Exe); err != nil {
 		return nil, err
 	}
 	return distinct(in.Dir, ud), nil
+}
+
+// restore is `spicetify restore`.
+func (j *job) restore(ctx context.Context, exe string) error {
+	j.enter(StepRestore)
+	// UNVERIFIED: `restore` puts the original Spotify files back and restarts
+	// Spotify; its output and run time are not known.
+	_, err := j.runLong(ctx, StepRestore, exe, "restore")
+	return err
 }
 
 func (j *job) removeAll(ctx context.Context, in Install, ud string) ([]string, error) {
 	if err := j.checkRoots(); err != nil {
 		return nil, stepErr(StepDelete, err)
 	}
-	j.enter(StepRestore)
-	// UNVERIFIED: `restore` puts the original Spotify files back and restarts
-	// Spotify; its output and run time are not known.
-	if _, err := j.runLong(ctx, StepRestore, in.Exe, "restore"); err != nil {
+	dir, _ := j.cliPaths()
+	// A user data folder that is left in place keeps its configuration and the
+	// extension file, so both go first: nothing may still name the extension.
+	if !ownedUserData(ud, j.o.AppData, dir) {
+		if err := j.unregister(ctx, in.Exe); err != nil {
+			return nil, err
+		}
+		if err := j.removeFile(); err != nil {
+			return nil, err
+		}
+	}
+	if err := j.restore(ctx, in.Exe); err != nil {
 		return nil, err
 	}
 	j.enter(StepDelete)
-	dir, _ := j.cliPaths()
 	if err := os.RemoveAll(dir); err != nil {
 		return nil, stepErr(StepDelete, err)
 	}

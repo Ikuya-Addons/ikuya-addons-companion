@@ -32,6 +32,7 @@ type rig struct {
 	startErr         map[string]error  // args -> the program cannot be started
 	extErr, rmExtErr error
 	events           []string
+	exes             []string // the program every command was run with
 	progress         []Step
 	ctxs             []context.Context
 	ctxErrs          []error // each context's Err() when the call was made
@@ -147,8 +148,9 @@ func (r *rig) serve(w http.ResponseWriter, req *http.Request) {
 // scripted is the Runner of a rig.
 type scripted struct{ r *rig }
 
-func (s scripted) do(ctx context.Context, method string, args []string) (string, int, error) {
+func (s scripted) do(ctx context.Context, exe, method string, args []string) (string, int, error) {
 	r := s.r
+	r.exes = append(r.exes, exe)
 	a := strings.Join(args, " ")
 	r.events = append(r.events, method+":"+a)
 	r.ctxs = append(r.ctxs, ctx)
@@ -170,12 +172,12 @@ func (s scripted) do(ctx context.Context, method string, args []string) (string,
 	return "", 0, nil
 }
 
-func (s scripted) Run(ctx context.Context, _ string, args ...string) (string, int, error) {
-	return s.do(ctx, "Run", args)
+func (s scripted) Run(ctx context.Context, exe string, args ...string) (string, int, error) {
+	return s.do(ctx, exe, "Run", args)
 }
 
-func (s scripted) RunToEnd(ctx context.Context, _ string, args ...string) (string, int, error) {
-	return s.do(ctx, "RunToEnd", args)
+func (s scripted) RunToEnd(ctx context.Context, exe string, args ...string) (string, int, error) {
+	return s.do(ctx, exe, "RunToEnd", args)
 }
 
 func (r *rig) opts() Options {
@@ -686,12 +688,22 @@ func TestRemoveOtherwiseUnregistersTheExtension(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.wantEvents("Run:path userdata", "Run:config extensions wowify.js-", "rmext", "RunToEnd:apply")
+			r.wantEvents("Run:path userdata", "Run:config extensions wowify.js-", "rmext", "RunToEnd:restore")
 			if !reflect.DeepEqual(left, []string{r.dir(), r.ud}) {
 				t.Fatalf("left %v", left)
 			}
-			if want := []Step{StepDelete, StepApply}; !reflect.DeepEqual(r.progress, want) {
+			if want := []Step{StepDelete, StepRestore}; !reflect.DeepEqual(r.progress, want) {
 				t.Fatalf("progress %v", r.progress)
+			}
+			for _, e := range r.events {
+				if strings.Contains(e, "apply") {
+					t.Fatalf("apply ran: %v", r.events)
+				}
+			}
+			for _, x := range r.exes {
+				if x != i.Exe {
+					t.Fatalf("a program other than spicetify ran: %q", x)
+				}
 			}
 		})
 	}
@@ -707,7 +719,7 @@ func TestRemoveFailures(t *testing.T) {
 		{"restore", func(r *rig) { r.fail["restore"] = "nope\n" }, true, StepRestore},
 		{"remove extension", func(r *rig) { r.rmExtErr = errors.New("busy") }, false, StepDelete},
 		{"unregister", func(r *rig) { r.fail["config extensions wowify.js-"] = "nope\n" }, false, StepDelete},
-		{"apply", func(r *rig) { r.fail["apply"] = "nope\n" }, false, StepApply},
+		{"restore, folders kept", func(r *rig) { r.fail["restore"] = "nope\n" }, false, StepRestore},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -727,6 +739,9 @@ func TestRemoveFailures(t *testing.T) {
 				}
 			}
 			if c.step == StepRestore {
+				if _, err := os.Stat(r.ud); err != nil {
+					t.Fatal("user data was deleted although restore failed")
+				}
 				if _, err := os.Stat(r.dir()); err != nil {
 					t.Fatal("folders were deleted although restore failed")
 				}
@@ -1041,5 +1056,90 @@ func TestRegisterExtensionFailures(t *testing.T) {
 	}
 	if err := RegisterExtension(context.Background(), newRig(t).opts(), Install{}); err == nil {
 		t.Error("registered into nothing")
+	}
+}
+
+func TestUnregisterExtension(t *testing.T) {
+	for name, in := range map[string]func(r *rig) Install{
+		"managed":  func(r *rig) Install { return r.managed() },
+		"external": func(r *rig) Install { return Install{Kind: External, Exe: r.exe(), Dir: r.dir()} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			if err := UnregisterExtension(context.Background(), r.opts(), in(r)); err != nil {
+				t.Fatal(err)
+			}
+			r.wantEvents("Run:config extensions wowify.js-", "RunToEnd:backup apply", "rmext")
+			if want := []Step{StepDelete, StepApply, StepDelete}; !reflect.DeepEqual(r.progress, want) {
+				t.Fatalf("progress %v", r.progress)
+			}
+		})
+	}
+}
+
+func TestUnregisterExtensionFailures(t *testing.T) {
+	cases := []struct {
+		name   string
+		setup  func(r *rig)
+		step   Step
+		events []string
+	}{
+		{"unregister", func(r *rig) { r.fail["config extensions wowify.js-"] = "nope\n" }, StepDelete,
+			[]string{"Run:config extensions wowify.js-"}},
+		{"apply", func(r *rig) { r.fail["backup apply"] = "x\n"; r.fail["restore backup apply"] = "y\n" }, StepApply,
+			[]string{"Run:config extensions wowify.js-", "RunToEnd:backup apply", "RunToEnd:restore backup apply"}},
+		{"file", func(r *rig) { r.rmExtErr = errors.New("busy") }, StepDelete,
+			[]string{"Run:config extensions wowify.js-", "RunToEnd:backup apply", "rmext"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			c.setup(r)
+			je := asJobError(t, UnregisterExtension(context.Background(), r.opts(), r.managed()))
+			if je.Step != c.step {
+				t.Fatalf("step %q, want %q", je.Step, c.step)
+			}
+			r.wantEvents(c.events...)
+		})
+	}
+	if err := UnregisterExtension(context.Background(), newRig(t).opts(), Install{}); err == nil {
+		t.Error("unregistered from nothing")
+	}
+}
+
+func TestUnregisterExtensionIsIdempotent(t *testing.T) {
+	r := newRig(t)
+	for range 2 {
+		if err := UnregisterExtension(context.Background(), r.opts(), r.managed()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Whatever happens to the folders, after a removal the extension is neither
+// registered nor on disk.
+func TestRemoveWithFoldersUnregistersAnExtensionInAFolderItKeeps(t *testing.T) {
+	r := newRig(t)
+	os.MkdirAll(r.dir(), 0o755)
+	os.WriteFile(r.exe(), []byte("x"), 0o755)
+	r.ud = t.TempDir()
+	if _, err := Remove(context.Background(), r.opts(), r.managed(), true); err != nil {
+		t.Fatal(err)
+	}
+	r.wantEvents("Run:path userdata", "Run:config extensions wowify.js-", "rmext", "RunToEnd:restore")
+}
+
+func TestRemoveWithFoldersKeptStopsWhenUnregisteringFails(t *testing.T) {
+	r := newRig(t)
+	os.MkdirAll(r.dir(), 0o755)
+	os.WriteFile(r.exe(), []byte("x"), 0o755)
+	r.ud = t.TempDir()
+	r.fail["config extensions wowify.js-"] = "nope\n"
+	je := asJobError(t, func() error { _, err := Remove(context.Background(), r.opts(), r.managed(), true); return err }())
+	if je.Step != StepDelete {
+		t.Fatalf("step %q", je.Step)
+	}
+	if _, err := os.Stat(r.dir()); err != nil {
+		t.Fatal("folders were deleted although unregistering failed")
 	}
 }
