@@ -373,24 +373,34 @@ func parseLibrary(text string) ([]libItem, error) {
 		default:
 			return nil, errBadMessage
 		}
-		if it.URI == "" || len(it.URI) > maxURIBytes || !strings.HasPrefix(it.URI, "spotify:") {
-			return nil, errBadMessage
-		}
 		n, ok := optMs(it.Count)
 		if !ok {
 			return nil, errBadMessage
 		}
-		out = append(out, libItem{
-			kind:  kind,
-			name:  clipText(cleanText(it.Name), protocol.ListNameBytes),
-			sub:   clipText(cleanText(it.Sub), protocol.ListSubBytes),
-			count: protocol.ClampU16(int(n)),
-			uri:   it.URI,
-			art:   it.Art,
-			ck:    coverKeyOf(it.Art, it.CK),
-		})
+		item, ok := newLibItem(kind, it.Name, it.Sub, n, it.URI, it.Art, it.CK)
+		if !ok {
+			return nil, errBadMessage
+		}
+		out = append(out, item)
 	}
 	return out, nil
+}
+
+// newLibItem builds a library row from raw fields: the address must be
+// present, bounded and a Spotify one; the texts are cleaned and clipped.
+func newLibItem(kind byte, name, sub string, count int64, uri string, art bool, ck string) (libItem, bool) {
+	if uri == "" || len(uri) > maxURIBytes || !strings.HasPrefix(uri, "spotify:") {
+		return libItem{}, false
+	}
+	return libItem{
+		kind:  kind,
+		name:  clipText(cleanText(name), protocol.ListNameBytes),
+		sub:   clipText(cleanText(sub), protocol.ListSubBytes),
+		count: protocol.ClampU16(int(count)),
+		uri:   uri,
+		art:   art,
+		ck:    coverKeyOf(art, ck),
+	}, true
 }
 
 // coverKeyOf returns ck when it is a cover identity (12 lowercase hex digits)
@@ -530,6 +540,24 @@ func searchURI(typ, u string) bool {
 	return true
 }
 
+// newSearchItem builds a search result row from raw fields. A row without a
+// name, or with an address that does not fit its kind (typ), is refused.
+func newSearchItem(kind byte, typ, name, sub string, count int64, uri string, art bool, ck string) (libItem, bool) {
+	name = clipText(cleanText(name), protocol.ListNameBytes)
+	if name == "" || !searchURI(typ, uri) {
+		return libItem{}, false
+	}
+	return libItem{
+		kind:  kind,
+		name:  name,
+		sub:   clipText(cleanText(sub), protocol.ListSubBytes),
+		count: protocol.ClampU16(int(count)),
+		uri:   uri,
+		art:   art,
+		ck:    coverKeyOf(art, ck),
+	}, true
+}
+
 // parseSearch returns the command id a search reply answers and either its
 // rows or the reason the extension gave for having none. A row of an unknown
 // kind, without a name, or with an address that does not fit its kind is
@@ -549,23 +577,13 @@ func parseSearch(text string) (id uint64, items []libItem, reason string, err er
 	items = []libItem{}
 	for _, it := range m.Items[:min(len(m.Items), maxSearchItems)] {
 		k, known := searchURIKinds[it.Kind]
-		name := clipText(cleanText(it.Name), protocol.ListNameBytes)
-		if !known || name == "" || !searchURI(k.typ, it.URI) {
-			continue
-		}
 		n, ok := optMs(it.Count)
-		if !ok {
+		if !known || !ok {
 			continue
 		}
-		items = append(items, libItem{
-			kind:  k.kind,
-			name:  name,
-			sub:   clipText(cleanText(it.Sub), protocol.ListSubBytes),
-			count: protocol.ClampU16(int(n)),
-			uri:   it.URI,
-			art:   it.Art,
-			ck:    coverKeyOf(it.Art, it.CK),
-		})
+		if item, ok := newSearchItem(k.kind, k.typ, it.Name, it.Sub, n, it.URI, it.Art, it.CK); ok {
+			items = append(items, item)
+		}
 	}
 	return id, items, "", nil
 }

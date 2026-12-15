@@ -1,7 +1,6 @@
 package spicetify
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -33,9 +32,11 @@ type ackResult struct {
 	lyrics *lyricsData // for a lyrics command, the lines that came back
 }
 
-// session is one authenticated extension connection.
+// session is one authenticated connection to a backend: an extension's
+// websocket, or whatever Attach was given.
 type session struct {
 	conn                       *Conn
+	backend                    Backend // answers the commands; nil for an extension session, which is a wsBackend
 	extVersion, spotifyVersion string
 
 	mu      sync.Mutex
@@ -159,8 +160,8 @@ func (s *session) failAll(err error) {
 	}
 }
 
-// Source is the player fed by the extension. It has no connection of its own:
-// the Server attaches and detaches sessions.
+// Source is the player fed by the extension, or by another backend. It has no
+// connection of its own: the Server attaches and detaches sessions.
 type Source struct {
 	now     func() time.Time
 	spawn   func(func()) bool // runs f on a goroutine the server waits for
@@ -190,6 +191,7 @@ type Source struct {
 	search searchState // the result sets of the game's searches, see search.go
 	covers coverCache  // playlist covers, see covers.go
 	disk   *diskCovers // prepared covers kept between runs; nil for none
+	closer func()      // stops the work of a Source made by NewSource; nil when a Server owns it
 	trim   func()      // asked for when a burst of cover work ends; nil for none. Set before use
 }
 
@@ -352,8 +354,15 @@ func (s *Source) Cover() ([]byte, uint64) { return nil, 0 }
 // Changes ticks after any accepted message and on connect and disconnect.
 func (s *Source) Changes() <-chan struct{} { return s.changes }
 
-// Close is a no-op: the server owns the connection.
-func (s *Source) Close() error { return nil }
+// Close stops the background work of a Source made by NewSource and waits for
+// it; for a Source a Server owns it is a no-op, as the server owns the
+// connection.
+func (s *Source) Close() error {
+	if s.closer != nil {
+		s.closer()
+	}
+	return nil
+}
 
 // queueActive reports whether a queue is currently on offer. Callers hold mu.
 func (s *Source) queueActive() bool {
@@ -558,46 +567,6 @@ func (s *Source) Do(c protocol.Command) error {
 // pageTimeout is how long a page of songs may take. Longer than ackTimeout:
 // nothing waits on it, and the extension allows Spotify 8 s to answer.
 var pageTimeout = 9 * time.Second
-
-// exchange sends one command on sess and waits for its answer, an ack or for
-// a tracks command the page itself, within timeout end to end.
-func (s *Source) exchange(sess *session, name string, arg any, timeout time.Duration) (ackResult, error) {
-	id := s.nextID.Add(1)
-	ch, err := sess.register(id)
-	if err != nil {
-		return ackResult{}, err
-	}
-	defer sess.forget(id)
-	msg, err := json.Marshal(cmdMsg{Type: "cmd", ID: id, Name: name, Arg: arg})
-	if err != nil {
-		return ackResult{}, err
-	}
-	// The write has its own, longer deadline in the transport; running it
-	// aside keeps this call within timeout whatever the peer does.
-	wrote := make(chan error, 1)
-	if !s.spawn(func() { wrote <- sess.conn.WriteText(string(msg)) }) {
-		return ackResult{}, errClosed
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for {
-		select {
-		case err := <-wrote:
-			if err != nil {
-				return ackResult{}, fmt.Errorf("spicetify: send: %w", err)
-			}
-			wrote = nil
-		case r := <-ch:
-			return r, nil
-		case <-timer.C:
-			if wrote != nil {
-				_ = sess.conn.Close() // the peer has stopped reading
-				return ackResult{}, errors.New("spicetify: command not sent in time")
-			}
-			return ackResult{}, errors.New("spicetify: no answer from the extension in time")
-		}
-	}
-}
 
 var (
 	_ media.Player       = (*Source)(nil)
