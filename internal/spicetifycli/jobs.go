@@ -584,6 +584,21 @@ func (j *job) restore(ctx context.Context, exe string) error {
 	return err
 }
 
+// UserDataKept reports whether removing a managed Spicetify with its folders
+// would leave the user data folder in place, judged without running Spicetify
+// from where its configuration is normally found (SPICETIFY_CONFIG, else
+// <appData>\spicetify) by the same rule the removal uses.
+func UserDataKept(in Install, appData, configEnv string) bool {
+	if in.Kind != Managed {
+		return false
+	}
+	ud := configEnv
+	if ud == "" {
+		ud = filepath.Join(appData, "spicetify")
+	}
+	return !ownedUserData(ud, appData, in.Dir)
+}
+
 func (j *job) removeAll(ctx context.Context, in Install, ud string) ([]string, error) {
 	if err := j.checkRoots(); err != nil {
 		return nil, stepErr(StepDelete, err)

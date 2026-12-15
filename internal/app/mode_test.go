@@ -393,7 +393,7 @@ func TestEverySpicetifyActionIsRefusedOutsideSpicetify(t *testing.T) {
 		arg  any
 	}{
 		{"cliInstall", nil}, {"cliUpdate", nil}, {"cliApply", nil}, {"cliMarketplace", nil},
-		{"cliRemove", nil}, {"cliRegister", nil}, {"cliRetry", nil},
+		{"cliRemove", nil}, {"cliRegister", nil}, {"cliUnregister", nil}, {"cliRetry", nil},
 		{"installExtension", nil}, {"removeExtension", nil}, {"forgetExtension", nil},
 		{"setSpicetifyAutoUpdate", true},
 	}

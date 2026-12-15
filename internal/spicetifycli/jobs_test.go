@@ -1109,10 +1109,19 @@ func TestUnregisterExtensionFailures(t *testing.T) {
 
 func TestUnregisterExtensionIsIdempotent(t *testing.T) {
 	r := newRig(t)
-	for range 2 {
+	want := []string{"Run:config extensions wowify.js-", "RunToEnd:backup apply", "rmext"}
+	for i := 1; i <= 2; i++ {
 		if err := UnregisterExtension(context.Background(), r.opts(), r.managed()); err != nil {
 			t.Fatal(err)
 		}
+		if len(r.events) != 3*i || !reflect.DeepEqual(r.events[3*(i-1):], want) {
+			t.Fatalf("run %d: events %q", i, r.events)
+		}
+	}
+	// Positive control: a failing file delete is not success.
+	r.rmExtErr = errors.New("busy")
+	if err := UnregisterExtension(context.Background(), r.opts(), r.managed()); err == nil {
+		t.Fatal("a failed delete passed")
 	}
 }
 
@@ -1127,6 +1136,27 @@ func TestRemoveWithFoldersUnregistersAnExtensionInAFolderItKeeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.wantEvents("Run:path userdata", "Run:config extensions wowify.js-", "rmext", "RunToEnd:restore")
+	if _, err := os.Stat(r.dir()); err == nil {
+		t.Error("the official folder was not deleted")
+	}
+	if _, err := os.Stat(r.ud); err != nil {
+		t.Error("the user data folder was deleted")
+	}
+	if left := leftOf(t, r); !reflect.DeepEqual(left, []string{r.ud}) {
+		t.Errorf("left %v", left)
+	}
+}
+
+func leftOf(t *testing.T, r *rig) []string {
+	t.Helper()
+	// A second removal into the same state returns the folders it left.
+	os.MkdirAll(r.dir(), 0o755)
+	os.WriteFile(r.exe(), []byte("x"), 0o755)
+	left, err := Remove(context.Background(), r.opts(), r.managed(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left
 }
 
 func TestRemoveWithFoldersKeptStopsWhenUnregisteringFails(t *testing.T) {
@@ -1141,5 +1171,24 @@ func TestRemoveWithFoldersKeptStopsWhenUnregisteringFails(t *testing.T) {
 	}
 	if _, err := os.Stat(r.dir()); err != nil {
 		t.Fatal("folders were deleted although unregistering failed")
+	}
+}
+
+func TestUserDataKept(t *testing.T) {
+	app, local, other := t.TempDir(), t.TempDir(), t.TempDir()
+	in := Install{Kind: Managed, Dir: filepath.Join(local, "spicetify")}
+	for name, c := range map[string]struct {
+		in   Install
+		env  string
+		want bool
+	}{
+		"default location":      {in, "", false},
+		"inside official":       {in, filepath.Join(in.Dir, "data"), false},
+		"elsewhere":             {in, other, true},
+		"not a managed install": {Install{Kind: External, Dir: in.Dir}, other, false},
+	} {
+		if got := UserDataKept(c.in, app, c.env); got != c.want {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
 	}
 }

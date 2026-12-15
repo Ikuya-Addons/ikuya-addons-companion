@@ -31,6 +31,7 @@ type fakeCLI struct {
 	err        error
 	fresh      bool
 	left       []string
+	dataKept   bool
 
 	marketplaceArg bool
 	deleteArg      bool
@@ -78,6 +79,11 @@ func (c *fakeCLI) Fingerprint() string {
 func (c *fakeCLI) Register(_ context.Context, p func(string)) error { return c.job("Register", p) }
 func (c *fakeCLI) UnregisterExtension(_ context.Context, p func(string)) error {
 	return c.job("UnregisterExtension", p)
+}
+func (c *fakeCLI) UserDataKept() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dataKept
 }
 func (c *fakeCLI) SpotifyInstalled() bool {
 	c.rec("SpotifyInstalled")
@@ -1144,7 +1150,7 @@ func TestCLISnapshotShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"state":"installed","version":"2.46.1","latest":"","external":false,"step":"","error":"","lines":[],"canRemoveFolders":false,"marketplace":false,"registered":true}`
+	want := `{"state":"installed","version":"2.46.1","latest":"","external":false,"step":"","error":"","lines":[],"canRemoveFolders":false,"keepsUserData":false,"marketplace":false,"registered":true}`
 	if string(b) != want {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}
@@ -1661,8 +1667,11 @@ func TestCLIUnregisterTakesOnlyTheExtensionOut(t *testing.T) {
 
 func TestCLIUnregisterNeedsSpicetify(t *testing.T) {
 	none := newCLIRig(t, config.Config{}, &fakeCLI{spotify: true})
-	if err := none.do("cliUnregister", nil); err == nil {
-		t.Error("unregistered from nothing")
+	if err := none.do("cliUnregister", nil); err == nil || err.Error() != "Spicetify is not installed." {
+		t.Errorf("unregistered from nothing: %v", err)
+	}
+	if n := none.c.count("UnregisterExtension"); n != 0 {
+		t.Errorf("the job ran %d times", n)
 	}
 }
 
@@ -1688,5 +1697,53 @@ func TestCLITryAgainAfterAnUnregisterThatLeftNothingOnlyClearsTheFailure(t *test
 	r.a.wait()
 	if c.count("UnregisterExtension") != 0 || c.count("Apply") != 0 || c.count("Register") != 0 || r.state() == "failed" {
 		t.Errorf("calls %v state %q", c.calls, r.state())
+	}
+}
+
+func TestCLIViewSaysWhenTheUserDataFolderWouldStay(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		byUs     bool
+		dataKept bool
+		want     bool
+	}{
+		{"made by WoWify, data folder elsewhere", "managed", true, true, true},
+		{"made by WoWify, data folder deletable", "managed", true, false, false},
+		{"not made by WoWify", "managed", false, true, false},
+		{"external", "external", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeCLI{kind: tc.kind, version: "2.46.7", spotify: true, registered: true, dataKept: tc.dataKept}
+			r := newCLIRig(t, config.Config{SpicetifyByWoWify: tc.byUs}, c)
+			if got := r.cli().KeepsUserData; got != tc.want {
+				t.Errorf("KeepsUserData = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCLIFailedUnregisterDoesNotSayThatSpicetifyCouldNotBeRemoved(t *testing.T) {
+	for step, want := range map[spicetifycli.Step]string{
+		spicetifycli.StepDelete: "The WoWify extension could not be removed.",
+		spicetifycli.StepApply:  "Spicetify could not be applied to Spotify.",
+	} {
+		c := &fakeCLI{kind: "external", version: "2.46.1", spotify: true, registered: true,
+			err: &spicetifycli.JobError{Step: step, Err: errors.New("x")}}
+		r := newCLIRig(t, config.Config{}, c)
+		_ = r.do("cliUnregister", nil)
+		r.a.wait()
+		if v := r.cli(); v.State != "failed" || v.Error != want {
+			t.Errorf("%s: %+v", step, v)
+		}
+	}
+	// A failed removal of Spicetify itself keeps its own sentence.
+	c := managed()
+	c.err = &spicetifycli.JobError{Step: spicetifycli.StepDelete, Err: errors.New("x")}
+	r := newCLIRig(t, config.Config{}, c)
+	_ = r.do("cliRemove", nil)
+	r.a.wait()
+	if v := r.cli(); v.Error != "Spicetify could not be removed." {
+		t.Errorf("remove: %+v", v)
 	}
 }

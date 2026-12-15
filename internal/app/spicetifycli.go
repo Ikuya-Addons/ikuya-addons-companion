@@ -23,6 +23,9 @@ type SpicetifyCLI interface {
 	SpotifyInstalled() bool
 	// Registered reports whether Spicetify lists the WoWify extension.
 	Registered() bool
+	// UserDataKept reports whether removing the folders would leave Spicetify's
+	// user data folder in place. It runs no program.
+	UserDataKept() bool
 	// Latest returns the newest Spicetify release's version.
 	Latest(ctx context.Context) (version string, err error)
 	// Install downloads Spicetify, registers the extension and applies. fresh is
@@ -104,6 +107,9 @@ type CLIView struct {
 	// CanRemoveFolders is true when Remove would delete Spicetify's folders:
 	// the companion made the install.
 	CanRemoveFolders bool `json:"canRemoveFolders"`
+	// KeepsUserData is true when that removal would still leave the folder with
+	// the themes and extensions, because it is not one the companion may delete.
+	KeepsUserData bool `json:"keepsUserData"`
 	// Marketplace is true once Marketplace was installed from here during this run.
 	Marketplace bool `json:"marketplace"`
 	// Registered is true when Spicetify lists the WoWify extension.
@@ -149,6 +155,7 @@ type cliState struct {
 	version     string
 	spotifyApp  bool // a desktop Spotify exists
 	registered  bool
+	dataKept    bool // removing the folders would leave the user data folder
 	spotRunning bool // the Windows media session says Spotify runs
 	latest      string
 	latestAt    time.Time // not looked up before this
@@ -259,6 +266,7 @@ func (a *App) cliViewLocked(cfg config.Config, now time.Time) (CLIView, bool) {
 	v.Version, v.Latest = c.version, c.latest
 	v.External = c.kind == cliExternal
 	v.CanRemoveFolders = cfg.SpicetifyByWoWify && c.kind == cliManaged
+	v.KeepsUserData = v.CanRemoveFolders && c.dataKept
 	v.Marketplace = c.marketplace
 	v.Registered = c.registered
 	switch v.State {
@@ -288,6 +296,7 @@ type cliRead struct {
 	kind, version string
 	spotifyApp    bool
 	registered    bool
+	dataKept      bool
 }
 
 // readCLI reads what only the disk and Spicetify know. It runs inside refresh,
@@ -314,6 +323,7 @@ func (a *App) readCLI(now time.Time) cliRead {
 	r.spotifyApp = c.SpotifyInstalled()
 	if r.kind != "" {
 		r.registered = c.Registered()
+		r.dataKept = c.UserDataKept()
 	}
 	return r
 }
@@ -585,7 +595,10 @@ func (s cliSpec) working(step string) string {
 }
 
 // failureSentence is the fixed sentence for the step that failed.
-func failureSentence(step spicetifycli.Step) string {
+func failureSentence(kind cliJobKind, step spicetifycli.Step) string {
+	if kind == cliJobUnregister && step == spicetifycli.StepDelete {
+		return "The WoWify extension could not be removed."
+	}
 	switch step {
 	case spicetifycli.StepDownload:
 		return "Spicetify could not be downloaded."
@@ -666,7 +679,7 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 		var lines []string
 		if je, ok := errors.AsType[*spicetifycli.JobError](r.err); ok {
 			step, lines = je.Step, je.Lines
-			text = failureSentence(je.Step)
+			text = failureSentence(spec.kind, je.Step)
 		}
 		if errors.Is(r.err, context.DeadlineExceeded) {
 			text = msgCLITimeout

@@ -693,7 +693,7 @@
 
   function cliOf(s) {
     var c = s.spotify && s.spotify.cli;
-    return c || { state: '', version: '', latest: '', external: false, step: '', error: '', lines: [], canRemoveFolders: false, marketplace: false, registered: false };
+    return c || { state: '', version: '', latest: '', external: false, step: '', error: '', lines: [], canRemoveFolders: false, keepsUserData: false, marketplace: false, registered: false };
   }
 
   function renderTools(s) {
@@ -784,7 +784,10 @@
 
   function renderRemoveTerms(c) {
     var items = ['Spotify is put back to how it was.', 'Spotify restarts.'];
-    if (c.canRemoveFolders) {
+    if (c.canRemoveFolders && c.keepsUserData) {
+      items.push("Spicetify's own folder is deleted.");
+      items.push('The folder with your themes and extensions stays; the WoWify extension is removed from it.');
+    } else if (c.canRemoveFolders) {
       items.push("Spicetify's folders are deleted, and any themes and extensions in them go too.");
     } else {
       items.push('The WoWify extension is removed.');

@@ -328,7 +328,7 @@ func (a *App) refreshWith(cli bool) {
 	if rd.read {
 		c := &a.cli
 		c.known, c.forceRead, c.pageRead, c.readAt, c.fp = true, false, false, now, rd.fp
-		c.kind, c.version, c.spotifyApp, c.registered = rd.kind, rd.version, rd.spotifyApp, rd.registered
+		c.kind, c.version, c.spotifyApp, c.registered, c.dataKept = rd.kind, rd.version, rd.spotifyApp, rd.registered, rd.dataKept
 	}
 	if cli && a.d.CLI != nil && spiceOn {
 		a.cli.spotRunning = running

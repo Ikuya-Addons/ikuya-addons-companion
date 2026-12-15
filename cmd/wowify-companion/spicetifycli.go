@@ -93,6 +93,12 @@ func (c *spicetifyCLI) Registered() bool {
 	return spicetifycli.Registered(ctx, c.runner, in.Exe)
 }
 
+// UserDataKept says whether removing the folders would leave the user data
+// folder. It reads the environment only and runs no program.
+func (c *spicetifyCLI) UserDataKept() bool {
+	return spicetifycli.UserDataKept(spicetifycli.Locate(), os.Getenv("APPDATA"), os.Getenv("SPICETIFY_CONFIG"))
+}
+
 // Fingerprint looks only at the disk, never runs a program: which Spicetify
 // is found, its program's size and time, Spicetify's configuration file, the
 // WoWify extension file and whether a Spotify is installed. It changes when
