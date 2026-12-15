@@ -44,7 +44,7 @@
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen' },
-      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
+      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '' },
       direct: { state: 'off', error: '', autoReopen: true },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
         redirectUri: 'http://127.0.0.1:47620/callback', yielding: false },
@@ -807,9 +807,13 @@
 
     var confirm = $('upd-confirm');
     show(confirm, !!u.needsConfirm);
-    setText(confirm, u.needsConfirm
-      ? 'The game is linked. The player shows "not connected" for a few seconds, and you will need to type /reload afterwards. Press Update now again to go on.'
-      : '');
+    // What updating interrupts: the game's link, an attached Spotify, or both.
+    var warn = [];
+    if (u.needsConfirm && (s.linked || !u.confirmNote)) {
+      warn.push('The game is linked. The player shows "not connected" for a few seconds, and you will need to type /reload afterwards.');
+    }
+    if (u.needsConfirm && u.confirmNote) { warn.push(u.confirmNote); }
+    setText(confirm, u.needsConfirm ? warn.join(' ') + ' Press Update now again to go on.' : '');
 
     var meter = $('upd-meter');
     var progress = state === 'downloading' || state === 'installing';
