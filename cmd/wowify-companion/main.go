@@ -108,10 +108,13 @@ func run() int {
 		cfg = config.Config{}
 	}
 	store := config.NewStore(cfgPath, cfg)
-	// Before the link, the account and the engine read the mode.
-	migrateSpotifyMode(store, func(id string) bool {
-		return spotifyapi.NewTokenSource(spotifyapi.Default(), id, secret.System(), time.Now).SignedIn()
-	}, logger)
+	// Before the link, the account and the engine read the mode. Settings that
+	// could not be read are left alone: saving now would replace them.
+	if err == nil {
+		migrateSpotifyMode(store, func(id string) bool {
+			return spotifyapi.NewTokenSource(spotifyapi.Default(), id, secret.System(), time.Now).SignedIn()
+		}, logger)
+	}
 
 	// 5. the link engine, rebuilt by Restart when the settings change
 	var traceLog func(string, ...any)
