@@ -120,6 +120,9 @@ func enumProc(hwnd uintptr, _ uintptr) (ret uintptr) {
 	if ok, _, _ := syscall.SyscallN(procGetClientRect.Addr(), hwnd, uintptr(unsafe.Pointer(rc))); ok == 0 {
 		return 1
 	}
+	// ClientToScreen adds the window's origin to what the point already holds,
+	// and the point is reused: it must start at the client area's own origin.
+	*pt = point{}
 	if ok, _, _ := syscall.SyscallN(procClientToScreen.Addr(), hwnd, uintptr(unsafe.Pointer(pt))); ok == 0 {
 		return 1
 	}
