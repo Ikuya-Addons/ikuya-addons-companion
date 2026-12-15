@@ -100,7 +100,7 @@ func (a *App) Tick() {
 	if a.d.WindowOpen() {
 		every = refreshOpen
 	}
-	doRefresh := !a.refreshing && now.Sub(a.refreshedAt) >= every
+	doRefresh := !a.refreshing && (now.Sub(a.refreshedAt) >= every || a.cli.forceRead)
 	if doRefresh {
 		a.refreshing = true
 	}
@@ -169,6 +169,7 @@ func (a *App) Tick() {
 	case doCheck:
 		_ = a.startCheck(false)
 	}
+	a.cliTick(cfg, now)
 }
 
 // trim says a download is over, so its memory can be returned to the system.
@@ -237,8 +238,9 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 		}
 	}
 	a.mu.Unlock()
+	a.cliCheckLatest() // the release check of Spicetify rides on this one
 	if notifyVersion != "" {
-		a.d.Notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.")
+		a.notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.")
 		// Fails quietly: the worst case is one more notification next start.
 		_, _ = a.d.Store.Update(func(c *config.Config) { c.NotifiedVersion = notifyVersion })
 	}
@@ -289,6 +291,11 @@ func (a *App) beginUpdate(retry bool) error {
 	return a.begin(func() error {
 		if !a.canUpdateLocked(retry) {
 			return errors.New("there is no update to install")
+		}
+		// Installing Spicetify, updating it and applying it all run for minutes and
+		// change the Spotify app; the companion does not replace itself meanwhile.
+		if a.cli.job {
+			return errors.New(msgCLIBusy)
 		}
 		a.upd.state = updDownloading
 		a.upd.done, a.upd.total, a.upd.err = 0, 0, ""

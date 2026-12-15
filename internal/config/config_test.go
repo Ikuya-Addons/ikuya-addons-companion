@@ -163,3 +163,36 @@ func TestDirectSettingsDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %+v err=%v", got, err)
 	}
 }
+
+func TestSpicetifyInstallSettingsDefaultsAndRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	// A config written by an older version has none of the keys.
+	write(t, p, []byte(`{"wowDir":"x"}`))
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Notifications() || c.SpicetifyAutoUpdate || c.SpicetifyByWoWify || c.SpicetifySeenConnected || c.SpicetifyNotifiedVersion != "" {
+		t.Fatalf("older config: %+v", c)
+	}
+	c.NotificationsOff, c.SpicetifyAutoUpdate, c.SpicetifyByWoWify = true, true, true
+	c.SpicetifySeenConnected, c.SpicetifyNotifiedVersion = true, "2.46.7"
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"notificationsOff": true`, `"spicetifyAutoUpdate": true`, `"spicetifyByWoWify": true`,
+		`"spicetifySeenConnected": true`, `"spicetifyNotifiedVersion": "2.46.7"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("file lacks %s: %s", key, b)
+		}
+	}
+	got, err := Load(p)
+	if err != nil || got.Notifications() || !got.SpicetifyAutoUpdate || !got.SpicetifyByWoWify ||
+		!got.SpicetifySeenConnected || got.SpicetifyNotifiedVersion != "2.46.7" {
+		t.Fatalf("round trip: %+v err=%v", got, err)
+	}
+}

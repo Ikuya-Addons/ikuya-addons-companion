@@ -54,7 +54,27 @@ type Config struct {
 	// so that a config without the key means "reopen automatically". See
 	// DirectAutoReopen.
 	SpotifyDirectNoAutoReopen bool `json:"spotifyDirectNoAutoReopen"`
+	// NotificationsOff is the opposite of the setting the player sees, so that a
+	// config without the key means "send Windows notifications". See
+	// Notifications.
+	NotificationsOff bool `json:"notificationsOff"`
+	// SpicetifyAutoUpdate lets the companion update or re-apply Spicetify by
+	// itself while nothing is playing. Off by default.
+	SpicetifyAutoUpdate bool `json:"spicetifyAutoUpdate"`
+	// SpicetifyByWoWify records that the companion installed Spicetify into a
+	// folder that held none, which is what allows Remove to delete the folders.
+	SpicetifyByWoWify bool `json:"spicetifyByWoWify"`
+	// SpicetifySeenConnected records that the Spicetify extension connected at
+	// some time since the companion last applied or removed Spicetify.
+	SpicetifySeenConnected bool `json:"spicetifySeenConnected"`
+	// SpicetifyNotifiedVersion is the Spicetify release the player was last told
+	// about by a notification.
+	SpicetifyNotifiedVersion string `json:"spicetifyNotifiedVersion"`
 }
+
+// Notifications reports whether the companion may send Windows notifications.
+// On unless the player turned it off.
+func (c Config) Notifications() bool { return !c.NotificationsOff }
 
 // DirectAutoReopen reports whether the companion may restart Spotify by itself
 // when a Spotify it did not start is running and nothing is playing. On unless

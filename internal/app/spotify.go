@@ -51,6 +51,8 @@ type SpotifyView struct {
 	Found          bool     `json:"found"`
 	Commands       []string `json:"commands"`
 	RemoveCommands []string `json:"removeCommands"`
+	// CLI is Spicetify itself: whether it is installed, its version and its jobs.
+	CLI CLIView `json:"cli"`
 }
 
 // spotifyView builds the view from cached disk flags and a status read

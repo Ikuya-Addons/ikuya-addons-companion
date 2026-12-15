@@ -160,6 +160,7 @@ func run() int {
 		}
 		return openFile(logPath)
 	}
+	cli := newSpicetifyCLI(cfgPath)
 	swapper := update.Swapper{}
 	client := &update.Client{}
 	a := app.New(app.Deps{
@@ -204,14 +205,17 @@ func run() int {
 			}
 			return os.MkdirTemp(dir, "update-")
 		},
-		RemoveAll: os.RemoveAll,
-		Log:       logger,
-		Spotify:   spot,
-		Account:   acct,
-		Direct:    direct,
-		Playing:   direct.Playing,
-		OpenURL:   openSpotifyPage,
-		Trim:      trim,
+		RemoveAll:         os.RemoveAll,
+		Log:               logger,
+		Spotify:           spot,
+		Account:           acct,
+		Direct:            direct,
+		Playing:           direct.Playing,
+		CLI:               cli,
+		PlayingKnown:      playingKnown(direct, spot),
+		SpotifyAppRunning: direct.spotifyAppRunning,
+		OpenURL:           openSpotifyPage,
+		Trim:              trim,
 	})
 	acct.SetOnChange(a.Refresh)
 	op.model = appModel{a}
@@ -252,6 +256,7 @@ func run() int {
 	shutdown := func() {
 		shutdownOnce.Do(func() {
 			op.Close()
+			a.Close() // a Spicetify job stops waiting; Spicetify finishes by itself
 			close(tickStop)
 			<-tickDone
 			ui.Close()
@@ -311,7 +316,9 @@ func run() int {
 	}
 	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnReady: func() {
 		if *updated {
-			tray.Notify(updatedNotice(version.String(), *restartGame, *addonUpdated))
+			if store.Get().Notifications() {
+				tray.Notify(updatedNotice(version.String(), *restartGame, *addonUpdated))
+			}
 		}
 		a.StartDirect() // the window and the tray exist now
 	}, OnActivate: func() {

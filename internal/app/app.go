@@ -63,6 +63,17 @@ type Deps struct {
 	Account SpotifyAccount
 	// Direct is the optional direct Spotify connection. Nil means absent.
 	Direct DirectLink
+	// CLI is the optional means to install, update, re-apply and remove the
+	// Spicetify program. Nil means the feature is absent.
+	CLI SpicetifyCLI
+	// PlayingKnown reports whether any music source is playing and whether that
+	// answer is positive evidence: known is false when the state cannot be told
+	// or the sources disagree. It may block, so it is only called on workers.
+	// Nil means never known, so nothing automatic runs.
+	PlayingKnown func() (playing, known bool)
+	// SpotifyAppRunning reports whether the Windows media session says the
+	// Spotify app is running. It must be cheap. Nil means no.
+	SpotifyAppRunning func() bool
 	// Playing reports whether any music source is playing. It may block, so it
 	// is only called on workers. Nil means unknown, which counts as not
 	// playing.
@@ -111,6 +122,10 @@ type Snapshot struct {
 		Capture    string `json:"capture"`
 		// OnlineLyrics lets the companion look lyrics up on lrclib.net.
 		OnlineLyrics bool `json:"onlineLyrics"`
+		// Notifications is whether Windows notifications are sent.
+		Notifications bool `json:"notifications"`
+		// SpicetifyAutoUpdate lets Spicetify be updated while nothing plays.
+		SpicetifyAutoUpdate bool `json:"spicetifyAutoUpdate"`
 	} `json:"settings"`
 	Update struct {
 		State        UpdateState `json:"state"`
@@ -129,6 +144,9 @@ type Snapshot struct {
 	Direct  DirectView  `json:"direct"`
 	Account AccountView `json:"account"`
 	Toast   *Toast      `json:"toast"`
+	// ToolsMark is true while the Tools tab has something to say: Spicetify
+	// needs applying again, or has an update that the player has to start.
+	ToolsMark bool `json:"toolsMark"`
 }
 
 const (
@@ -172,6 +190,8 @@ type App struct {
 	savingSetup bool
 	// Spicetify's folder and extension file, read by refresh.
 	spotFound, spotInstalled, spotCurrent bool
+	// Spicetify itself: what refresh read and what its jobs are doing.
+	cli cliState
 
 	page         string
 	folderErr    string
@@ -250,7 +270,10 @@ func New(d Deps) *App {
 	a := &App{d: d}
 	a.upd.state = updIdle
 	a.startSpotify()
-	a.refresh()
+	// Spicetify's own state is read by the first tick, not here, because it
+	// runs a program.
+	a.refreshWith(false)
+	a.cli.forceRead = a.d.CLI != nil
 	return a
 }
 
@@ -259,7 +282,10 @@ func (a *App) wait() { a.wg.Wait() }
 
 // refresh re-reads the game folder, the addon folder and the autostart value.
 // It does I/O, so it never runs under mu.
-func (a *App) refresh() {
+func (a *App) refresh() { a.refreshWith(true) }
+
+// refreshWith is refresh; cli says whether Spicetify itself may be read too.
+func (a *App) refreshWith(cli bool) {
 	a.refreshMu.Lock()
 	defer a.refreshMu.Unlock()
 	cfg := a.d.Store.Get()
@@ -283,7 +309,21 @@ func (a *App) refresh() {
 		present, current = l.Installed()
 	}
 	now := a.d.Now()
+	var kind, ver string
+	var haveApp, reg, read, running bool
+	if cli && a.d.CLI != nil {
+		kind, ver, haveApp, reg, read = a.readCLI(now)
+		running = a.d.SpotifyAppRunning != nil && a.d.SpotifyAppRunning()
+	}
 	a.mu.Lock()
+	if read {
+		c := &a.cli
+		c.known, c.forceRead, c.readAt = true, false, now
+		c.kind, c.version, c.spotifyApp, c.registered = kind, ver, haveApp, reg
+	}
+	if cli && a.d.CLI != nil {
+		a.cli.spotRunning = running
+	}
 	a.spotFound, a.spotInstalled, a.spotCurrent = found, present, current
 	a.root, a.rootOK, a.addonDir, a.ast = root, ok, dir, st
 	if onErr == nil {
@@ -358,6 +398,8 @@ func (a *App) Snapshot() Snapshot {
 	s.Settings.Autostart = a.autostart
 	s.Settings.AutoUpdate = cfg.AutoUpdate
 	s.Settings.OnlineLyrics = cfg.OnlineLyrics
+	s.Settings.Notifications = cfg.Notifications()
+	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
 	if cfg.CaptureMethod == capturePrintWin {
@@ -380,6 +422,7 @@ func (a *App) Snapshot() Snapshot {
 	}
 
 	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
+	s.Spotify.CLI, s.ToolsMark = a.cliViewLocked(cfg, a.d.Now())
 	s.Direct = direct
 	s.Account = accountView(acc, cfg, spotSt, spotRunning)
 	s.Account.Yielding = s.Account.Yielding || direct.State == directConnected
@@ -520,6 +563,12 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return err
 	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
+	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRetry":
+		return a.doCLI(action, arg)
+	case "setNotifications":
+		return a.setNotifications(arg)
+	case "setSpicetifyAutoUpdate":
+		return a.setSpicetifyAutoUpdate(arg)
 	case "setSpotifyDirect", "directReopen", "setSpotifyDirectAutoReopen":
 		return a.doDirect(action, arg)
 	case "accountBegin", "accountCancel", "accountDisconnect", "accountFollow", "accountOpenDeveloperSite":
@@ -543,13 +592,16 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		if err := json.Unmarshal(arg, &p); err != nil {
 			return errors.New("showPage needs a page name")
 		}
-		if p != "settings" && p != "updates" && p != "setup" {
+		if p != "settings" && p != "tools" && p != "updates" && p != "setup" {
 			return fmt.Errorf("unknown page %q", p)
 		}
 		a.mu.Lock()
 		a.page = p
 		a.upd.needsConfirm = false
 		a.mu.Unlock()
+		if p == "settings" || p == "tools" {
+			a.cliCheckLatest() // the pages that show what Spicetify has
+		}
 		return nil
 	case "openLog":
 		return a.d.OpenLog()
