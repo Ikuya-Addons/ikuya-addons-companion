@@ -42,8 +42,12 @@
       linked: true, linkHint: '',
       spotify: { enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
-        removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
-      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen' },
+        removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'],
+        cli: { state: 'installed', version: '2.46.7', latest: '2.46.7', external: false, step: '', error: '', lines: [],
+          canRemoveFolders: true, marketplace: false } },
+      toolsMark: false,
+      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
+        notifications: true, spicetifyAutoUpdate: false },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '' },
       direct: { state: 'off', error: '', autoReopen: true },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
@@ -58,6 +62,17 @@
   function fixture(name) {
     var s = baseSnapshot();
     switch (name) {
+      case 'cli-none': s.page = 'tools'; s.spotify.cli.state = 'notInstalled'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; break;
+      case 'cli-working': s.page = 'tools'; s.spotify.cli.state = 'working'; s.spotify.cli.step = 'Installing Spicetify: setting up'; break;
+      case 'cli-failed': s.page = 'tools'; s.spotify.cli.state = 'failed'; s.spotify.cli.error = 'Spicetify could not be applied to Spotify.';
+        s.spotify.cli.lines = ['error  Spotify version 1.2.99 is not supported by this Spicetify', 'warning  backup is out of date', 'Run "spicetify restore backup apply" to continue.'];
+        break;
+      case 'cli-update': s.page = 'tools'; s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.toolsMark = true; break;
+      case 'cli-needsapply': s.page = 'tools'; s.spotify.cli.state = 'needsApply'; s.toolsMark = true; break;
+      case 'cli-installed': s.page = 'tools'; break;
+      case 'cli-nospotify': s.page = 'tools'; s.spotify.cli.state = 'noSpotify'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; break;
+      case 'cli-external': s.page = 'tools'; s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.spotify.cli.external = true;
+        s.spotify.cli.canRemoveFolders = false; s.spotify.enabled = true; s.spotify.state = 'waiting'; s.spotify.installed = true; s.spotify.current = true; break;
       case 'direct-off': break;
       case 'direct-starting': s.direct.state = 'starting'; break;
       case 'direct-signin': s.direct.state = 'starting'; s.direct.error = 'Sign in to Spotify to finish connecting.'; break;
@@ -179,10 +194,24 @@
     if (action === 'setAutostart') { s.settings.autostart = !!arg; }
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
+    if (action === 'setNotifications') { s.settings.notifications = !!arg; }
+    if (action === 'setSpicetifyAutoUpdate') { s.settings.spicetifyAutoUpdate = !!arg; }
+    fixtureCLI(s, action, arg);
     fixtureSpotify(s.spotify, action, arg);
     fixtureDirect(s.direct, action, arg);
     fixtureAccount(s.account, action, arg);
     render(s);
+  }
+
+  // Just enough of the Go side's behaviour to click through the Tools page; every job ends at once.
+  function fixtureCLI(s, action, arg) {
+    var c = s.spotify.cli;
+    if (action === 'cliInstall') { c.state = 'installed'; c.version = '2.46.7'; c.latest = '2.46.7'; c.canRemoveFolders = true; c.marketplace = !!(arg && arg.marketplace); }
+    if (action === 'cliUpdate') { c.state = 'installed'; c.version = c.latest; }
+    if (action === 'cliApply' || action === 'cliRetry') { c.state = 'installed'; c.error = ''; c.lines = []; }
+    if (action === 'cliMarketplace') { c.marketplace = true; }
+    if (action === 'cliRemove') { c.state = 'notInstalled'; c.version = ''; c.marketplace = false; c.external = false; c.lines = c.canRemoveFolders ? [] : ['Left in place: C:\\Users\\player\\AppData\\Local\\spicetify']; }
+    if (action.indexOf('cli') === 0) { s.toolsMark = c.state === 'needsApply' || (c.state === 'updateAvailable' && !s.settings.spicetifyAutoUpdate && !c.external); }
   }
 
   function fixtureAccount(a, action, arg) {
@@ -287,6 +316,7 @@
       else { navs[i].removeAttribute('aria-current'); }
     }
     show($('upd-mark'), s.update.state === 'available');
+    show($('tools-mark'), !!s.toolsMark);
 
     var sections = document.querySelectorAll('.sect[data-page]');
     for (var j = 0; j < sections.length; j++) {
@@ -306,9 +336,11 @@
     }
     placeNavBar();
 
+    if (page !== 'tools') { cliAsk = ''; }
     renderSetup(s);
     renderSettings(s);
     renderSpotify(s);
+    renderTools(s);
     renderAccount(s);
     renderWalk(s);
     renderUpdates(s);
@@ -381,6 +413,7 @@
     $('set-autostart').checked = !!s.settings.autostart;
     $('set-autoupdate').checked = !!s.settings.autoUpdate;
     $('set-lyrics').checked = !!s.settings.onlineLyrics;
+    $('set-notifications').checked = s.settings.notifications !== false;
     markChoice($('appearance-choice'), s.settings.appearance);
   }
 
@@ -467,7 +500,8 @@
     }
     show($('spot-cmds'), !!cmds);
     setText($('spot-cmds-lead'), lead);
-    renderCommands(cmds || []);
+    renderCommands($('spot-cmds-list'), cmds || []);
+    show($('spot-tools'), state === 'notFound');
 
     var canInstall = sp.found && (state === 'notInstalled' || outdated);
     var btn = $('spot-install');
@@ -478,8 +512,7 @@
   }
 
   // One row per command: the text, then a Copy button. Rebuilt only when the commands change.
-  function renderCommands(cmds) {
-    var list = $('spot-cmds-list');
+  function renderCommands(list, cmds) {
     var key = cmds.join('\n');
     if (list.getAttribute('data-cmds') === key) { return; }
     list.setAttribute('data-cmds', key);
@@ -532,6 +565,173 @@
     for (var i = 0; i < bs.length; i++) {
       bs[i].setAttribute('aria-pressed', bs[i].getAttribute('data-value') === value ? 'true' : 'false');
     }
+  }
+
+  // ---- tools: Spicetify itself ----
+
+  var cliAsk = '';          // 'install' or 'remove' while the page is asking first
+
+  function cliOf(s) {
+    var c = s.spotify && s.spotify.cli;
+    return c || { state: '', version: '', latest: '', external: false, step: '', error: '', lines: [], canRemoveFolders: false, marketplace: false };
+  }
+
+  function renderTools(s) {
+    $('set-cli-auto').checked = !!s.settings.spicetifyAutoUpdate;
+    var c = cliOf(s), sp = s.spotify || {};
+    var st = c.state;
+    var present = st === 'installed' || st === 'updateAvailable' || st === 'needsApply';
+    // An answer the player was asked for no longer applies once the state moved.
+    if ((cliAsk === 'install' && st !== 'notInstalled') || (cliAsk === 'remove' && !present)) { cliAsk = ''; }
+
+    var line = '', sub = [];
+    switch (st) {
+      case 'noSpotify': line = 'Install the Spotify desktop app first.'; break;
+      case 'working': line = c.step || 'Working.'; break;
+      case 'failed': line = c.error || 'Something went wrong.'; break;
+      case 'notInstalled': line = 'Spicetify is not installed.'; break;
+      case 'needsApply':
+        line = 'Spotify was updated and Spicetify needs applying again.';
+        if (c.version) { sub.push('You have Spicetify ' + c.version + '.'); }
+        break;
+      case 'updateAvailable':
+        line = c.latest && c.version ? 'Spicetify ' + c.latest + ' is available (you have ' + c.version + ').' : 'A newer Spicetify is available.';
+        if (c.external) { sub.push('Update it with the tool you installed it with.'); }
+        break;
+      case 'installed': line = c.version ? 'Spicetify ' + c.version + ' is installed.' : 'Spicetify is installed.'; break;
+      default: line = 'Looking for Spicetify.';
+    }
+    if (present && c.marketplace) { sub.push('Marketplace is installed.'); }
+    setText($('cli-line'), line);
+    setText($('cli-sub'), sub.join(' '));
+    show($('cli-meter'), st === 'working');
+
+    // What Spicetify printed is shown as it is; a note about folders left behind is plain text.
+    var lines = c.lines || [];
+    var trace = $('cli-trace');
+    show(trace, st === 'failed' && lines.length > 0);
+    setText(trace, st === 'failed' ? lines.join('\n') : '');
+    var left = $('cli-left');
+    var keep = st === 'failed' ? [] : lines;
+    show(left, keep.length > 0);
+    var leftKey = keep.join('\n');
+    if (left.getAttribute('data-lines') !== leftKey) {
+      left.setAttribute('data-lines', leftKey);
+      left.textContent = '';
+      keep.forEach(function (t) {
+        var li = document.createElement('li');
+        li.textContent = t;
+        left.appendChild(li);
+      });
+    }
+
+    show($('cli-ask-install'), cliAsk === 'install');
+    show($('cli-ask-remove'), cliAsk === 'remove');
+    if (cliAsk === 'remove') { renderRemoveTerms(c); }
+
+    var cmds = null, lead = '';
+    if (st === 'failed') {
+      cmds = sp.commands;
+      lead = 'To do it yourself, run these two commands and restart Spotify:';
+    } else if (c.external && sp.state && sp.state !== 'off' && sp.installed && sp.state !== 'connected') {
+      cmds = sp.commands;
+      lead = 'Then run these two commands and restart Spotify:';
+    }
+    show($('cli-cmds'), !!cmds && !cliAsk);
+    setText($('cli-cmds-lead'), lead);
+    renderCommands($('cli-cmds-list'), cmds || []);
+
+    var primary = $('cli-primary');
+    var act = '', label = '';
+    if (st === 'notInstalled') { act = 'install'; label = 'Install Spicetify'; }
+    else if (st === 'needsApply') { act = 'apply'; label = 'Apply again'; }
+    else if (st === 'updateAvailable' && !c.external) { act = 'update'; label = 'Update'; }
+    else if (st === 'failed') { act = 'retry'; label = 'Try again'; }
+    show(primary, act !== '');
+    primary.setAttribute('data-act', act);
+    setText(primary, label);
+    show($('cli-marketplace'), (st === 'installed' || st === 'updateAvailable') && !c.marketplace);
+    show($('cli-remove'), present);
+    show($('cli-acts'), !cliAsk);
+
+    var pointer = present && !sp.enabled && !cliAsk;
+    show($('cli-use'), pointer);
+    show($('cli-use-go'), pointer);
+  }
+
+  function renderRemoveTerms(c) {
+    var items = ['Spotify is put back as it was.', 'Spotify restarts.'];
+    if (c.canRemoveFolders) {
+      items.push('Spicetify and its folders are deleted, including any themes and extensions in them.');
+    } else if (c.external) {
+      items.push('Spicetify itself stays installed, with its folders and any themes and extensions in them. Only the WoWify extension is taken out.');
+    } else {
+      items.push("Spicetify's folders are kept, with any themes and extensions in them. Only the WoWify extension is taken out.");
+    }
+    var list = $('cli-remove-terms');
+    var key = items.join('\n');
+    if (list.getAttribute('data-items') === key) { return; }
+    list.setAttribute('data-items', key);
+    list.textContent = '';
+    items.forEach(function (t) {
+      var li = document.createElement('li');
+      li.textContent = t;
+      list.appendChild(li);
+    });
+  }
+
+  function openCliAsk(kind) {
+    cliAsk = kind;
+    if (kind === 'install') { $('cli-mkt-tick').checked = false; }
+    if (last) { renderTools(last); }
+    $(kind === 'install' ? 'cli-ask-install-title' : 'cli-ask-remove-title').focus();
+  }
+
+  function closeCliAsk(back) {
+    cliAsk = '';
+    if (last) { renderTools(last); }
+    if (back) { var b = $(back); if (!b.hidden) { b.focus(); } }
+  }
+
+  // After the player agrees, focus moves to the state line, which is announced as it changes.
+  function confirmCliAsk(action, arg) {
+    cliAsk = '';
+    send(action, arg);
+    if (last) { renderTools(last); }
+    $('cli-line').focus();
+  }
+
+  function wireTools() {
+    $('cli-primary').addEventListener('click', function () {
+      var act = $('cli-primary').getAttribute('data-act');
+      if (act === 'install') { openCliAsk('install'); }
+      else if (act === 'apply') { send('cliApply'); }
+      else if (act === 'update') { send('cliUpdate'); }
+      else if (act === 'retry') { send('cliRetry'); }
+    });
+    $('cli-marketplace').addEventListener('click', function () { send('cliMarketplace'); });
+    $('cli-remove').addEventListener('click', function () { openCliAsk('remove'); });
+    $('cli-install-yes').addEventListener('click', function () {
+      confirmCliAsk('cliInstall', { marketplace: $('cli-mkt-tick').checked });
+    });
+    $('cli-install-no').addEventListener('click', function () { closeCliAsk('cli-primary'); });
+    $('cli-remove-yes').addEventListener('click', function () { confirmCliAsk('cliRemove'); });
+    $('cli-remove-no').addEventListener('click', function () { closeCliAsk('cli-remove'); });
+    $('cli-use-go').addEventListener('click', function () { send('showPage', 'settings'); });
+    $('spot-tools').addEventListener('click', function () { send('showPage', 'tools'); });
+    $('set-cli-auto').addEventListener('change', function (e) { send('setSpicetifyAutoUpdate', e.target.checked); });
+    $('set-notifications').addEventListener('change', function (e) { send('setNotifications', e.target.checked); });
+    // Escape cancels the question; Enter on the panel itself (not on a button) does nothing.
+    document.addEventListener('keydown', function (e) {
+      if (!cliAsk) { return; }
+      if (e.key === 'Escape') { e.preventDefault(); closeCliAsk(cliAsk === 'install' ? 'cli-primary' : 'cli-remove'); }
+    });
+    ['cli-ask-install', 'cli-ask-remove'].forEach(function (id) {
+      $(id).addEventListener('keydown', function (e) {
+        var t = e.target;
+        if (e.key === 'Enter' && !(t && t.tagName === 'BUTTON')) { e.preventDefault(); }
+      });
+    });
   }
 
   // ---- the Spotify account: the settings entry and the walkthrough ----
@@ -980,6 +1180,7 @@
       if (last && last.update.pageUrl) { send('openExternal', last.update.pageUrl); }
     });
 
+    wireTools();
     wireWalk();
     $('open-notices').addEventListener('click', function () { notices = true; if (last) { render(last); } $('close-notices').focus(); });
     $('close-notices').addEventListener('click', closeNotices);

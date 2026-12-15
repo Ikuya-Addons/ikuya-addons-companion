@@ -21,6 +21,7 @@
   <div class="page" id="page">
     <nav id="nav" aria-label="Pages" hidden>
       <button type="button" class="navbtn" data-page="settings">Settings</button>
+      <button type="button" class="navbtn" data-page="tools">Tools<sup id="tools-mark" hidden>1</sup></button>
       <button type="button" class="navbtn" data-page="updates">Updates<sup id="upd-mark" hidden>1</sup></button>
       <button type="button" class="navbtn" data-page="setup">Setup</button>
     </nav>
@@ -99,6 +100,11 @@
           <div class="ctl"><input class="box" type="checkbox" id="set-lyrics"></div>
         </div>
         <div>
+          <dt><label for="set-notifications">Windows notifications</label></dt>
+          <dd>Updates and other things WoWify wants you to know when its window is closed.</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-notifications"></div>
+        </div>
+        <div>
           <dt id="appearance-label">Appearance</dt>
           <div class="ctl">
             <div class="choice" role="group" aria-labelledby="appearance-label" id="appearance-choice">
@@ -161,6 +167,7 @@
           <button class="btn go" id="spot-install" type="button">Install extension</button>
           <button class="text" id="spot-remove" type="button">Remove extension</button>
           <button class="text" id="spot-forget" type="button">Forget the extension</button>
+          <button class="text" id="spot-tools" type="button">Open Tools</button>
         </div>
       </div>
       <dl class="set" id="acct-set">
@@ -182,6 +189,60 @@
       </dl>
       <p class="spotline quiet" id="acct-yield" hidden>A fuller Spotify connection is being used.</p>
       <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
+    </section>
+
+    <section id="p-tools" class="sect" data-page="tools" hidden>
+      <h2 class="subhead display" id="cli-title">Spicetify</h2>
+      <div class="spotbody" id="cli-body">
+        <p class="spotline strong" id="cli-line" tabindex="-1" aria-live="polite"></p>
+        <p class="spotline" id="cli-sub"></p>
+        <div class="meter" id="cli-meter" role="progressbar" aria-label="Spicetify progress" data-busy hidden><i></i></div>
+        <pre class="trace" id="cli-trace" aria-label="What Spicetify printed" hidden></pre>
+        <ul class="terms" id="cli-left" hidden></ul>
+
+        <div class="ask" id="cli-ask-install" role="group" aria-labelledby="cli-ask-install-title" hidden>
+          <h3 class="askhead" id="cli-ask-install-title" tabindex="-1">Install Spicetify?</h3>
+          <ul class="terms">
+            <li>Spicetify is downloaded from its GitHub releases (github.com/spicetify/cli).</li>
+            <li>It modifies the Spotify app, which Spotify's terms do not allow.</li>
+            <li>Spotify will close and reopen.</li>
+            <li>If Spotify is a fresh install, open it and stay signed in for a minute first.</li>
+          </ul>
+          <label class="tick"><input class="box" type="checkbox" id="cli-mkt-tick"><span>Also install Spicetify Marketplace (themes and extensions)</span></label>
+          <div class="spotacts">
+            <button class="btn go" id="cli-install-yes" type="button">Install</button>
+            <button class="text" id="cli-install-no" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div class="ask" id="cli-ask-remove" role="group" aria-labelledby="cli-ask-remove-title" hidden>
+          <h3 class="askhead" id="cli-ask-remove-title" tabindex="-1">Remove Spicetify?</h3>
+          <ul class="terms" id="cli-remove-terms"></ul>
+          <div class="spotacts">
+            <button class="btn go" id="cli-remove-yes" type="button">Remove</button>
+            <button class="text" id="cli-remove-no" type="button">Cancel</button>
+          </div>
+        </div>
+
+        <div id="cli-cmds" hidden>
+          <p class="spotline" id="cli-cmds-lead"></p>
+          <ul class="cmds" id="cli-cmds-list"></ul>
+        </div>
+        <div class="spotacts" id="cli-acts">
+          <button class="btn go" id="cli-primary" type="button">Install Spicetify</button>
+          <button class="text" id="cli-marketplace" type="button">Install Marketplace</button>
+          <button class="text quiet" id="cli-remove" type="button">Remove Spicetify</button>
+        </div>
+        <p class="spotline" id="cli-use" hidden>To use it with WoWify, turn on Connect to Spotify through Spicetify in Settings.</p>
+        <button class="text" id="cli-use-go" type="button" hidden>Open Settings</button>
+      </div>
+      <dl class="set">
+        <div>
+          <dt><label for="set-cli-auto">Update Spicetify automatically</label></dt>
+          <dd>Spotify restarts when it updates. WoWify waits until nothing is playing.</dd>
+          <div class="ctl"><input class="box" type="checkbox" id="set-cli-auto"></div>
+        </div>
+      </dl>
     </section>
 
     <section id="p-updates" class="sect" data-page="updates" hidden>
