@@ -21,7 +21,7 @@
   <div class="page" id="page">
     <nav id="nav" aria-label="Pages" hidden>
       <button type="button" class="navbtn" data-page="settings">Settings</button>
-      <button type="button" class="navbtn" data-page="tools">Tools<sup id="tools-mark" hidden>1</sup></button>
+      <button type="button" class="navbtn" data-page="spotify">Spotify<sup id="spotify-mark" hidden>1</sup></button>
       <button type="button" class="navbtn" data-page="updates">Updates<sup id="upd-mark" hidden>1</sup></button>
       <button type="button" class="navbtn" data-page="setup">Setup</button>
     </nav>
@@ -115,85 +115,73 @@
           </div>
         </div>
       </dl>
-      <h2 class="subhead display" id="spot-title">Spotify</h2>
-      <dl class="set">
-        <div>
-          <dt><label for="set-direct">Connect to Spotify</label></dt>
-          <dd><strong>The best experience:</strong> every feature, including Spotify's own lyrics and queue editing, and the fastest controls. Nothing to install and no sign-in.</dd>
-          <div class="ctl"><input class="box" type="checkbox" id="set-direct"></div>
-        </div>
-      </dl>
-      <div class="spotbody" id="direct-body" hidden>
-        <div class="ask" id="direct-ask" role="group" aria-labelledby="direct-ask-lead" hidden>
-          <p class="spotline strong" id="direct-ask-lead"></p>
-          <ul class="terms" id="direct-terms">
-            <li>WoWify starts Spotify itself. A Spotify that is already open is restarted, so the song stops once.</li>
-            <li>Spotify opened by WoWify closes when WoWify closes.</li>
-            <li>This controls the Spotify app in a way Spotify's terms do not allow, like Spicetify does, although no Spotify file is changed. It is optional.</li>
-          </ul>
-          <div class="spotacts">
-            <button class="btn go" id="direct-yes" type="button">Turn on</button>
-            <button class="text" id="direct-no" type="button">Cancel</button>
-          </div>
-        </div>
-        <p class="spotline" id="direct-line" aria-live="polite"></p>
-        <div class="spotacts">
-          <button class="btn go" id="direct-reopen" type="button">Reopen Spotify</button>
-        </div>
-      </div>
-      <dl class="set" id="direct-auto-set" hidden>
-        <div>
-          <dt><label for="set-direct-auto">Reopen Spotify automatically</label></dt>
-          <dd>When Spotify was opened another way, WoWify reopens it once nothing is playing.</dd>
-          <div class="ctl"><input class="box" type="checkbox" id="set-direct-auto"></div>
-        </div>
-      </dl>
-      <dl class="set">
-        <div>
-          <dt><label for="set-spotify">Connect to Spotify through Spicetify</label></dt>
-          <dd>Every feature too, for people who already use Spicetify. Spicetify modifies the Spotify app, which Spotify's terms do not allow. This is optional.</dd>
-          <div class="ctl"><input class="box" type="checkbox" id="set-spotify"></div>
-        </div>
-      </dl>
-      <div class="spotbody" id="spot-body" hidden>
-        <p class="spotline" id="spot-line" aria-live="polite"></p>
-        <p class="code" id="spot-code" hidden></p>
-        <p class="spotline" id="spot-note" hidden></p>
-        <div id="spot-cmds" hidden>
-          <p class="spotline" id="spot-cmds-lead"></p>
-          <ul class="cmds" id="spot-cmds-list"></ul>
-        </div>
-        <div class="spotacts">
-          <button class="btn go" id="spot-install" type="button">Install extension</button>
-          <button class="text" id="spot-remove" type="button">Remove extension</button>
-          <button class="text" id="spot-forget" type="button">Forget the extension</button>
-          <button class="text" id="spot-tools" type="button">Open Tools</button>
-        </div>
-      </div>
-      <dl class="set" id="acct-set">
-        <div>
-          <dt id="acct-title">Connect your Spotify account</dt>
-          <dd id="acct-line" aria-live="polite">For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.</dd>
-          <div class="ctl"><button class="btn" id="acct-act" type="button">Set up</button></div>
-        </div>
-        <div id="acct-follow" hidden>
-          <dt id="acct-follow-label">Follow Spotify on</dt>
-          <dd>Wherever it is playing also shows music from your phone or a speaker, a second or two behind.</dd>
-          <div class="ctl">
-            <div class="choice" role="group" aria-labelledby="acct-follow-label" id="acct-follow-choice">
-              <button type="button" data-value="pc">This PC</button>
-              <button type="button" data-value="any">Wherever it is playing</button>
-            </div>
-          </div>
-        </div>
-      </dl>
-      <p class="spotline quiet" id="acct-yield" hidden>A fuller Spotify connection is being used.</p>
       <div class="foot"><button class="text quiet" id="open-notices" type="button">Notices</button></div>
     </section>
 
-    <section id="p-tools" class="sect" data-page="tools" hidden>
-      <h2 class="subhead display" id="cli-title">Spicetify</h2>
-      <div class="spotbody" id="cli-body">
+    <section id="p-spotify" class="sect" data-page="spotify" hidden>
+      <h2 class="subhead display" id="spot-title">Spotify</h2>
+      <dl class="set">
+        <div>
+          <dt><label for="spot-mode">How WoWify connects</label></dt>
+          <dd id="spot-mode-line"></dd>
+          <div class="ctl">
+            <select id="spot-mode">
+              <option value="native">Native</option>
+              <option value="spicetify">Spicetify</option>
+              <option value="account">Spotify Dev App</option>
+            </select>
+          </div>
+        </div>
+      </dl>
+      <div class="spotbody">
+        <div class="ask" id="mode-ask" role="group" aria-labelledby="mode-ask-lead" hidden>
+          <p class="spotline strong" id="mode-ask-lead" tabindex="-1">Spotify will restart.</p>
+          <div class="spotacts">
+            <button class="btn go" id="mode-yes" type="button">Switch</button>
+            <button class="text" id="mode-no" type="button">Cancel</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="mode-native" hidden>
+        <div class="spotbody" id="direct-connect-body">
+          <div class="ask">
+            <p class="spotline strong">Before you connect:</p>
+            <ul class="terms">
+              <li>WoWify starts Spotify itself. A Spotify that is already open is restarted, so the song stops once.</li>
+              <li>Spotify opened by WoWify closes when WoWify closes.</li>
+              <li>This controls the Spotify app in a way Spotify's terms do not allow, like Spicetify does, although no Spotify file is changed. It is optional.</li>
+            </ul>
+            <div class="spotacts">
+              <button class="btn go" id="direct-connect" type="button">Connect</button>
+            </div>
+          </div>
+        </div>
+        <div class="spotbody" id="direct-body" hidden>
+          <div class="ask" id="direct-ask" role="group" aria-labelledby="direct-ask-lead" hidden>
+            <p class="spotline strong" id="direct-ask-lead">Spotify will close.</p>
+            <div class="spotacts">
+              <button class="btn go" id="direct-yes" type="button">Disconnect</button>
+              <button class="text" id="direct-no" type="button">Cancel</button>
+            </div>
+          </div>
+          <p class="spotline" id="direct-line" aria-live="polite"></p>
+          <div class="spotacts">
+            <button class="btn go" id="direct-reopen" type="button">Reopen Spotify</button>
+            <button class="text quiet" id="direct-off" type="button">Disconnect</button>
+          </div>
+        </div>
+        <dl class="set" id="direct-auto-set" hidden>
+          <div>
+            <dt><label for="set-direct-auto">Reopen Spotify automatically</label></dt>
+            <dd>When Spotify was opened another way, WoWify reopens it once nothing is playing.</dd>
+            <div class="ctl"><input class="box" type="checkbox" id="set-direct-auto"></div>
+          </div>
+        </dl>
+      </div>
+
+      <div id="mode-spicetify" hidden>
+        <div class="spotbody" id="cli-body">
         <p class="spotline strong" id="cli-line" tabindex="-1" aria-live="polite"></p>
         <p class="spotline" id="cli-sub"></p>
         <div class="meter" id="cli-meter" role="progressbar" aria-label="Spicetify progress" data-busy hidden><i></i></div>
@@ -229,10 +217,8 @@
           <button class="text" id="cli-marketplace" type="button">Install Marketplace</button>
           <button class="text quiet" id="cli-remove" type="button">Remove Spicetify</button>
         </div>
-        <p class="spotline" id="cli-restarts" hidden>Spotify restarts when you do this.</p>
-        <p class="spotline" id="cli-use" hidden>To use it with WoWify, turn on Connect to Spotify through Spicetify in Settings.</p>
-        <button class="text" id="cli-use-go" type="button" hidden>Open Settings</button>
-      </div>
+          <p class="spotline" id="cli-restarts" hidden>Spotify restarts when you do this.</p>
+        </div>
       <dl class="set">
         <div>
           <dt><label for="set-cli-auto">Update Spicetify automatically</label></dt>
@@ -240,26 +226,43 @@
           <div class="ctl"><input class="box" type="checkbox" id="set-cli-auto"></div>
         </div>
       </dl>
-    </section>
-
-    <section id="p-updates" class="sect" data-page="updates" hidden>
-      <p class="ver display" id="upd-ver"></p>
-      <p id="upd-lead" class="lead"></p>
-      <ul class="notes" id="upd-notes" hidden></ul>
-      <p id="upd-confirm" class="confirm" hidden></p>
-      <div class="meter" id="upd-meter" role="progressbar" aria-label="Update progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
-      <small id="upd-line" class="line"></small>
-      <div><button class="text" id="upd-release" type="button" hidden>Release page</button></div>
-      <div class="actions">
-        <button class="btn go" id="upd-go" type="button">Update now</button>
-        <button class="btn" id="upd-later" type="button">Later</button>
-        <button class="btn go" id="upd-check" type="button">Check now</button>
+        <div class="spotbody" id="spot-body" hidden>
+          <p class="spotline" id="spot-line" aria-live="polite"></p>
+          <p class="code" id="spot-code" hidden></p>
+          <p class="spotline" id="spot-note" hidden></p>
+          <div id="spot-cmds" hidden>
+            <p class="spotline" id="spot-cmds-lead"></p>
+            <ul class="cmds" id="spot-cmds-list"></ul>
+          </div>
+          <div class="spotacts">
+            <button class="btn go" id="spot-install" type="button">Install extension</button>
+            <button class="text" id="spot-remove" type="button">Remove extension</button>
+            <button class="text" id="spot-forget" type="button">Forget the extension</button>
+          </div>
+        </div>
       </div>
-    </section>
 
-    <section id="p-account" class="sect walk" data-page="account" hidden>
+      <div id="mode-account" hidden>
+        <dl class="set" id="acct-set" hidden>
+          <div>
+            <dt id="acct-title">Connected</dt>
+            <dd id="acct-line" aria-live="polite"></dd>
+            <div class="ctl"><button class="btn" id="acct-act" type="button">Disconnect</button></div>
+          </div>
+          <div id="acct-follow">
+            <dt id="acct-follow-label">Follow Spotify on</dt>
+            <dd>Wherever it is playing also shows music from your phone or a speaker, a second or two behind.</dd>
+            <div class="ctl">
+              <div class="choice" role="group" aria-labelledby="acct-follow-label" id="acct-follow-choice">
+                <button type="button" data-value="pc">This PC</button>
+                <button type="button" data-value="any">Wherever it is playing</button>
+              </div>
+            </div>
+          </div>
+        </dl>
+        <div class="walk" id="walk" hidden>
       <div class="where" id="walk-where" role="img" aria-label="Step 1 of 4"><i></i><i></i><i></i><i></i></div>
-      <h2 class="subhead display" id="walk-title" tabindex="-1">Connect your Spotify account</h2>
+      <h3 class="subhead display" id="walk-title" tabindex="-1">Connect your Spotify account</h3>
 
       <div class="wstep" data-step="1">
         <p class="lead">Spotify asks each person to register their own small app. It needs Spotify Premium and takes about five minutes.</p>
@@ -342,6 +345,23 @@
         <button class="btn" id="walk-back" type="button">Back</button>
         <button class="btn go" id="walk-go" type="button">Next</button>
         <button class="text" id="walk-alt" type="button" hidden>I have done this</button>
+      </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="p-updates" class="sect" data-page="updates" hidden>
+      <p class="ver display" id="upd-ver"></p>
+      <p id="upd-lead" class="lead"></p>
+      <ul class="notes" id="upd-notes" hidden></ul>
+      <p id="upd-confirm" class="confirm" hidden></p>
+      <div class="meter" id="upd-meter" role="progressbar" aria-label="Update progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+      <small id="upd-line" class="line"></small>
+      <div><button class="text" id="upd-release" type="button" hidden>Release page</button></div>
+      <div class="actions">
+        <button class="btn go" id="upd-go" type="button">Update now</button>
+        <button class="btn" id="upd-later" type="button">Later</button>
+        <button class="btn go" id="upd-check" type="button">Check now</button>
       </div>
     </section>
 

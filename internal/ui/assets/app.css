@@ -216,19 +216,20 @@ select:hover { border-color: var(--soft); }
 .terms li { margin: 4px 0; }
 .terms li::marker { color: var(--arcane); }
 
-/* ---- tools ---- */
+/* ---- the Spicetify panel ---- */
 .sect > .subhead:first-child { margin-top: 0; }
 .askhead { margin: 0; font: inherit; font-weight: 600; color: var(--ink); }
 .askhead:focus { outline: none; }
 .tick { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 12.5px; cursor: pointer; }
 .trace { align-self: stretch; margin: 0; padding: 6px 9px; font: 12px/1.4 var(--mono); color: var(--soft); background: var(--field);
   border: 1px solid var(--rule); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-#cli-line:focus { outline: none; }
+#cli-line:focus, #mode-ask-lead:focus { outline: none; }
 #cli-meter { align-self: stretch; }
 #cli-left { overflow-wrap: anywhere; }
 
 /* ---- connecting a Spotify account ---- */
 .spotline.quiet { color: var(--faint); margin-top: 8px; }
+.walk { border-top: 1px solid var(--rule); padding-top: 12px; }
 .walk .subhead { margin-top: 0; }
 .walk .subhead:focus { outline: none; }
 .walk .lead { max-width: 46ch; }

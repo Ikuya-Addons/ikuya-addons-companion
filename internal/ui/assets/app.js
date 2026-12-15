@@ -40,18 +40,18 @@
       game: { folder: 'C:\\Program Files (x86)\\World of Warcraft', found: true, error: '' },
       addon: { state: 'ok', version: '0.1.0', hint: '' },
       linked: true, linkHint: '',
-      spotify: { enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
+      spotify: { mode: 'native', enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'],
         cli: { state: 'installed', version: '2.46.7', latest: '2.46.7', external: false, step: '', error: '', lines: [],
           canRemoveFolders: true, marketplace: false, registered: true } },
-      toolsMark: false,
+      spotifyMark: false,
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
         notifications: true, spicetifyAutoUpdate: false },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '' },
-      direct: { state: 'off', error: '', autoReopen: true },
+      direct: { state: 'off', error: '', autoReopen: true, armed: false },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
-        redirectUri: 'http://127.0.0.1:47620/callback', yielding: false },
+        redirectUri: 'http://127.0.0.1:47620/callback' },
       toast: null
     };
   }
@@ -59,28 +59,48 @@
   var fakeId = '0123456789abcdef0123456789abcdef'; // a made-up value for the fixtures
   var releaseUrl = 'https://github.com/example/wowify/releases/tag/v0.2.0';
 
+  // The three modes, each as the snapshot shows it on the Spotify tab.
+  function nativeMode(s, directState) {
+    s.page = 'spotify'; s.spotify.mode = 'native';
+    s.direct.state = directState || 'off'; s.direct.armed = s.direct.state !== 'off';
+  }
+  function spicetifyMode(s, state) {
+    s.page = 'spotify'; s.spotify.mode = 'spicetify'; s.spotify.enabled = true;
+    s.spotify.state = state || 'waiting'; s.spotify.port = 47611; s.spotify.installed = true; s.spotify.current = true;
+  }
+  function accountMode(s) { s.page = 'spotify'; s.spotify.mode = 'account'; }
+
   function fixture(name) {
     var s = baseSnapshot();
     switch (name) {
-      case 'cli-none': s.page = 'tools'; s.spotify.cli.state = 'notInstalled'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; break;
-      case 'cli-working': s.page = 'tools'; s.spotify.cli.state = 'working'; s.spotify.cli.step = 'Installing Spicetify: setting up'; break;
-      case 'cli-failed': s.page = 'tools'; s.spotify.cli.state = 'failed'; s.spotify.cli.error = 'Spicetify could not be applied to Spotify.';
+      case 'cli-none':
+      case 'mode-spicetify-none':
+        spicetifyMode(s, 'notFound'); s.spotify.found = false; s.spotify.installed = false; s.spotify.current = false; s.spotify.port = 0;
+        s.spotify.cli.state = 'notInstalled'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; s.spotify.cli.registered = false;
+        break;
+      case 'cli-working': spicetifyMode(s); s.spotify.cli.state = 'working'; s.spotify.cli.step = 'Installing Spicetify: setting up'; break;
+      case 'cli-failed': spicetifyMode(s); s.spotify.cli.state = 'failed'; s.spotify.cli.error = 'Spicetify could not be applied to Spotify.';
         s.spotify.cli.lines = ['error  Spotify version 1.2.99 is not supported by this Spicetify', 'warning  backup is out of date', 'Run "spicetify restore backup apply" to continue.'];
         break;
-      case 'cli-update': s.page = 'tools'; s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.toolsMark = true; break;
-      case 'cli-unregistered': s.page = 'tools'; s.spotify.cli.registered = false; break;
-      case 'cli-needsapply': s.page = 'tools'; s.spotify.cli.state = 'needsApply'; s.toolsMark = true; break;
-      case 'cli-installed': s.page = 'tools'; break;
-      case 'cli-nospotify': s.page = 'tools'; s.spotify.cli.state = 'noSpotify'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; break;
-      case 'cli-external': s.page = 'tools'; s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.spotify.cli.external = true;
-        s.spotify.cli.canRemoveFolders = false; s.spotify.enabled = true; s.spotify.state = 'waiting'; s.spotify.installed = true; s.spotify.current = true; break;
-      case 'direct-off': break;
-      case 'direct-starting': s.direct.state = 'starting'; break;
-      case 'direct-signin': s.direct.state = 'starting'; s.direct.error = 'Sign in to Spotify to finish connecting.'; break;
-      case 'direct-connected': s.direct.state = 'connected'; break;
-      case 'direct-reopen': s.direct.state = 'needsReopen'; s.sub = 'Linked. Using the Windows media session'; break;
-      case 'direct-failed': s.direct.state = 'failed'; s.direct.error = 'Spotify did not answer. Try again.'; break;
-      case 'direct-unsupported': s.direct.state = 'unsupported';
+      case 'cli-update': spicetifyMode(s); s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.spotifyMark = true; break;
+      case 'cli-unregistered': spicetifyMode(s, 'notInstalled'); s.spotify.installed = false; s.spotify.current = false; s.spotify.cli.registered = false; break;
+      case 'cli-needsapply': spicetifyMode(s); s.spotify.cli.state = 'needsApply'; s.spotifyMark = true; break;
+      case 'cli-installed': spicetifyMode(s); break;
+      case 'cli-nospotify':
+        spicetifyMode(s, 'notFound'); s.spotify.found = false; s.spotify.installed = false; s.spotify.current = false; s.spotify.port = 0;
+        s.spotify.cli.state = 'noSpotify'; s.spotify.cli.version = ''; s.spotify.cli.latest = '';
+        break;
+      case 'cli-external': spicetifyMode(s); s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.spotify.cli.external = true;
+        s.spotify.cli.canRemoveFolders = false; break;
+      case 'mode-native-new':
+      case 'direct-off': nativeMode(s); break;
+      case 'mode-native-ask': nativeMode(s, 'connected'); break; // the question is opened once the page is drawn
+      case 'direct-starting': nativeMode(s, 'starting'); break;
+      case 'direct-signin': nativeMode(s, 'starting'); s.direct.error = 'Sign in to Spotify to finish connecting.'; break;
+      case 'direct-connected': nativeMode(s, 'connected'); break;
+      case 'direct-reopen': nativeMode(s, 'needsReopen'); s.sub = 'Linked. Using the Windows media session'; break;
+      case 'direct-failed': nativeMode(s, 'failed'); s.direct.error = 'Spotify did not answer. Try again.'; break;
+      case 'direct-unsupported': nativeMode(s, 'unsupported');
         s.direct.error = 'This is the Microsoft Store version of Spotify. Install Spotify from spotify.com to use this.'; break;
       case 'linked':
         s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
@@ -104,49 +124,46 @@
         s.page = 'updates';
         s.update.state = 'notWritable'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
         break;
+      // In these, Spicetify cannot be run by the companion (cli state empty), so the extension's own buttons show.
       case 'spotify-pairing':
-        s.spotify.enabled = true; s.spotify.state = 'pairing'; s.spotify.code = 'K7QX2M'; s.spotify.port = 47611;
-        s.spotify.installed = true; s.spotify.current = true;
+        spicetifyMode(s, 'pairing'); s.spotify.code = 'K7QX2M';
         break;
       case 'spotify-notinstalled':
-        s.spotify.enabled = true; s.spotify.state = 'notInstalled'; s.spotify.port = 47611;
+        spicetifyMode(s, 'notInstalled'); s.spotify.installed = false; s.spotify.current = false; s.spotify.cli.state = '';
         break;
       case 'spotify-outdated':
-        s.spotify.enabled = true; s.spotify.state = 'waiting'; s.spotify.port = 47611;
-        s.spotify.installed = true; s.spotify.current = false;
+        spicetifyMode(s, 'waiting'); s.spotify.current = false; s.spotify.cli.state = '';
         break;
       case 'spotify-connected':
-        s.spotify.enabled = true; s.spotify.state = 'connected'; s.spotify.port = 47611;
-        s.spotify.installed = true; s.spotify.current = true;
+        spicetifyMode(s, 'connected');
         break;
       case 'spotify-notfound':
-        s.spotify.enabled = true; s.spotify.state = 'notFound'; s.spotify.found = false;
+        spicetifyMode(s, 'notFound'); s.spotify.found = false; s.spotify.installed = false; s.spotify.current = false; s.spotify.port = 0; s.spotify.cli.state = '';
         break;
       case 'spotify-busy':
-        s.spotify.enabled = true; s.spotify.state = 'portsBusy';
+        spicetifyMode(s, 'portsBusy'); s.spotify.port = 0;
         break;
       case 'spotify-mismatch':
-        s.spotify.enabled = true; s.spotify.state = 'mismatch'; s.spotify.mismatch = 'extension'; s.spotify.installed = true; s.spotify.current = true;
+        spicetifyMode(s, 'mismatch'); s.spotify.mismatch = 'extension';
         break;
+      case 'mode-account-new': accountMode(s); break;
       case 'account-connected':
-        s.account.state = 'connected'; s.account.name = 'Ada'; s.account.clientId = fakeId;
+      case 'account-yielding':
+        accountMode(s); s.account.state = 'connected'; s.account.name = 'Ada'; s.account.clientId = fakeId;
         break;
       case 'account-signin':
-        s.account.state = 'signIn'; s.account.name = 'Ada'; s.account.clientId = fakeId;
+        accountMode(s); s.account.state = 'signIn'; s.account.name = 'Ada'; s.account.clientId = fakeId;
         s.account.signInNote = 'Spotify asks you to sign in again every six months.';
         break;
       case 'account-premium':
-        s.account.state = 'premium'; s.account.clientId = fakeId; s.account.error = 'This needs Spotify Premium.';
+        accountMode(s); s.account.state = 'premium'; s.account.clientId = fakeId; s.account.error = 'This needs Spotify Premium.';
         break;
       case 'account-failed':
-        s.account.state = 'failed'; s.account.clientId = fakeId;
+        accountMode(s); s.account.state = 'failed'; s.account.clientId = fakeId;
         s.account.error = 'Spotify did not accept the Client ID or the Redirect URI. Check both against your app on Spotify.';
         break;
       case 'account-saved':
-        s.account.clientId = fakeId;
-        break;
-      case 'account-yielding':
-        s.account.state = 'connected'; s.account.yielding = true;
+        accountMode(s); s.account.clientId = fakeId;
         break;
       default: // firstrun
         s.page = 'setup'; s.setupDone = false; s.linked = false; s.flowing = false;
@@ -174,6 +191,8 @@
   var toastSwap = 0;
   var walk = null;          // the walkthrough, when it is open: { step, cid, starting }
   var removedAsked = false; // the extension was removed from this window, so its two commands are shown
+  var modeAsk = '';         // the mode being asked about ("Spotify will restart."), while that question is open
+  var modePending = '';     // the mode a switch was sent for, until the host answers
 
   function send(action, arg) {
     if (!bridge) { fixtureAction(action, arg); return; }
@@ -197,6 +216,7 @@
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     if (action === 'setNotifications') { s.settings.notifications = !!arg; }
     if (action === 'setSpicetifyAutoUpdate') { s.settings.spicetifyAutoUpdate = !!arg; }
+    if (action === 'setSpotifyMode') { fixtureMode(s, arg || {}); }
     fixtureCLI(s, action, arg);
     fixtureSpotify(s.spotify, action, arg);
     fixtureDirect(s.direct, action, arg);
@@ -204,7 +224,28 @@
     render(s);
   }
 
-  // Just enough of the Go side's behaviour to click through the Tools page; every job ends at once.
+  // The Go side's setSpotifyMode, including the two refusals, so the question can be tried in a browser.
+  function fixtureMode(s, arg) {
+    var sp = s.spotify, d = s.direct, to = arg.mode, from = sp.mode;
+    var refusal = '';
+    if (to !== 'native' && to !== 'spicetify' && to !== 'account') { refusal = 'unknown Spotify mode'; }
+    else if (to === from) { return; }
+    else if (sp.cli.state === 'working') { refusal = 'Spicetify is busy.'; }
+    else if (((from === 'native' && (d.state === 'starting' || d.state === 'connected')) || (to === 'native' && d.armed)) && !arg.confirm) {
+      refusal = 'Spotify will restart.';
+    }
+    if (refusal) { localToast = refusal; armToastTimer(); modeReply(false); return; }
+    sp.mode = to;
+    sp.enabled = to === 'spicetify';
+    sp.state = to === 'spicetify' ? (sp.installed ? 'pairing' : 'notInstalled') : 'off';
+    sp.code = sp.state === 'pairing' ? 'K7QX2M' : '';
+    d.state = to === 'native' && d.armed ? 'connected' : 'off';
+    s.spotifyMark = false;
+    localToast = null;
+    modeReply(true);
+  }
+
+  // Just enough of the Go side's behaviour to click through the Spicetify panel; every job ends at once.
   function fixtureCLI(s, action, arg) {
     var c = s.spotify.cli;
     if (action === 'cliInstall') { c.state = 'installed'; c.version = '2.46.7'; c.latest = '2.46.7'; c.canRemoveFolders = true; c.marketplace = !!(arg && arg.marketplace); }
@@ -213,7 +254,7 @@
     if (action === 'cliMarketplace') { c.marketplace = true; }
     if (action === 'cliRegister') { c.registered = true; }
     if (action === 'cliRemove') { c.state = 'notInstalled'; c.version = ''; c.marketplace = false; c.external = false; c.lines = c.canRemoveFolders ? [] : ['Left in place: C:\\Users\\player\\AppData\\Local\\spicetify']; }
-    if (action.indexOf('cli') === 0) { s.toolsMark = c.state === 'needsApply' || (c.state === 'updateAvailable' && !s.settings.spicetifyAutoUpdate && !c.external); }
+    if (action.indexOf('cli') === 0) { s.spotifyMark = c.state === 'needsApply' || (c.state === 'updateAvailable' && !s.settings.spicetifyAutoUpdate && !c.external); }
   }
 
   function fixtureAccount(a, action, arg) {
@@ -228,18 +269,16 @@
   }
 
   function fixtureDirect(d, action, arg) {
-    if (action === 'setSpotifyDirect') { d.state = arg === true ? 'connected' : 'off'; d.error = ''; }
+    if (action === 'setSpotifyDirect') {
+      var on = arg === true;
+      d.state = on ? 'connected' : 'off'; d.armed = on; d.error = '';
+    }
     if (action === 'directReopen') { d.state = 'connected'; d.error = ''; }
     if (action === 'setSpotifyDirectAutoReopen') { d.autoReopen = !!arg; }
   }
 
-  // Just enough of the Go side's behaviour to click through the Spotify section.
+  // Just enough of the Go side's behaviour to click through the Spicetify extension's own buttons.
   function fixtureSpotify(sp, action, arg) {
-    if (action === 'setSpicetify') {
-      sp.enabled = !!arg;
-      sp.state = !arg ? 'off' : (sp.installed ? 'pairing' : 'notInstalled');
-      sp.code = sp.state === 'pairing' ? 'K7QX2M' : '';
-    }
     if (action === 'installExtension') { sp.installed = true; sp.current = true; sp.state = 'pairing'; sp.code = 'K7QX2M'; removedAsked = false; }
     if (action === 'removeExtension') { sp.installed = false; sp.current = false; sp.state = 'notInstalled'; sp.code = ''; removedAsked = true; }
     if (action === 'forgetExtension') { sp.state = 'pairing'; sp.code = 'K7QX2M'; }
@@ -260,6 +299,7 @@
       if (!m.ok) { localToast = m.error || 'Something went wrong.'; armToastTimer(); }
       else if (req.a !== 'snapshot') { localToast = null; armToastTimer(); }
       if (req.a === 'accountBegin' && walk) { walk.starting = false; }
+      if (req.a === 'setSpotifyMode') { modeReply(m.ok); }
       if (m.ok && req.a === 'removeExtension') { removedAsked = true; }
       if (m.ok && req.a === 'installExtension') { removedAsked = false; }
     }
@@ -319,17 +359,16 @@
       else { navs[i].removeAttribute('aria-current'); }
     }
     show($('upd-mark'), s.update.state === 'available');
-    show($('tools-mark'), !!s.toolsMark);
+    show($('spotify-mark'), !!s.spotifyMark);
 
     var sections = document.querySelectorAll('.sect[data-page]');
     for (var j = 0; j < sections.length; j++) {
-      show(sections[j], !notices && !walk && sections[j].getAttribute('data-page') === page);
+      show(sections[j], !notices && sections[j].getAttribute('data-page') === page);
     }
     show($('p-notices'), notices);
-    show($('p-account'), !!walk && !notices);
-    show($('nav'), !!s.setupDone && !notices && !walk);
+    show($('nav'), !!s.setupDone && !notices);
 
-    var view = notices ? 'notices' : (walk ? 'account' : page);
+    var view = notices ? 'notices' : page;
     if (view !== lastView) {
       if (ready) {
         var shown = notices ? $('p-notices') : document.querySelector('.sect[data-page="' + page + '"]');
@@ -339,9 +378,14 @@
     }
     placeNavBar();
 
-    if (page !== 'tools') { cliAsk = ''; }
+    var mode = modeOf(s);
+    if (page !== 'spotify' || mode !== 'spicetify') { cliAsk = ''; }
+    if (page !== 'spotify') { modeAsk = ''; }
+    syncWalk(s, mode);
     renderSetup(s);
     renderSettings(s);
+    renderMode(s);
+    renderDirect(s);
     renderSpotify(s);
     renderTools(s);
     renderAccount(s);
@@ -436,20 +480,16 @@
     failed: 'Could not connect to Spotify.',
     unsupported: 'Spotify was not found on this PC.'
   };
-  var directAsk = '';       // 'on' or 'off' while the page is asking before the switch takes effect
+  var directAsk = false;    // the page is asking "Spotify will close." before disconnecting
 
   function renderDirect(s) {
-    var d = s.direct || { state: 'off', error: '', autoReopen: true };
+    var d = s.direct || { state: 'off', error: '', autoReopen: true, armed: false };
     var on = d.state !== 'off';
-    // The answer the player was asked for no longer applies once the state moved.
-    if ((directAsk === 'on' && on) || (directAsk === 'off' && !on)) { directAsk = ''; }
-    $('set-direct').checked = directAsk ? directAsk === 'on' : on;
-
-    show($('direct-body'), on || !!directAsk);
-    show($('direct-ask'), !!directAsk);
-    show($('direct-terms'), directAsk === 'on');
-    setText($('direct-ask-lead'), directAsk === 'on' ? 'Before this is turned on:' : (directAsk === 'off' ? 'Spotify will close.' : ''));
-    setText($('direct-yes'), directAsk === 'off' ? 'Turn off' : 'Turn on');
+    // The question no longer applies once the connection is gone.
+    if (!on) { directAsk = false; }
+    show($('direct-connect-body'), !on);
+    show($('direct-body'), on);
+    show($('direct-ask'), directAsk);
 
     var line = '';
     if (on && !directAsk) {
@@ -462,15 +502,74 @@
     var act = $('direct-reopen');
     show(act, !directAsk && (d.state === 'needsReopen' || d.state === 'failed'));
     setText(act, d.state === 'failed' ? 'Try again' : 'Reopen Spotify');
+    show($('direct-off'), !directAsk);
     show($('direct-auto-set'), on && d.state !== 'unsupported');
     $('set-direct-auto').checked = !!d.autoReopen;
   }
 
+  // ---- the mode: one dropdown, one panel ----
+
+  var modeLines = {
+    native: "The best experience: every feature, including Spotify's own lyrics and queue editing, and the fastest controls. Nothing to install and no sign-in.",
+    spicetify: "Every feature too, for people who already use Spicetify. Spicetify modifies the Spotify app, which Spotify's terms do not allow.",
+    account: 'For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.'
+  };
+  var modeSelectDirty = false; // the select has to be put back to what the snapshot says
+
+  function modeOf(s) {
+    var m = s && s.spotify && s.spotify.mode;
+    return m === 'spicetify' || m === 'account' ? m : 'native';
+  }
+
+  // Whether a switch to `to` restarts Spotify, which is asked about first.
+  function modeNeedsAsk(s, to) {
+    var d = s.direct || {};
+    var from = modeOf(s);
+    return (from === 'native' && (d.state === 'starting' || d.state === 'connected')) || (to === 'native' && !!d.armed);
+  }
+
+  // The host has answered a switch. Whatever it said, the select goes back to the snapshot.
+  function modeReply(ok) {
+    modePending = '';
+    if (!ok) { modeAsk = ''; }
+    modeSelectDirty = true;
+  }
+
+  function renderMode(s) {
+    var mode = modeOf(s);
+    if (modeAsk === mode) { modeAsk = ''; }
+    var shown = modeAsk || modePending || mode;
+    var sel = $('spot-mode');
+    if (modeSelectDirty || document.activeElement !== sel) { if (sel.value !== shown) { sel.value = shown; } }
+    sel.disabled = !!modePending || cliOf(s).state === 'working';
+    if (modeSelectDirty) {
+      modeSelectDirty = false;
+      // A disabled select lost the focus it had; it gets it back once it can.
+      if (!sel.disabled && document.activeElement === document.body && !$('p-spotify').hidden) { sel.focus(); }
+    }
+    setText($('spot-mode-line'), modeLines[shown]);
+    show($('mode-ask'), !!modeAsk);
+    ['native', 'spicetify', 'account'].forEach(function (m) { show($('mode-' + m), mode === m); });
+  }
+
+  function sendMode(to, confirm) {
+    modeAsk = '';
+    modePending = to;
+    send('setSpotifyMode', { mode: to, confirm: !!confirm });
+    if (last) { renderMode(last); }
+    $('spot-mode').focus();
+  }
+
+  function closeModeAsk() {
+    modeAsk = '';
+    $('spot-mode').value = modeOf(last);
+    if (last) { renderMode(last); }
+    $('spot-mode').focus();
+  }
+
   function renderSpotify(s) {
-    renderDirect(s);
     var sp = s.spotify;
     var state = sp.state;
-    $('set-spotify').checked = !!sp.enabled;
     var on = state !== 'off';
     show($('spot-body'), on);
     if (!on) { return; }
@@ -494,8 +593,8 @@
     // they are still to be run.
     var cmds = null;
     var lead = '';
-    // The companion adds the extension itself wherever it can run Spicetify (Tools,
-    // or the Install button here); the commands are for a build that cannot.
+    // The companion adds the extension itself wherever it can run Spicetify; the
+    // extension's own buttons and the commands are for a build that cannot.
     var cli = cliOf(s);
     var canRun = cli.state !== '';
     if (sp.installed && state !== 'connected' && !canRun) {
@@ -508,15 +607,12 @@
     show($('spot-cmds'), !!cmds);
     setText($('spot-cmds-lead'), lead);
     renderCommands($('spot-cmds-list'), cmds || []);
-    show($('spot-tools'), state === 'notFound' || (cli.state === 'notInstalled' && !!sp.installed));
 
-    var canInstall = sp.found && (state === 'notInstalled' || outdated);
+    var canInstall = !canRun && sp.found && (state === 'notInstalled' || outdated);
     var btn = $('spot-install');
     show(btn, canInstall);
     setText(btn, sp.installed ? 'Update' : 'Install extension');
-    // With Spicetify in reach the button runs the same job as Tools, which also registers and applies.
-    btn.setAttribute('data-job', cliPresent(cli.state) && cli.registered === false ? 'register' : '');
-    show($('spot-remove'), !!sp.installed);
+    show($('spot-remove'), !canRun && !!sp.installed);
     show($('spot-forget'), state === 'waiting' || state === 'connected');
   }
 
@@ -576,7 +672,7 @@
     }
   }
 
-  // ---- tools: Spicetify itself ----
+  // ---- the Spicetify panel ----
 
   var cliAsk = '';          // 'install' or 'remove' while the page is asking first
 
@@ -589,7 +685,7 @@
 
   function renderTools(s) {
     $('set-cli-auto').checked = !!s.settings.spicetifyAutoUpdate;
-    var c = cliOf(s), sp = s.spotify || {};
+    var c = cliOf(s);
     var st = c.state;
     var present = cliPresent(st);
     var unregistered = present && c.registered === false;
@@ -668,10 +764,6 @@
     ['cli-primary', 'cli-marketplace', 'cli-remove', 'cli-install-yes', 'cli-remove-yes'].forEach(function (id) {
       $(id).disabled = cliSent;
     });
-
-    var pointer = present && !sp.enabled && !cliAsk;
-    show($('cli-use'), pointer);
-    show($('cli-use-go'), pointer);
   }
 
   function renderRemoveTerms(c) {
@@ -743,8 +835,6 @@
     $('cli-install-no').addEventListener('click', function () { closeCliAsk('cli-primary'); });
     $('cli-remove-yes').addEventListener('click', function () { confirmCliAsk('cliRemove'); });
     $('cli-remove-no').addEventListener('click', function () { closeCliAsk('cli-remove'); });
-    $('cli-use-go').addEventListener('click', function () { send('showPage', 'settings'); });
-    $('spot-tools').addEventListener('click', function () { send('showPage', 'tools'); });
     $('set-cli-auto').addEventListener('change', function (e) { send('setSpicetifyAutoUpdate', e.target.checked); });
     $('set-notifications').addEventListener('change', function (e) { send('setNotifications', e.target.checked); });
     // Escape cancels the question; Enter on the panel itself (not on a button) does nothing.
@@ -760,86 +850,45 @@
     });
   }
 
-  // ---- the Spotify account: the settings entry and the walkthrough ----
+  // ---- the Spotify Dev App: the connected panel and the walkthrough ----
 
   var CLIENT_ID = /^[0-9a-f]{32}$/;
   var walkTitles = ['Connect your Spotify account', 'Fill in the form', 'Paste the Client ID', 'Sign in to Spotify'];
 
-  function account(s) { return s.account || { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc', redirectUri: '', yielding: false }; }
+  function account(s) { return s.account || { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc', redirectUri: '' }; }
+
+  // The account is connected, in the sense that the panel shows its name and a way to disconnect.
+  function acctConnected(a) { return a.state === 'connected' || a.state === 'premium'; }
+
+  // The walkthrough is the panel while the account is not connected. It opens on the step
+  // that fits what is saved, and never starts a sign-in by itself.
+  function syncWalk(s, mode) {
+    if (mode !== 'account') { walk = null; return; }
+    if (walk) { return; }
+    var a = account(s);
+    if (acctConnected(a)) { return; }
+    var saved = a.clientId || '';
+    var step = 1;
+    if (saved) { step = a.state === 'off' ? 3 : 4; }
+    walk = { step: step, cid: saved, starting: false };
+  }
 
   function renderAccount(s) {
     var a = account(s);
-    var title = 'Connect your Spotify account';
-    var line = 'For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.';
-    var act = 'Set up';
-    switch (a.state) {
-      case 'connected':
-        title = a.name ? 'Connected as ' + a.name : 'Connected';
-        line = '';
-        act = 'Disconnect';
-        break;
-      case 'signIn':
-        title = 'Spotify asked you to sign in again';
-        line = a.signInNote || '';
-        act = 'Sign in';
-        break;
-      case 'premium':
-        title = 'Spotify account not connected';
-        line = a.error || 'This needs Spotify Premium.';
-        act = 'Try again';
-        break;
-      case 'failed':
-        title = 'Spotify account not connected';
-        line = a.error || '';
-        act = 'Try again';
-        break;
-      case 'waiting':
-        title = 'Connecting your Spotify account';
-        line = 'Waiting for you to approve in your browser.';
-        act = 'Cancel';
-        break;
-      default:
-    }
-    setText($('acct-title'), title);
-    setText($('acct-line'), line);
-    var btn = $('acct-act');
-    setText(btn, act);
-    btn.setAttribute('data-act', a.state === 'off' || !a.state ? 'setup' : a.state);
-    show($('acct-follow'), a.state === 'connected');
+    show($('acct-set'), !walk && acctConnected(a));
+    show($('walk'), !!walk);
+    setText($('acct-title'), a.name ? 'Connected as ' + a.name : 'Connected');
+    setText($('acct-line'), a.state === 'premium' ? (a.error || 'This needs Spotify Premium.') : '');
     markChoice($('acct-follow-choice'), a.follow === 'any' ? 'any' : 'pc');
-    show($('acct-yield'), !!a.yielding);
-  }
-
-  function acctAction() {
-    var a = account(last);
-    switch (a.state) {
-      case 'connected': send('accountDisconnect'); break;
-      case 'waiting': send('accountCancel'); break;
-      case 'signIn': send('accountBegin'); break;
-      case 'premium':
-      case 'failed':
-        if (a.clientId) { send('accountBegin'); } else { openWalk(); }
-        break;
-      default: openWalk();
-    }
   }
 
   function focusTitle() { $('walk-title').focus(); }
 
-  function openWalk() {
-    var saved = account(last).clientId || '';
-    walk = { step: saved ? 4 : 1, cid: saved, starting: false };
-    if (walk.step === 4) { beginSignIn(); }
-    render(last);
-    syncCid();
-    focusTitle();
-  }
-
+  // Done, once the account is connected: the walkthrough gives way to the connected panel.
   function leaveWalk() {
-    if (account(last).state !== 'connected') { send('accountCancel'); }
     walk = null;
     render(last);
-    $('acct-act').focus();
+    if (!$('acct-act').hidden && !$('acct-set').hidden) { $('acct-act').focus(); }
   }
 
   function setStep(n) {
@@ -877,7 +926,7 @@
     setText($('cp-uri'), a.redirectUri || '');
 
     var back = $('walk-back'), go = $('walk-go'), alt = $('walk-alt');
-    var goLabel = 'Next', goOn = true, altLabel = '', showBack = true;
+    var goLabel = 'Next', goOn = true, altLabel = '', showBack = n > 1;
     if (n === 1) { goLabel = "Open Spotify's developer site"; altLabel = 'I have done this'; }
     if (n === 3) {
       var ok = CLIENT_ID.test(walk.cid);
@@ -891,7 +940,7 @@
       var st = walk.starting ? 'starting' : a.state;
       if (st === 'connected') { goLabel = 'Done'; }
       else if (st === 'waiting') { altLabel = 'Start again'; }
-      else if (st !== 'starting') { goLabel = 'Try again'; }
+      else if (st !== 'starting') { goLabel = st === 'signIn' ? 'Sign in' : 'Try again'; }
     }
     setText(go, goLabel);
     show(go, goLabel !== '');
@@ -912,7 +961,11 @@
         break;
       case 'connected':
         status = a.name ? 'Connected as ' + a.name : 'Connected';
-        note = 'WoWify follows Spotify on this PC. You can change that in Settings.';
+        note = 'WoWify follows Spotify on this PC. You can change that on this page.';
+        break;
+      case 'signIn':
+        status = 'Spotify asked you to sign in again';
+        note = a.signInNote || '';
         break;
       case 'premium':
         status = a.error || 'This needs Spotify Premium.';
@@ -952,11 +1005,11 @@
   }
 
   function walkBack() {
-    if (walk.step === 1) { leaveWalk(); } else { setStep(walk.step - 1); }
+    if (walk.step > 1) { setStep(walk.step - 1); }
   }
 
   function wireWalk() {
-    $('acct-act').addEventListener('click', acctAction);
+    $('acct-act').addEventListener('click', function () { send('accountDisconnect'); });
     $('acct-follow-choice').addEventListener('click', function (e) {
       var v = e.target.getAttribute && e.target.getAttribute('data-value');
       if (v) { send('accountFollow', v); }
@@ -982,7 +1035,6 @@
         copyCommand($(btn.getAttribute('data-copy')), btn);
       });
     }
-    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && walk && !notices && e.target !== input) { leaveWalk(); } });
   }
 
   function megabytes(n) { return (n / 1048576).toFixed(1); }
@@ -1164,35 +1216,47 @@
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
     $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
-    $('set-spotify').addEventListener('change', function (e) { send('setSpicetify', e.target.checked); });
-    $('set-direct').addEventListener('change', function (e) {
-      var d = (last && last.direct) || { state: 'off' };
-      if (e.target.checked) {
-        if (d.state === 'off') { directAsk = 'on'; } else { directAsk = ''; }
-      } else if (d.state === 'connected' || d.state === 'starting') {
-        directAsk = 'off';
+    $('spot-mode').addEventListener('change', function (e) {
+      var to = e.target.value;
+      if (!last || modePending) { return; }
+      if (to === modeOf(last)) { modeAsk = ''; renderMode(last); return; }
+      if (modeNeedsAsk(last, to)) {
+        modeAsk = to;
+        renderMode(last);
+        $('mode-ask-lead').focus();
       } else {
-        directAsk = '';
-        if (d.state !== 'off') { send('setSpotifyDirect', { on: false, confirm: true }); }
+        sendMode(to, false);
       }
-      if (last) { renderDirect(last); }
-      if (directAsk) { $('direct-yes').focus(); }
     });
-    $('direct-yes').addEventListener('click', function () {
-      var ask = directAsk;
-      if (ask === 'on') { send('setSpotifyDirect', true); }
-      if (ask === 'off') { send('setSpotifyDirect', { on: false, confirm: true }); }
+    $('mode-yes').addEventListener('click', function () { if (modeAsk) { sendMode(modeAsk, true); } });
+    $('mode-no').addEventListener('click', closeModeAsk);
+    // Escape closes the question; Enter on the question itself (not on a button) does nothing.
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && modeAsk && !notices) { e.preventDefault(); closeModeAsk(); }
     });
+    $('mode-ask').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !(e.target && e.target.tagName === 'BUTTON')) { e.preventDefault(); }
+    });
+    $('direct-connect').addEventListener('click', function () { send('setSpotifyDirect', true); });
+    $('direct-off').addEventListener('click', function () {
+      var d = (last && last.direct) || { state: 'off' };
+      if (d.state === 'connected' || d.state === 'starting') {
+        directAsk = true;
+        if (last) { renderDirect(last); }
+        $('direct-yes').focus();
+      } else if (d.state !== 'off') {
+        send('setSpotifyDirect', { on: false, confirm: true });
+      }
+    });
+    $('direct-yes').addEventListener('click', function () { send('setSpotifyDirect', { on: false, confirm: true }); });
     $('direct-no').addEventListener('click', function () {
-      directAsk = '';
+      directAsk = false;
       if (last) { renderDirect(last); }
-      $('set-direct').focus();
+      $('direct-off').focus();
     });
     $('direct-reopen').addEventListener('click', function () { send('directReopen'); });
     $('set-direct-auto').addEventListener('change', function (e) { send('setSpotifyDirectAutoReopen', e.target.checked); });
-    $('spot-install').addEventListener('click', function () {
-      if ($('spot-install').getAttribute('data-job') === 'register') { cliJob('cliRegister'); } else { send('installExtension'); }
-    });
+    $('spot-install').addEventListener('click', function () { send('installExtension'); });
     $('spot-remove').addEventListener('click', function () { send('removeExtension'); });
     $('spot-forget').addEventListener('click', function () { send('forgetExtension'); });
 
@@ -1232,6 +1296,7 @@
     for (var id in pending) {
       if (Object.prototype.hasOwnProperty.call(pending, id) && now - pending[id].t > 10000) {
         if (pending[id].a === 'setFolder') { lastFolderSent = ''; }
+        if (pending[id].a === 'setSpotifyMode') { modeReply(false); }
         delete pending[id]; pendingCount--;
       }
     }
@@ -1245,7 +1310,8 @@
     if (!bridge) {
       fixtureState = fixture(fixtureName);
       render(fixtureState);
-      if (params.get('walk')) { openWalk(); walk.step = Math.max(1, Math.min(4, Number(params.get('walk')) || 1)); if (walk.step === 4) { beginSignIn(); } render(last); syncCid(); }
+      if (fixtureName === 'mode-native-ask') { modeAsk = 'spicetify'; render(last); }
+      if (params.get('walk') && walk) { walk.step = Math.max(1, Math.min(4, Number(params.get('walk')) || 1)); if (walk.step === 4) { beginSignIn(); } render(last); syncCid(); }
       return;
     }
     bridge.addEventListener('message', onMessage);
