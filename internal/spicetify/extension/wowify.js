@@ -1466,7 +1466,7 @@
 
     // Keeps the mark in Spotify's top bar in step with the connection.
     function syncBadge() {
-      try { placeBadge(document, connected, "WoWify is connected"); } catch (e) { /* the bar is Spotify's to change */ }
+      try { placeBadge(document, connected, "WoWify companion connected"); } catch (e) { /* the bar is Spotify's to change */ }
     }
 
     function idleStatus() {
