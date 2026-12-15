@@ -1,8 +1,10 @@
 package smtc
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -46,6 +48,17 @@ func TestPlanCommandRejects(t *testing.T) {
 	for _, c := range bad {
 		if _, err := planCommand(c); err == nil {
 			t.Errorf("%+v: want error", c)
+		}
+	}
+}
+
+func TestPlanCommandRefusesSearchAsUnsupported(t *testing.T) {
+	for _, c := range []protocol.Command{
+		{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpQuery, Text: "x"},
+		{ID: protocol.CmdSearchPlay, SearchRev: 1, Action: protocol.SearchActPlay},
+	} {
+		if _, err := planCommand(c); !errors.Is(err, media.ErrUnsupported) {
+			t.Errorf("%#x: %v", c.ID, err)
 		}
 	}
 }

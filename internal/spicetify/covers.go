@@ -182,6 +182,9 @@ func (s *Source) forgetCover(uri string) {
 func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if req.Kind == protocol.ListSearchCovers {
+		return s.searchCovers(req)
+	}
 	out := protocol.CoverAnswer{Offset: req.Offset}
 	if s.sess == nil || !s.lib.has {
 		out.Status = protocol.ListNone

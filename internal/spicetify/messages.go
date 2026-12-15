@@ -82,6 +82,8 @@ type stateMsg struct {
 		// Volume and QueueEdit are absent from an extension that predates them.
 		Volume    bool `json:"volume"`
 		QueueEdit bool `json:"queueEdit"`
+		// Search is absent from an extension that predates searching.
+		Search bool `json:"search"`
 	} `json:"can"`
 }
 
@@ -121,6 +123,7 @@ type stateData struct {
 	canRepeat, canQueue          bool
 	canPlayTrack                 bool
 	canVolume, canQueueEdit      bool
+	canSearch                    bool
 	hasVolume                    bool   // the message carried a level
 	volume                       byte   // Spotify's level, 0..100; 0 when not reported
 	trackID                      string // the playing track's 22-character id, "" when it has none
@@ -187,6 +190,7 @@ func parseState(text string) (stateData, error) {
 		trackID:      trackIDOf(m.Track),
 		canVolume:    m.Can.Volume,
 		canQueueEdit: m.Can.QueueEdit,
+		canSearch:    m.Can.Search,
 	}
 	if m.Volume != nil && !math.IsNaN(*m.Volume) {
 		d.hasVolume = true
@@ -472,4 +476,90 @@ func parseCover(text string) (uint64, []byte, error) {
 		return uint64(*m.ID), nil, nil
 	}
 	return uint64(*m.ID), raw, nil
+}
+
+// maxSearchItems is how many rows of a result set are kept: the extension sends
+// at most 25 (an artist's page 20).
+const maxSearchItems = 60
+
+type searchMsg struct {
+	ID    *float64 `json:"id"`
+	Error string   `json:"error"`
+	Items []struct {
+		Kind  string   `json:"kind"`
+		Name  string   `json:"name"`
+		Sub   string   `json:"sub"`
+		Count *float64 `json:"count"`
+		URI   string   `json:"uri"`
+		Art   bool     `json:"art"`
+		CK    string   `json:"ck"`
+	} `json:"items"`
+}
+
+// searchURIKinds maps a result kind to the row kind and the address type it
+// must have.
+var searchURIKinds = map[string]struct {
+	kind byte
+	typ  string
+}{
+	"song":     {protocol.RowSong, "track"},
+	"artist":   {protocol.RowArtist, "artist"},
+	"album":    {protocol.RowAlbum, "album"},
+	"playlist": {protocol.RowPlaylist, "playlist"},
+}
+
+// searchURI reports whether u is "spotify:<typ>:" and 22 ASCII letters or
+// digits.
+func searchURI(typ, u string) bool {
+	id, ok := strings.CutPrefix(u, "spotify:"+typ+":")
+	if !ok || len(id) != 22 {
+		return false
+	}
+	for i := range len(id) {
+		c := id[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseSearch returns the command id a search reply answers and either its
+// rows or the reason the extension gave for having none. A row of an unknown
+// kind, without a name, or with an address that does not fit its kind is
+// skipped: rows are only ever addressed by their position in what is kept.
+func parseSearch(text string) (id uint64, items []libItem, reason string, err error) {
+	var m searchMsg
+	if !utf8.ValidString(text) {
+		return 0, nil, "", errBadMessage
+	}
+	if err := json.Unmarshal([]byte(text), &m); err != nil || m.ID == nil || !isWhole(*m.ID) || *m.ID < 0 {
+		return 0, nil, "", errBadMessage
+	}
+	id = uint64(*m.ID)
+	if m.Error != "" {
+		return id, nil, clipText(cleanText(m.Error), maxReasonBytes), nil
+	}
+	items = []libItem{}
+	for _, it := range m.Items[:min(len(m.Items), maxSearchItems)] {
+		k, known := searchURIKinds[it.Kind]
+		name := clipText(cleanText(it.Name), protocol.ListNameBytes)
+		if !known || name == "" || !searchURI(k.typ, it.URI) {
+			continue
+		}
+		n, ok := optMs(it.Count)
+		if !ok {
+			continue
+		}
+		items = append(items, libItem{
+			kind:  k.kind,
+			name:  name,
+			sub:   clipText(cleanText(it.Sub), protocol.ListSubBytes),
+			count: protocol.ClampU16(int(n)),
+			uri:   it.URI,
+			art:   it.Art,
+			ck:    coverKeyOf(it.Art, it.CK),
+		})
+	}
+	return id, items, "", nil
 }

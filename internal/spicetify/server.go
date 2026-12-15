@@ -476,6 +476,14 @@ func (s *Server) dispatch(sess *session, text string) {
 		if id, d, err := parseTracks(text); err == nil {
 			sess.resolveTracks(id, d)
 		}
+	case "search":
+		if id, items, reason, err := parseSearch(text); err == nil {
+			if reason != "" {
+				sess.resolve(id, false, reason)
+			} else {
+				sess.resolveSearch(id, items)
+			}
+		}
 	case "cover":
 		if id, image, err := parseCover(text); err == nil {
 			sess.resolveCover(id, image)

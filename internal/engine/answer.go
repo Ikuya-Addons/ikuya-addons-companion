@@ -144,11 +144,11 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	l := protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
 	switch {
 	case e.player == nil:
-	case req.Kind == protocol.ListCovers:
+	case req.Kind == protocol.ListCovers || req.Kind == protocol.ListSearchCovers:
 		l = e.coversList(req)
 	default:
 		l = e.player.List(req)
-		if (req.Kind == protocol.ListTracks || req.Kind == protocol.ListTrackID) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
+		if waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
 			return // the page may arrive within a tick or two: ask again then
 		}
 		e.placeIndexCovers(&l)
@@ -162,11 +162,22 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	e.sideAnswered(p, protocol.MsgList, body, "list")
 }
 
+// waitsForPage reports whether a request of this kind is held for ListWait
+// while its answer is "loading": a page of songs, a song's id, the rows of a
+// search and the songs of a search result may arrive within a tick or two.
+func waitsForPage(kind byte) bool {
+	switch kind {
+	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearch, protocol.ListSearchTracks:
+		return true
+	}
+	return false
+}
+
 // placeIndexCovers gives each index row the pool file of its prepared cover,
 // under the same condition a covers request uses; a row with no cover, or with
 // covers off for this game load, keeps 0.
 func (e *Engine) placeIndexCovers(l *protocol.List) {
-	if e.covers == nil || l.Kind != protocol.ListIndex {
+	if e.covers == nil || (l.Kind != protocol.ListIndex && l.Kind != protocol.ListSearch) {
 		return
 	}
 	l.Index = slices.Clone(l.Index) // the player's rows are not ours to change
@@ -202,7 +213,7 @@ func (e *Engine) placeAll(pictures [][]byte) []byte {
 // Place answers with 0) every byte is 0, and the pending count is still sent.
 func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	a := e.player.Covers(req)
-	l := protocol.List{Kind: protocol.ListCovers, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
+	l := protocol.List{Kind: req.Kind, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
 	l.Covers = make([]byte, len(a.Covers))
 	if e.covers != nil {
 		l.Covers = e.placeAll(a.Covers)

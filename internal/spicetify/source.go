@@ -28,7 +28,8 @@ var (
 type ackResult struct {
 	err    error
 	tracks *tracksData
-	image  []byte // for a cover command, the picture that came back
+	image  []byte    // for a cover command, the picture that came back
+	search []libItem // for a search or artist command, the rows that came back
 }
 
 // session is one authenticated extension connection.
@@ -113,6 +114,18 @@ func (s *session) resolveTracks(id uint64, d tracksData) {
 	}
 }
 
+// resolveSearch completes the command id with the rows of a result set, if it
+// is still waiting.
+func (s *session) resolveSearch(id uint64, items []libItem) {
+	s.mu.Lock()
+	ch := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	if ch != nil {
+		ch <- ackResult{search: items}
+	}
+}
+
 // resolveCover completes the command id with a picture, if it is still waiting.
 // A nil image is an answer too: the extension replied, but with nothing usable.
 func (s *session) resolveCover(id uint64, image []byte) {
@@ -170,6 +183,7 @@ type Source struct {
 	heldVolUntil time.Time
 
 	lib    library     // the browsable library, see library.go
+	search searchState // the result sets of the game's searches, see search.go
 	covers coverCache  // playlist covers, see covers.go
 	disk   *diskCovers // prepared covers kept between runs; nil for none
 	trim   func()      // asked for when a burst of cover work ends; nil for none. Set before use
@@ -251,6 +265,7 @@ func (s *Source) attach(sess *session) *session {
 	s.hasState = false
 	s.hasQueue = false
 	s.lib.drop()
+	s.search.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
 	s.dropSheets()
 	s.mu.Unlock()
@@ -269,6 +284,7 @@ func (s *Source) detach(sess *session) {
 	s.hasState = false
 	s.hasQueue = false
 	s.lib.drop()
+	s.search.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
 	s.dropSheets()
 	s.mu.Unlock()
@@ -391,6 +407,7 @@ func (s *Source) State(now time.Time) protocol.State {
 
 		CanVolume:    d.canVolume,
 		CanQueueEdit: d.canQueueEdit,
+		CanSearch:    d.canSearch,
 	}
 	if d.canVolume {
 		st.Volume = d.volume
@@ -400,6 +417,9 @@ func (s *Source) State(now time.Time) protocol.State {
 	}
 	if s.lib.has {
 		st.LibraryRev = s.lib.rev
+	}
+	if s.search.cur != nil {
+		st.SearchRev = s.search.cur.rev
 	}
 	return st
 }
@@ -505,6 +525,11 @@ func (s *Source) Do(c protocol.Command) error {
 	case protocol.CmdQueueEdit:
 		name = "queueEdit"
 		arg, sess, err = s.queueEditWire(c)
+	case protocol.CmdSearch:
+		// Answered at once: the extension is asked in the background.
+		return s.doSearch(c)
+	case protocol.CmdSearchPlay:
+		name, arg, sess, err = s.searchPlayWire(c)
 	default:
 		name, arg, err = commandWire(c)
 		sess = s.current()

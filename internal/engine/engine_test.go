@@ -1905,6 +1905,49 @@ func TestEngineCoversWithoutAPlayerAnswerNone(t *testing.T) {
 	}
 }
 
+func TestEngineAnswersASearchCoversRequestWithPoolFilesAndItsOwnKind(t *testing.T) {
+	r := newRig(t)
+	r.covers.placeMap = map[string]byte{"one": 7}
+	r.player.covers = protocol.CoverAnswer{Status: protocol.ListOK, Rev: 4, Pending: 1, Covers: [][]byte{[]byte("one"), nil}}
+	r.link(nonceA)
+	req := protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: 4}
+	r.see(win1, listRequestPx(1, req))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListSearchCovers, Status: protocol.ListOK, Rev: 4,
+		Total: 1, Covers: []byte{7, 0}})
+	if len(want) != 1 || !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the search covers answer is not in slot 1")
+	}
+	if len(r.player.coverReq) != 1 || r.player.coverReq[0] != req || len(r.player.listReqs) != 0 {
+		t.Fatalf("player asked %+v (lists %+v)", r.player.coverReq, r.player.listReqs)
+	}
+}
+
+func TestEngineSearchRowsCarryArt(t *testing.T) {
+	r := newRig(t)
+	r.covers.placeMap = map[string]byte{"sheet": 5}
+	rows := []protocol.IndexRow{{Kind: protocol.RowSong, Name: "A", Sub: "B", Count: 60}, {Kind: protocol.RowArtist, Name: "C"}}
+	r.player.list = protocol.List{Kind: protocol.ListSearch, Status: protocol.ListOK, Rev: 4, Total: 2, Index: rows,
+		IndexCovers: [][]byte{[]byte("sheet"), nil}}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListSearch, Rev: 4}))
+	withArt := append([]protocol.IndexRow(nil), rows...)
+	withArt[0].Art = 5
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListSearch, Status: protocol.ListOK, Rev: 4, Total: 2, Index: withArt})
+	if !bytes.Equal(r.slotBytes(1), want[0]) {
+		t.Fatal("the search rows do not carry their art")
+	}
+}
+
+func TestEngineSearchSongsWaitBrieflyWhileLoading(t *testing.T) {
+	r := newRig(t)
+	r.player.list = protocol.List{Kind: protocol.ListSearchTracks, Status: protocol.ListLoading, Rev: 4}
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListSearchTracks, Rev: 4, Item: 1}))
+	if r.written(1) || r.e.pending == nil {
+		t.Fatal("answered loading at once")
+	}
+}
+
 func maxIndexRows(n int) ([]protocol.IndexRow, [][]byte) {
 	var rows []protocol.IndexRow
 	var covers [][]byte

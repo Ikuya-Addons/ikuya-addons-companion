@@ -74,26 +74,6 @@ func (l *library) clear() {
 	l.inflight = nil
 }
 
-// keepListsIn drops the pages and fetches of lists that are not in items, and
-// keeps the rest: pages are keyed by the list's address, so they stay right
-// when a row moves to another index.
-func (l *library) keepListsIn(items []libItem) {
-	have := make(map[string]bool, len(items))
-	for _, it := range items {
-		have[it.uri] = true
-	}
-	for k := range l.pages {
-		if !have[k.uri] {
-			delete(l.pages, k)
-		}
-	}
-	for k := range l.inflight {
-		if !have[k.uri] {
-			delete(l.inflight, k)
-		}
-	}
-}
-
 // sameRows reports whether a and b list the same rows in the same order,
 // ignoring counts, which move on their own. The extension holds the recent
 // rows still for as long as the rest of the library is unchanged, so they
@@ -160,7 +140,7 @@ func (s *Source) applyLibrary(sess *session, items []libItem) {
 	var line string
 	if s.lib.rev == 0 || !sameRows(s.lib.items, items) {
 		s.lib.rev = s.lib.rev%255 + 1
-		s.lib.keepListsIn(items)
+		s.keepLists(items)
 		s.covers.eager = coverEager{} // loading ahead waits for the game to ask again
 		s.dropSheets()
 		line = fmt.Sprintf("spicetify: library changed (rev %d): %s", s.lib.rev, describeChange(s.lib.items, items))
@@ -278,9 +258,8 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := protocol.List{Kind: req.Kind, Item: req.Item, Offset: req.Offset}
-	if req.Kind >= protocol.ListSearch { // search lists are not served yet
-		out.Status = protocol.ListNone
-		return out
+	if req.Kind >= protocol.ListSearch {
+		return s.searchList(req, out)
 	}
 	if s.sess == nil || !s.lib.has {
 		out.Status = protocol.ListNone
@@ -316,7 +295,15 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	if req.Kind == protocol.ListTrackID {
 		return s.listTrackID(out, items[req.Item].uri, int(req.Offset))
 	}
-	key := pageKey{items[req.Item].uri, int(req.Offset)}
+	return s.pageList(out, items[req.Item].uri)
+}
+
+// pageList answers the page of songs of the list uri that begins at out.Offset
+// from the pages kept; a page not kept starts a fetch and answers "loading".
+// The list's address is all it needs, so library rows and search results share
+// it. Callers hold mu.
+func (s *Source) pageList(out protocol.List, uri string) protocol.List {
+	key := pageKey{uri, int(out.Offset)}
 	e, ok := s.lib.pages[key]
 	if ok {
 		ttl := pageTTL
@@ -339,7 +326,7 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 	default:
 		out.Total = protocol.ClampU16(e.total)
 		out.Tracks = e.tracks
-		s.readAhead(items[req.Item].uri, key.offset+protocol.MaxListRows, e.total)
+		s.readAhead(uri, key.offset+protocol.MaxListRows, e.total)
 	}
 	return out
 }

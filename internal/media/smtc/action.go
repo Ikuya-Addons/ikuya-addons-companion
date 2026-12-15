@@ -3,6 +3,7 @@ package smtc
 import (
 	"fmt"
 
+	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -61,6 +62,9 @@ func planCommand(c protocol.Command) (action, error) {
 			return action{Kind: actRepeat, Repeat: repeatTrack}, nil
 		}
 		return action{}, fmt.Errorf("repeat argument %d out of range", c.Arg)
+	}
+	if c.ID == protocol.CmdSearch || c.ID == protocol.CmdSearchPlay {
+		return action{}, fmt.Errorf("%w: the system session cannot search", media.ErrUnsupported)
 	}
 	return action{}, fmt.Errorf("unknown command id 0x%02x", c.ID)
 }
