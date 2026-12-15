@@ -120,6 +120,10 @@ func TestAllowedImageURL(t *testing.T) {
 		"https://image-cdn-f1.spotifycdn.com/x",
 		"https://user@i.scdn.co/x",
 		"https://i.scdn.co:8443/x",
+		"https://i.scdn.co@evil.example/",
+		"https://i.scdn.co./x",
+		"https://I.SCDN.CO/x",
+		"https://i.scdn.cо/x",
 		"https://x@evil.example\\@i.scdn.co/x",
 		"",
 	} {
@@ -580,6 +584,27 @@ func TestErrorsNeverCarryTheTokenOrURL(t *testing.T) {
 	for _, bad := range []string{"tok-1", "stored-refresh", "http://"} {
 		if strings.Contains(err.Error(), bad) {
 			t.Fatalf("error %q contains %q", err, bad)
+		}
+	}
+}
+
+func TestRetryAfterIsReadSafely(t *testing.T) {
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for header, want := range map[string]time.Duration{
+		"7":                    7 * time.Second,
+		" 12 ":                 12 * time.Second,
+		"":                     defaultPause,
+		"soon":                 defaultPause,
+		"-5":                   defaultPause,
+		"86401":                maxPause,
+		"10000000000":          maxPause,
+		"9223372036854775807":  maxPause,
+		"99999999999999999999": defaultPause,
+	} {
+		c := &Client{now: func() time.Time { return base }}
+		c.pause(header)
+		if got := c.Blocked().Sub(base); got != want {
+			t.Errorf("Retry-After %q: paused for %v, want %v", header, got, want)
 		}
 	}
 }

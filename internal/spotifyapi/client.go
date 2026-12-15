@@ -167,10 +167,13 @@ func (c *Client) do(ctx context.Context, what, method, path string, q url.Values
 			c.pause(resp.Header.Get("Retry-After"))
 			return resp.StatusCode, ErrRateLimited
 		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+			if out == nil {
+				return resp.StatusCode, nil // a command succeeded whatever came back
+			}
 			if rerr != nil {
 				return resp.StatusCode, fmt.Errorf("%s: %w", what, rerr)
 			}
-			if out == nil || resp.StatusCode == http.StatusNoContent || len(bytes.TrimSpace(data)) == 0 {
+			if resp.StatusCode == http.StatusNoContent || len(bytes.TrimSpace(data)) == 0 {
 				return resp.StatusCode, nil
 			}
 			if err := json.Unmarshal(data, out); err != nil {
@@ -207,7 +210,8 @@ func readCapped(r io.Reader, limit int) ([]byte, error) {
 func (c *Client) pause(retryAfter string) {
 	d := defaultPause
 	if n, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && n >= 0 {
-		d = min(time.Duration(n)*time.Second, maxPause)
+		// Capped as a count first: a huge count would overflow a Duration.
+		d = time.Duration(min(n, int(maxPause/time.Second))) * time.Second
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -307,8 +311,8 @@ func (c *Client) Playback(ctx context.Context) (*Playback, error) {
 	if err != nil {
 		return nil, err
 	}
-	if status == http.StatusNoContent {
-		return nil, nil
+	if status == http.StatusNoContent || (p.Item == nil && p.Device.ID == "") {
+		return nil, nil // nothing is playing anywhere
 	}
 	return &p, nil
 }
