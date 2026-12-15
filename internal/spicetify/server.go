@@ -377,7 +377,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			s.logf("spicetify: extension disconnected: %v", err)
 			return
 		}
-		s.dispatch(sess, text)
+		dispatch(s.src, sess, text)
 	}
 }
 
@@ -474,9 +474,9 @@ func (s *Server) authenticate(conn *Conn) (*session, bool) {
 	return newSession(conn, h), true
 }
 
-// dispatch applies one message from the authenticated extension. Anything it
-// cannot make sense of is dropped.
-func (s *Server) dispatch(sess *session, text string) {
+// dispatch applies one message from the extension, once its session exists,
+// to src. Anything it cannot make sense of is dropped.
+func dispatch(src *Source, sess *session, text string) {
 	typ, err := messageType(text)
 	if err != nil {
 		return
@@ -484,15 +484,15 @@ func (s *Server) dispatch(sess *session, text string) {
 	switch typ {
 	case "state":
 		if d, err := parseState(text); err == nil {
-			s.src.applyState(sess, d)
+			src.applyState(sess, d)
 		}
 	case "queue":
 		if t, u, err := parseQueue(text); err == nil {
-			s.src.applyQueue(sess, t, u)
+			src.applyQueue(sess, t, u)
 		}
 	case "library":
 		if items, err := parseLibrary(text); err == nil {
-			s.src.applyLibrary(sess, items)
+			src.applyLibrary(sess, items)
 		}
 	case "tracks":
 		if id, d, err := parseTracks(text); err == nil {

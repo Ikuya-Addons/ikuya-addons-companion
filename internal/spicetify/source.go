@@ -35,7 +35,7 @@ type ackResult struct {
 // session is one authenticated connection to a backend: an extension's
 // websocket, or whatever Attach was given.
 type session struct {
-	conn                       *Conn
+	conn                       MessageConn
 	backend                    asker // answers the commands; set when the session is attached
 	extVersion, spotifyVersion string
 
@@ -44,7 +44,7 @@ type session struct {
 	dead    bool
 }
 
-func newSession(conn *Conn, h hello) *session {
+func newSession(conn MessageConn, h hello) *session {
 	return &session{
 		conn:           conn,
 		extVersion:     h.extVersion,
