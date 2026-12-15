@@ -30,6 +30,7 @@ var coverTimeout = 9 * time.Second
 // coverEntry is what is known about one playlist address: the cover turned
 // into the game's file bytes, or that fetching it failed at time at.
 type coverEntry struct {
+	ck     string // the cover's identity the library named; "" when it named none
 	cover  []byte
 	failed bool
 	at     time.Time
@@ -118,7 +119,7 @@ type coverAsk struct {
 
 // storeCover records the result for uri, evicting the oldest address when the
 // cache is full. Callers hold mu.
-func (s *Source) storeCover(uri string, cover []byte, failed bool) {
+func (s *Source) storeCover(uri, ck string, cover []byte, failed bool) {
 	c := &s.covers
 	if c.entries == nil {
 		c.entries = map[string]coverEntry{}
@@ -131,7 +132,16 @@ func (s *Source) storeCover(uri string, cover []byte, failed bool) {
 		c.order = c.order[1:]
 	}
 	c.order = append(c.order, uri)
-	c.entries[uri] = coverEntry{cover: cover, failed: failed, at: s.now()}
+	c.entries[uri] = coverEntry{ck: ck, cover: cover, failed: failed, at: s.now()}
+}
+
+// forgetCover drops what is kept for uri, and the finished sheets, which may
+// hold its picture. Callers hold mu.
+func (s *Source) forgetCover(uri string) {
+	c := &s.covers
+	delete(c.entries, uri)
+	c.order = slices.DeleteFunc(c.order, func(u string) bool { return u == uri })
+	s.dropSheets()
 }
 
 // Covers answers a covers request from what is kept; it never waits for the
@@ -181,8 +191,8 @@ func (s *Source) startCoverFetches() {
 		if want == "" {
 			return
 		}
-		sess := s.sess
-		if !s.spawn(func() { s.fetchCover(sess, want) }) {
+		sess, ck := s.sess, s.coverKeyOf(want)
+		if !s.spawn(func() { s.fetchCover(sess, want, ck) }) {
 			return
 		}
 		if s.covers.fetching == nil {
@@ -190,6 +200,17 @@ func (s *Source) startCoverFetches() {
 		}
 		s.covers.fetching[want] = true
 	}
+}
+
+// coverKeyOf returns the identity the library names for the cover of uri, or ""
+// when it names none. Callers hold mu.
+func (s *Source) coverKeyOf(uri string) string {
+	for _, it := range s.lib.items {
+		if it.uri == uri && it.art {
+			return it.ck
+		}
+	}
+	return ""
 }
 
 // wantsCover reports whether uri has no usable answer and no fetch under way.
@@ -203,9 +224,9 @@ func (s *Source) wantsCover(uri string, now time.Time) bool {
 }
 
 // nextWanted returns the address of the next cover to fetch, or "" when there
-// is none. Rows of the last asked range come first; then, once the game has
-// asked for the index of this library, its first maxCoverEntries art rows in
-// order. A range or an index ask for another revision counts for nothing.
+// is none. The blocks of the last asked range come first; then, once the game
+// has asked for the index of this library, its first maxCoverEntries art rows
+// in order, so block 0 is complete before block 1 is started. A range or an index ask for another revision counts for nothing.
 // Callers hold mu.
 func (s *Source) nextWanted() string {
 	if !s.lib.has {
@@ -214,7 +235,12 @@ func (s *Source) nextWanted() string {
 	now := s.now()
 	items := s.lib.items
 	if a := s.covers.asked; a.has && s.lib.rev == a.rev && a.offset <= len(items) {
-		for _, it := range items[a.offset:min(len(items), a.offset+a.count)] {
+		// A sheet holds a whole block, so the blocks the range touches come first,
+		// each from its first row.
+		first := a.offset / art.SheetCells * art.SheetCells
+		last := min(len(items), a.offset+a.count)
+		last = min(len(items), (last+art.SheetCells-1)/art.SheetCells*art.SheetCells)
+		for _, it := range items[first:last] {
 			if it.art && s.wantsCover(it.uri, now) {
 				return it.uri
 			}
@@ -238,10 +264,10 @@ func (s *Source) nextWanted() string {
 }
 
 // fetchCover asks the extension for one playlist's picture and keeps the
-// answer, then goes on to the next row of the last asked range that nobody is
-// fetching, until none is left or the connection ended. It holds no lock while
-// it waits.
-func (s *Source) fetchCover(sess *session, uri string) {
+// answer (in memory, and on disk when the library named its identity ck), then
+// goes on to the next wanted row, until none is left or the connection ended.
+// It holds no lock while it waits.
+func (s *Source) fetchCover(sess *session, uri, ck string) {
 	for {
 		var cover []byte
 		r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
@@ -256,12 +282,23 @@ func (s *Source) fetchCover(sess *session, uri string) {
 			s.mu.Unlock()
 			return
 		}
-		s.storeCover(uri, cover, cover == nil)
+		// A library that named another picture since is not answered by this
+		// one: nothing is kept, and the row is asked for again.
+		current := s.coverKeyOf(uri) == ck
+		if current {
+			s.storeCover(uri, ck, cover, cover == nil)
+		}
+		disk, doneURI, doneCK := s.disk, uri, ck
 		uri = s.nextWanted()
+		ck = ""
 		if uri != "" {
 			s.covers.fetching[uri] = true
+			ck = s.coverKeyOf(uri)
 		}
 		s.mu.Unlock()
+		if current && cover != nil {
+			disk.store(doneURI, doneCK, cover)
+		}
 		if uri == "" {
 			return
 		}

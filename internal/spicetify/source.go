@@ -169,8 +169,9 @@ type Source struct {
 	heldVol      byte
 	heldVolUntil time.Time
 
-	lib    library    // the browsable library, see library.go
-	covers coverCache // playlist covers, see covers.go
+	lib    library     // the browsable library, see library.go
+	covers coverCache  // playlist covers, see covers.go
+	disk   *diskCovers // prepared covers kept between runs; nil for none
 }
 
 // commandHold is how long an acknowledged like, shuffle or repeat overrides

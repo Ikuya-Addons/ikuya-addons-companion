@@ -50,6 +50,9 @@ type Options struct {
 	SaveTokenHash func(string) error
 	// Log receives rare events only. Nil discards them.
 	Log func(string, ...any)
+	// CoverDir is the folder prepared covers are kept in between runs; "" for
+	// none.
+	CoverDir string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -130,6 +133,10 @@ func Start(o Options) (*Server, error) {
 	}
 	s.src = newSource(o.Now, s.spawn)
 	s.src.logf = o.Log
+	if d := newDiskCovers(o.CoverDir, o.Now, o.Log); d != nil {
+		s.src.disk = d
+		s.spawn(d.Prune)
+	}
 	s.srv = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),
 		ReadHeaderTimeout: 5 * time.Second,

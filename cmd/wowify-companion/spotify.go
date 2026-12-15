@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -51,8 +52,9 @@ func (l *spotifyLink) Start() error {
 			_, err := l.store.Update(func(c *config.Config) { c.SpicetifyTokenHash = h })
 			return err
 		},
-		Log: l.serverLog,
-		Now: time.Now,
+		Log:      l.serverLog,
+		Now:      time.Now,
+		CoverDir: coverDir(),
 	})
 	if err != nil {
 		return err
@@ -133,4 +135,14 @@ func openPlayer(preferred string, spot *spotifyLink) (media.Player, error) {
 		return nil, err
 	}
 	return spot.wrapPlayer(p), nil
+}
+
+// coverDir is the folder prepared playlist covers are kept in between runs,
+// inside the companion's own folder; "" when there is no per-user folder.
+func coverDir() string {
+	p := config.DefaultPath()
+	if p == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(p), "covers")
 }

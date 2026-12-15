@@ -233,7 +233,7 @@ func TestCoverCacheHoldsAtMostAHundredFiftyAndDropsTheOldest(t *testing.T) {
 	src.mu.Lock()
 	defer src.mu.Unlock()
 	for i := range maxCoverEntries + 10 {
-		src.storeCover(fmt.Sprint("spotify:playlist:", i), []byte{byte(i)}, false)
+		src.storeCover(fmt.Sprint("spotify:playlist:", i), "", []byte{byte(i)}, false)
 	}
 	if n := len(src.covers.entries); n != maxCoverEntries {
 		t.Fatalf("%d entries", n)
@@ -245,7 +245,7 @@ func TestCoverCacheHoldsAtMostAHundredFiftyAndDropsTheOldest(t *testing.T) {
 		t.Fatal("the newest entry was dropped")
 	}
 	// Storing an address again replaces it without growing the cache.
-	src.storeCover("spotify:playlist:50", nil, true)
+	src.storeCover("spotify:playlist:50", "", nil, true)
 	if len(src.covers.entries) != maxCoverEntries || len(src.covers.order) != maxCoverEntries {
 		t.Fatalf("%d entries, %d in order", len(src.covers.entries), len(src.covers.order))
 	}
@@ -473,7 +473,7 @@ func TestEagerCoversGoOnInLibraryOrderAndSkipWhatIsKept(t *testing.T) {
 	c.sendJSON(artLibrary(4))
 	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
 	p.mu.Lock()
-	p.storeCover("spotify:playlist:a1", []byte("kept"), false)
+	p.storeCover("spotify:playlist:a1", "", []byte("kept"), false)
 	p.mu.Unlock()
 	l := p.List(indexReq(1))
 	if len(l.IndexCovers) != 4 || l.IndexCovers[1] != nil || l.IndexCovers[0] != nil {
@@ -505,12 +505,13 @@ func TestEagerCoversAreAskedRangeFirstAndCappedAtTheCache(t *testing.T) {
 	waitUntil(t, func() bool { return p.State(ts.clk.Now()).LibraryRev == 1 }, "library")
 	p.List(indexReq(1))
 	first := recvCmd(t, c, "cover")
-	// The game asks about rows far down: those come before the rest.
+	// The game asks about rows far down: their block (rows 96 to 111) comes
+	// before the rest, from its first row.
 	req := coversReq(1, 100)
 	p.Covers(req)
 	c.sendJSON(coverReply(first["id"], jpegB64(t, 1)))
 	cmd := recvCmd(t, c, "cover")
-	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:a100" {
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:playlist:a96" {
 		t.Fatalf("asked range did not come first: %v", arg)
 	}
 	p.mu.Lock()

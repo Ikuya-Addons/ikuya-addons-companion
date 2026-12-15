@@ -321,7 +321,8 @@ type libItem struct {
 	name, sub string
 	count     uint16
 	uri       string
-	art       bool // a cover can be fetched for it
+	art       bool   // a cover can be fetched for it
+	ck        string // the cover's identity, 12 lowercase hex digits; "" when not sent
 }
 
 type libraryMsg struct {
@@ -332,6 +333,7 @@ type libraryMsg struct {
 		Count *float64 `json:"count"`
 		URI   string   `json:"uri"`
 		Art   bool     `json:"art"`
+		CK    string   `json:"ck"`
 	} `json:"items"`
 }
 
@@ -375,9 +377,24 @@ func parseLibrary(text string) ([]libItem, error) {
 			count: protocol.ClampU16(int(n)),
 			uri:   it.URI,
 			art:   it.Art,
+			ck:    coverKeyOf(it.Art, it.CK),
 		})
 	}
 	return out, nil
+}
+
+// coverKeyOf returns ck when it is a cover identity (12 lowercase hex digits)
+// of a row with art, and "" otherwise.
+func coverKeyOf(hasArt bool, ck string) string {
+	if !hasArt || len(ck) != 12 {
+		return ""
+	}
+	for i := range len(ck) {
+		if c := ck[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return ""
+		}
+	}
+	return ck
 }
 
 // maxURIBytes bounds a Spotify address.

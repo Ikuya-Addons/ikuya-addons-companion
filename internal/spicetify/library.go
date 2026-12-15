@@ -169,7 +169,72 @@ func (s *Source) applyLibrary(sess *session, items []libItem) {
 	if line != "" && logf != nil {
 		logf("%s", line)
 	}
+	s.loadDiskCovers(sess)
 	s.tick()
+}
+
+// loadDiskCovers puts the covers the library names (by identity) and the disk
+// holds into the cover cache at once, so they are neither fetched nor waited
+// for; a cover whose identity changed is forgotten and fetched again. Rows
+// without an identity (an older extension) are left to the fetches. The files
+// are read without the lock, while the rows being read count as under way, so
+// no fetch starts for them meanwhile.
+func (s *Source) loadDiskCovers(sess *session) {
+	type want struct{ uri, ck string }
+	var wants []want
+	var stale []want // identities replaced, whose files are no longer needed
+	s.mu.Lock()
+	if s.sess != sess || s.disk == nil {
+		s.mu.Unlock()
+		return
+	}
+	seen := 0
+	for _, it := range s.lib.items {
+		if !it.art {
+			continue
+		}
+		if seen++; seen > maxCoverEntries {
+			break
+		}
+		if it.ck == "" {
+			continue
+		}
+		if e, ok := s.covers.entries[it.uri]; ok {
+			if e.ck == it.ck {
+				continue
+			}
+			stale = append(stale, want{it.uri, e.ck})
+			s.forgetCover(it.uri)
+		}
+		if s.covers.fetching[it.uri] {
+			continue
+		}
+		if s.covers.fetching == nil {
+			s.covers.fetching = map[string]bool{}
+		}
+		s.covers.fetching[it.uri] = true
+		wants = append(wants, want{it.uri, it.ck})
+	}
+	disk := s.disk
+	s.mu.Unlock()
+	for _, w := range stale {
+		disk.remove(w.uri, w.ck)
+	}
+	covers := make([][]byte, len(wants))
+	for i, w := range wants {
+		covers[i] = disk.load(w.uri, w.ck)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, w := range wants {
+		delete(s.covers.fetching, w.uri)
+		if _, has := s.covers.entries[w.uri]; covers[i] != nil && !has && s.sess == sess && s.coverKeyOf(w.uri) == w.ck {
+			s.storeCover(w.uri, w.ck, covers[i], false)
+		}
+	}
+	if s.sess == sess {
+		s.startCoverFetches()
+	}
 }
 
 // List answers a library request from what is kept; it never waits for the
