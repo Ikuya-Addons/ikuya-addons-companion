@@ -335,15 +335,86 @@
     return out;
   }
 
+  // Seen against a live Spotify: a playlist that no longer exists (deleted, or
+  // its owner's account is gone) stays in the library with its old name.
+  // Spotify does not show such a row, and opening one fails. Nothing in the
+  // library's own answer tells it from a real playlist Spotify has not loaded
+  // yet (it loads a playlist only once its row has been on screen), so the one
+  // sure test is to ask for the playlist: Spotify refuses one that is gone
+  // with "Invalid playlist ...". To keep the asking small, only the playlists
+  // that could be gone are asked about: the ones not loaded whose owner has no
+  // display name (a real owner has one). A playlist nobody may see (canView
+  // false) is left out without asking.
+  const GONE_ASK_MAX = 40; // playlists asked about in one library read
+  const GONE_ASK_TIMEOUT_MS = 4000;
+  const GONE_RECHECK_MS = 30 * 60 * 1000;
+
+  // The playlists to leave out at once (hidden, {address: true}) and the ones
+  // worth asking Spotify about (ask, addresses in library order).
+  function suspectPlaylists(contents, rootItems) {
+    const hidden = {};
+    const ask = [];
+    const seen = {};
+    (function walk(items, depth) {
+      if (!Array.isArray(items) || depth > 20) return;
+      for (const it of items) {
+        if (!it) continue;
+        if (it.type === "folder") { walk(it.items, depth + 1); continue; }
+        if (it.type !== "playlist" || !text(it.uri) || seen[it.uri]) continue;
+        seen[it.uri] = true;
+        if (it.isLoaded === false && !(it.owner && text(it.owner.displayName))) ask.push(it.uri);
+      }
+    })(rootItems, 0);
+    for (const it of Array.isArray(contents) ? contents : []) {
+      if (!it || it.type !== "playlist" || !text(it.uri)) continue;
+      if (it.canView === false) { hidden[it.uri] = true; continue; }
+      // A playlist row that is not among the player's playlists at all.
+      if (it.isLoading === true && !seen[it.uri]) { seen[it.uri] = true; ask.push(it.uri); }
+    }
+    return { hidden: hidden, ask: ask.filter(function (uri) { return !hidden[uri]; }) };
+  }
+
+  // Whether Spotify's refusal of a playlist says the playlist does not exist.
+  // Any other failure (no answer in time, no network) says nothing.
+  function saysGone(err) {
+    return /invalid playlist/i.test(String((err && err.message) || err || ""));
+  }
+
+  // The suspects to ask about now: the ones with no answer yet, or an old one.
+  // answers is {address: {gone: boolean, at: when}}.
+  function playlistsToAsk(ask, answers, now) {
+    const out = [];
+    for (const uri of ask || []) {
+      const a = answers && answers[uri];
+      if (a && now - a.at < GONE_RECHECK_MS) continue;
+      out.push(uri);
+      if (out.length >= GONE_ASK_MAX) break;
+    }
+    return out;
+  }
+
+  // The playlists to leave out of the library: {address: true}. A suspect
+  // with no answer stays in.
+  function gonePlaylists(suspects, answers) {
+    const gone = {};
+    for (const uri of Object.keys((suspects && suspects.hidden) || {})) gone[uri] = true;
+    for (const uri of (suspects && suspects.ask) || []) {
+      if (answers && answers[uri] && answers[uri].gone === true) gone[uri] = true;
+    }
+    return gone;
+  }
+
   // The rootlist flattened depth first: only playlists, folders walked through.
-  function flattenRootlist(items, depth) {
+  // gone, when given, names more playlists to leave out.
+  function flattenRootlist(items, depth, gone) {
     const out = [];
     if (!Array.isArray(items) || (depth || 0) > 20) return out;
     for (const it of items) {
       if (!it) continue;
       if (it.type === "folder") {
-        for (const p of flattenRootlist(it.items, (depth || 0) + 1)) out.push(p);
+        for (const p of flattenRootlist(it.items, (depth || 0) + 1, gone)) out.push(p);
       } else if (it.type === "playlist" && text(it.uri)) {
+        if (gone && gone[it.uri]) continue;
         const p = { name: text(it.name), uri: text(it.uri), count: ms(it.totalLength) };
         const cover = coverUrl(it.images);
         if (cover) p.cover = cover;
@@ -355,10 +426,11 @@
 
   // Up to n playlists and albums, the most recently played first. Items that
   // were never played carry no time and are left out.
-  function recentItems(contents, n) {
+  // gone, when given, names playlists to leave out.
+  function recentItems(contents, n, gone) {
     const list = [];
     for (const it of Array.isArray(contents) ? contents : []) {
-      if (!it || (it.type !== "playlist" && it.type !== "album") || !text(it.uri)) continue;
+      if (!it || (it.type !== "playlist" && it.type !== "album") || !text(it.uri) || (gone && gone[it.uri])) continue;
       const t = toTime(it.lastPlayedAt);
       if (t > 0) list.push({ t: t, it: it });
     }
@@ -399,8 +471,9 @@
     return out;
   }
 
-  function playlistItems(rootItems) {
-    return flattenRootlist(rootItems).map(function (p) {
+  // gone, when given, names playlists to leave out.
+  function playlistItems(rootItems, gone) {
+    return flattenRootlist(rootItems, 0, gone).map(function (p) {
       const r = { kind: "playlist", name: p.name, sub: "", count: p.count, uri: p.uri };
       if (p.cover) r.cover = p.cover;
       return r;
@@ -1360,7 +1433,7 @@
   const helpers = {
     badgeHome, makeBadge, placeBadge, BADGE_ID,
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
-    byteLen, clipBytes, flattenRootlist, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
+    byteLen, clipBytes, flattenRootlist, suspectPlaylists, saysGone, playlistsToAsk, gonePlaylists, GONE_ASK_MAX, GONE_RECHECK_MS, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
     assembleLibrary, libraryKey, coverKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
@@ -1563,6 +1636,26 @@
       return all;
     }
 
+    // What Spotify said about each playlist that could be gone.
+    const goneAnswers = {};
+
+    // Asks Spotify about the playlists that could be gone and returns the ones
+    // to leave out. The asking is bounded in count and time, so the library
+    // is never held up for long.
+    async function findGone(contents, rootlist) {
+      const suspects = suspectPlaylists(contents, rootlist);
+      const now = Date.now();
+      await Promise.all(playlistsToAsk(suspects.ask, goneAnswers, now).map(async function (uri) {
+        try {
+          await withTimeout(Promise.resolve().then(function () { return platform().PlaylistAPI.getMetadata(uri); }), GONE_ASK_TIMEOUT_MS);
+          goneAnswers[uri] = { gone: false, at: now };
+        } catch (e) {
+          if (saysGone(e)) goneAnswers[uri] = { gone: true, at: now };
+        }
+      }));
+      return gonePlaylists(suspects, goneAnswers);
+    }
+
     async function refreshLibrary(force) {
       if (!connected || libRunning === libGen) return;
       const gen = libGen;
@@ -1580,8 +1673,9 @@
           if (!r) throw new Error("no tracks");
           return ms(r.totalLength);
         }) : null;
-        const recent = recentItems(contents);
-        const lists = rootlist ? playlistItems(rootlist) : null;
+        const gone = await findGone(contents, rootlist);
+        const recent = recentItems(contents, undefined, gone);
+        const lists = rootlist ? playlistItems(rootlist, gone) : null;
         const albums = contents ? albumItems(contents) : null;
         const items = holdRecents(assembleLibrary(
           recent,
