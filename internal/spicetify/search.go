@@ -202,7 +202,8 @@ func (s *Source) runSearch(sess *session, set *resultSet, name string, arg any) 
 	if s.sess != sess || set.status != searchLoading {
 		return
 	}
-	if err != nil || r.err != nil {
+	if err != nil || r.err != nil || (set != s.search.cur && set != s.search.prev) {
+		// A set the game has moved past keeps none of its answer.
 		set.status = searchFailed
 		return
 	}
@@ -248,7 +249,14 @@ func (s *Source) searchPlayWire(c protocol.Command) (string, any, *session, erro
 		return "playTrack", map[string]any{"uri": it.uri, "positionMs": int64(0)}, s.sess, nil
 	case protocol.RowAlbum, protocol.RowPlaylist:
 		if c.Action == protocol.SearchActQueue {
-			return "", nil, nil, fmt.Errorf("%w: a list cannot be added to the queue", media.ErrUnsupported)
+			if c.Track == protocol.PlayFromTop {
+				return "", nil, nil, fmt.Errorf("%w: a list cannot be added to the queue", media.ErrUnsupported)
+			}
+			id, ok := s.pagedTrackID(it.uri, int(c.Track))
+			if !ok {
+				return "", nil, nil, fmt.Errorf("%w: song %d of a list is not known", errSearchStale, c.Track)
+			}
+			return "queueTrack", map[string]any{"uri": trackURIPrefix + id}, s.sess, nil
 		}
 		arg := map[string]any{"uri": it.uri}
 		if c.Track != protocol.PlayFromTop {
@@ -260,6 +268,22 @@ func (s *Source) searchPlayWire(c protocol.Command) (string, any, *session, erro
 		return "playList", arg, s.sess, nil
 	}
 	return "", nil, nil, fmt.Errorf("%w: an artist cannot be played", media.ErrUnsupported)
+}
+
+// pagedTrackID is the track id of song idx of the list uri, read from the
+// pages kept; ok is false when no kept page holds it or it has no address.
+// Callers hold mu.
+func (s *Source) pagedTrackID(uri string, idx int) (string, bool) {
+	now := s.now()
+	for k, e := range s.lib.pages {
+		if k.uri != uri || e.failed || !e.live(now) || k.offset > idx {
+			continue
+		}
+		if i := idx - k.offset; i < len(e.ids) && e.ids[i] != "" {
+			return e.ids[i], true
+		}
+	}
+	return "", false
 }
 
 // knownTotal is how many songs the list uri holds, when a page of it is kept.

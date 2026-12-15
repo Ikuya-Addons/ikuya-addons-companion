@@ -448,7 +448,7 @@ func TestSearchPlayMapping(t *testing.T) {
 		}
 	}
 	for _, cmd := range []protocol.Command{
-		play(2, protocol.PlayFromTop, protocol.SearchActQueue), // a list is not queued
+		play(2, protocol.PlayFromTop, protocol.SearchActQueue), // a whole list is not queued
 		play(3, protocol.PlayFromTop, protocol.SearchActQueue),
 		play(1, protocol.PlayFromTop, protocol.SearchActPlay), // an artist is not played
 		play(1, protocol.PlayFromTop, protocol.SearchActQueue),
@@ -808,4 +808,120 @@ func decodeB64(t *testing.T, s string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// A song inside an opened album or playlist is queued by the address its page
+// holds; a song whose page is not kept, or that has no address, is a changed
+// list.
+func TestSearchQueueSongOfAnOpenedList(t *testing.T) {
+	ts, c, p := searchUp(t)
+	rev := resultsFor(t, ts, c, p, "queue", sampleResults()...)
+	p.List(searchReq(protocol.ListSearchTracks, rev, 2, 0))
+	tr := recvCmd(t, c, "tracks")
+	reply := tracksReply(tr["id"], 100, 0, 40)
+	rowsOut := reply["tracks"].([]map[string]any)
+	for i, row := range rowsOut {
+		row["uri"] = "spotify:track:" + sid(500+i)
+	}
+	delete(rowsOut[7], "uri") // a local file
+	c.sendJSON(reply)
+	waitUntil(t, func() bool { return p.List(searchReq(protocol.ListSearchTracks, rev, 2, 0)).Status == protocol.ListOK }, "page")
+	ahead := recvCmd(t, c, "tracks") // the next page is read ahead; it fails here
+	c.sendJSON(map[string]any{"type": "ack", "id": ahead["id"], "ok": false, "error": "no tracks found"})
+	waitUntil(t, func() bool {
+		return p.List(searchReq(protocol.ListSearchTracks, rev, 2, 40)).Status == protocol.ListFailed
+	}, "ahead failed")
+	queue := func(item, track uint16) protocol.Command {
+		return protocol.Command{ID: protocol.CmdSearchPlay, SearchRev: rev, Item: item, Track: track, Action: protocol.SearchActQueue}
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- p.Do(queue(2, 5)) }()
+	m := recvCmd(t, c, "queueTrack")
+	c.sendJSON(map[string]any{"type": "ack", "id": m["id"], "ok": true})
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	if arg := m["arg"].(map[string]any); arg["uri"] != "spotify:track:"+sid(505) || len(arg) != 1 {
+		t.Fatalf("queued %v", arg)
+	}
+	for name, cmd := range map[string]protocol.Command{
+		"no address":       queue(2, 7),
+		"page not kept":    queue(2, 60),
+		"list from top":    queue(2, protocol.PlayFromTop),
+		"playlist no page": queue(3, 1),
+	} {
+		err := p.Do(cmd)
+		if name == "list from top" {
+			if !errors.Is(err, media.ErrUnsupported) {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if !errors.Is(err, media.ErrQueueChanged) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A reply for a set that was replaced keeps nothing.
+func TestSearchSupersededReplyKeepsNothing(t *testing.T) {
+	ts, c, p := searchUp(t)
+	if err := p.Do(query("slow")); err != nil {
+		t.Fatal(err)
+	}
+	slow := recvCmd(t, c, "search")
+	resultsFor(t, ts, c, p, "fast", sampleResults()...)
+	c.sendJSON(searchReply(slow["id"], srRow("album", "Late", 9, true)))
+	time.Sleep(100 * time.Millisecond)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, set := range []*resultSet{p.search.cur, p.search.prev} {
+		if set != nil && set.origin == "slow" {
+			t.Error("the replaced set is held")
+		}
+	}
+	if slices.Contains(p.search.uris(), "spotify:album:"+sid(9)) {
+		t.Error("a row of the replaced set is held")
+	}
+}
+
+// Back shows the earlier set's rows again with the very same covers, and asks
+// the extension for nothing.
+func TestSearchBackAsksNothingAndKeepsTheSheets(t *testing.T) {
+	ts, c, p := searchUp(t)
+	rev := resultsFor(t, ts, c, p, "first", srRow("artist", "Art", 1, true), srRow("song", "Song", 2, true))
+	p.Covers(searchCoversReq(rev, 0))
+	for range 2 {
+		m := recvCmd(t, c, "cover")
+		c.sendJSON(coverReply(m["id"], jpegB64(t, 70)))
+	}
+	waitUntil(t, func() bool { return p.Covers(searchCoversReq(rev, 0)).Pending == 0 }, "covers")
+	before := p.List(searchReq(protocol.ListSearch, rev, 0, 0))
+	if before.IndexCovers[0] == nil {
+		t.Fatal("no sheet before")
+	}
+	if err := p.Do(protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpArtist, Item: 0}); err != nil {
+		t.Fatal(err)
+	}
+	am := recvCmd(t, c, "artist")
+	c.sendJSON(searchReply(am["id"], srRow("song", "Top", 50, false)))
+	waitUntil(t, func() bool { return p.List(searchReq(protocol.ListSearch, 2, 0, 0)).Status == protocol.ListOK }, "artist page")
+	if err := p.Do(protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpBack}); err != nil {
+		t.Fatal(err)
+	}
+	back := p.State(ts.clk.Now()).SearchRev
+	after := p.List(searchReq(protocol.ListSearch, back, 0, 0))
+	if after.Status != protocol.ListOK || len(after.Index) != 2 || after.Index[0].Name != "Art" {
+		t.Fatalf("%+v", after)
+	}
+	for i := range after.IndexCovers {
+		if after.IndexCovers[i] == nil || &after.IndexCovers[i][0] != &before.IndexCovers[i][0] {
+			t.Fatalf("row %d: another sheet after Back", i)
+		}
+	}
+	// Nothing was sent for the Back: the next command is the one asked for now.
+	if err := p.Do(query("next")); err != nil {
+		t.Fatal(err)
+	}
+	recvCmd(t, c, "search")
 }
