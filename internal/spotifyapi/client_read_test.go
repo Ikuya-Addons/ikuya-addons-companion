@@ -248,20 +248,25 @@ func TestArtistAlbums(t *testing.T) {
 	api := newFakeAPI(t)
 	api.answer(200, `{"total":23,"next":"https://api.spotify.com/x","items":[null,{"id":"`+tid2+`","name":"Discovery","uri":"spotify:album:`+tid2+`","total_tracks":14,"artists":[{"name":"Daft Punk"}],"images":[{"url":"u"}]}]}`)
 	c, _, _ := newTestClient(t, api)
-	pg, err := c.ArtistAlbums(bg, tid1, 10)
+	pg, err := c.ArtistAlbums(bg, tid1, GroupSingle, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	q := api.requests()[0]
-	if q.Path != "/artists/"+tid1+"/albums" || q.Query.Get("limit") != "10" || q.Query.Get("offset") != "10" {
+	if q.Path != "/artists/"+tid1+"/albums" || q.Query.Get("limit") != "10" || q.Query.Get("offset") != "10" || q.Query.Get("include_groups") != "single" {
 		t.Fatalf("request %+v", q)
 	}
 	if pg.Total != 23 || !pg.HasMore || len(pg.Items) != 1 || pg.Items[0].Name != "Discovery" || pg.Items[0].TotalTracks != 14 {
 		t.Fatalf("page = %+v", pg)
 	}
 	for _, bad := range []string{"", "short", tid1 + "x", "../me/player/play12345", "spotify:artist:" + tid1} {
-		if _, err := c.ArtistAlbums(bg, bad, 0); err == nil {
+		if _, err := c.ArtistAlbums(bg, bad, GroupAlbum, 0); err == nil {
 			t.Errorf("artist id %q accepted", bad)
+		}
+	}
+	for _, bad := range []string{"", "album,single", "ALBUM", "x&market=US"} {
+		if _, err := c.ArtistAlbums(bg, tid1, bad, 0); err == nil {
+			t.Errorf("release group %q accepted", bad)
 		}
 	}
 	if n := len(api.requests()); n != 1 {

@@ -205,12 +205,12 @@ func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 // albumRows maps an artist's albums to the rows the game shows and adds their
 // pictures to those of the search the artist came from, which stay known. Over
 // maxKnownImages the oldest are forgotten.
-func (f *Feed) albumRows(albums []Album) []spicetify.Row {
+func (f *Feed) albumRows(albums []Album, kind byte) []spicetify.Row {
 	rows := make([]spicetify.Row, 0, len(albums))
 	pics := make(map[string]string, len(albums))
 	var order []string
 	for _, a := range albums {
-		row := spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
+		row := spicetify.Row{Kind: kind, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
 		if pic := pickImage(a.Images, 64); pic != "" {
 			row.Art, row.CoverKey = true, coverKey(pic)
 			if _, dup := pics[row.URI]; !dup {

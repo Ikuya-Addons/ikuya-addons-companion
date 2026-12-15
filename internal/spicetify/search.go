@@ -70,7 +70,11 @@ type searchState struct {
 func (st *searchState) begin(origin string, byArtist bool) *resultSet {
 	set := &resultSet{rev: st.bump(), status: searchLoading, byArtist: byArtist, origin: origin}
 	if byArtist {
-		st.prev = st.cur
+		// An artist opened from another artist's page goes back to the
+		// results the first one was opened from, not through each page.
+		if st.cur == nil || !st.cur.byArtist {
+			st.prev = st.cur
+		}
 	} else {
 		st.prev = nil
 	}
@@ -251,7 +255,7 @@ func (s *Source) searchPlayWire(c protocol.Command) (string, any, *session, erro
 			return "queueTrack", map[string]any{"uri": it.uri}, s.sess, nil
 		}
 		return "playTrack", map[string]any{"uri": it.uri, "positionMs": int64(0)}, s.sess, nil
-	case protocol.RowAlbum, protocol.RowPlaylist:
+	case protocol.RowAlbum, protocol.RowPlaylist, protocol.RowSingle, protocol.RowCompilation, protocol.RowAppearsOn:
 		if c.Action == protocol.SearchActQueue {
 			if c.Track == protocol.PlayFromTop {
 				return "", nil, nil, fmt.Errorf("%w: a list cannot be added to the queue", media.ErrUnsupported)
@@ -340,7 +344,7 @@ func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protoco
 			out.Status = protocol.ListFailed
 			return out
 		}
-		if it := set.items[req.Item]; it.kind != protocol.RowAlbum && it.kind != protocol.RowPlaylist {
+		if it := set.items[req.Item]; !protocol.RowIsAlbum(it.kind) && it.kind != protocol.RowPlaylist {
 			out.Status = protocol.ListFailed
 			return out
 		}

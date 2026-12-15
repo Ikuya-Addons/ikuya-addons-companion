@@ -25,8 +25,9 @@
 //     Spotify, as it does for your library), and the matching songs, artists,
 //     albums and playlists (names, first artist or owner, song length, and
 //     their Spotify addresses) are sent back, at most 25 rows. The same goes for
-//     opening an artist: their top songs and albums. The text is used for that
-//     one request and kept nowhere. Covers of the results are read like
+//     opening an artist: their top songs, their albums, singles, compilations
+//     and the releases they appear on, and related artists, at most 53 rows.
+//     The text is used for that one request and kept nowhere. Covers of the results are read like
 //     playlist covers, from Spotify's image servers only.
 //   - Sends Spotify's volume (0 to 100) and the address of each upcoming
 //     queued song, so the game can show the volume and name a song to edit.
@@ -35,7 +36,7 @@
 //     of a playlist or album the game was shown), playList (start such a
 //     playlist or album), cover (the picture of a listed playlist or of a
 //     search result), search (look up what you typed in the game), artist
-//     (an artist's top songs and albums), playTrack (start one
+//     (an artist's top songs, releases and related artists), playTrack (start one
 //     track by address, then seek into it; answered at once, finished in the
 //     background), queueTrack (add one track to the queue), setVolume (set
 //     Spotify's volume) and queueEdit (remove, play now, move or clear queued
@@ -348,6 +349,11 @@
   const GONE_ASK_MAX = 40; // playlists asked about in one library read
   const GONE_ASK_TIMEOUT_MS = 4000;
   const GONE_RECHECK_MS = 30 * 60 * 1000;
+  // Just after Spotify starts an answer can take far longer than that. The
+  // library goes out without it, the question stays open for up to
+  // GONE_ANSWER_MS, and the library is read again when a late answer says a
+  // playlist is gone.
+  const GONE_ANSWER_MS = 60000;
 
   // The playlists to leave out at once (hidden, {address: true}) and the ones
   // worth asking Spotify about (ask, addresses in library order).
@@ -705,14 +711,17 @@
   const SEARCH_QUERY_BYTES = 58; // the longest query that fits one link frame
   // The sections of a search, in order, with how many rows each may have.
   const SEARCH_CAPS = [["song", 10], ["artist", 5], ["album", 5], ["playlist", 5]];
-  const ARTIST_CAPS = [["song", 10], ["album", 10]];
+  // An artist's page: top songs, then the releases under their own headings
+  // (single, compilation and appears are albums in all but the heading), then
+  // the artists Spotify lists as related.
+  const ARTIST_CAPS = [["song", 10], ["album", 10], ["single", 10], ["compilation", 5], ["appears", 10], ["artist", 8]];
   const MAX_SEARCH_ITEMS = 60;
   const MAX_SEARCH_BYTES = 60000;
   const KEEP_SEARCH_COVERS = 8; // the companion holds two sets; a few more replies of slack cost little (25 small entries each)
   const SEARCH_BUDGET_MS = 5000; // one request, whatever it takes; the companion gives up after 6 s
   const SEARCH_FIRST_MS = 2500; // the most the first call may take
   const SEARCH_LENGTHS_MS = 1000; // the most the song lengths may add to a search
-  const ENTITY_TYPE = { song: "track", artist: "artist", album: "album", playlist: "playlist" };
+  const ENTITY_TYPE = { song: "track", artist: "artist", album: "album", playlist: "playlist", single: "album", compilation: "album", appears: "album" };
 
   // The address of a result of this kind (song, artist, album, playlist) when
   // it is one: "spotify:<type>:" and 22 ASCII letters or digits. Else "".
@@ -799,7 +808,7 @@
     if (kind === "song") {
       r.sub = firstArtist(d) || text(fallbackArtist);
       r.count = seconds(d);
-    } else if (kind === "album") {
+    } else if (ENTITY_TYPE[kind] === "album") {
       r.sub = firstArtist(d) || text(fallbackArtist);
     } else if (kind === "playlist") {
       r.sub = personName(d.ownerV2 && d.ownerV2.data) || personName(d.owner);
@@ -907,23 +916,37 @@
     return sections ? assembleSearch(sections, SEARCH_CAPS, "") : null;
   }
 
-  // An artist's page as {song, album, name}: GraphQL data.artistUnion
-  // {profile.name, discography {topTracks.items[].track, popularReleasesAlbums.items,
-  // albums.items[].releases.items}}; or the Web API pair merged by the caller
-  // into {tracks: [...], albums: {items}}. Null when neither is there.
+  // An artist's page as {song, album, single, compilation, appears, artist,
+  // name}. Seen against a live Spotify, GraphQL data.artistUnion holds
+  // profile.name, discography {topTracks.items[].track, albums, singles,
+  // compilations: each items[].releases.items[0]} and relatedContent
+  // {appearsOn.items[].releases.items[0] (with its own artists),
+  // relatedArtists.items[] {uri, profile.name, visuals.avatarImage}}. The
+  // other shape is the Web API pair merged by the caller into {tracks: [...],
+  // albums: {items}}. Null when neither is there.
   function artistSections(resp) {
     if (!resp || typeof resp !== "object") return null;
     const u = (resp.data && resp.data.artistUnion) || resp.artistUnion;
     if (u && typeof u === "object") {
       const disc = u.discography && typeof u.discography === "object" ? u.discography : {};
+      const related = u.relatedContent && typeof u.relatedContent === "object" ? u.relatedContent : {};
       const itemsOf = function (b) { return b && Array.isArray(b.items) ? b.items : []; };
+      const releases = function (b) {
+        return itemsOf(b).map(function (g) {
+          return g && g.releases && Array.isArray(g.releases.items) ? g.releases.items[0] : g;
+        });
+      };
       const songs = itemsOf(disc.topTracks).map(function (e) { return e && e.track ? e.track : e; });
-      const albums = itemsOf(disc.popularReleasesAlbums);
-      for (const g of itemsOf(disc.albums)) {
-        const rel = g && g.releases && Array.isArray(g.releases.items) ? g.releases.items[0] : g;
-        albums.push(rel);
-      }
-      return { song: songs, album: albums, name: personName(u.profile) };
+      const compilations = releases(disc.compilations);
+      // Spotify lists a compilation among the albums too; it goes under its own heading.
+      const own = {};
+      for (const c of compilations) if (c && typeof c.uri === "string") own[c.uri] = true;
+      let albums = releases(disc.albums).filter(function (a) { return !(a && own[a.uri]); });
+      if (!disc.albums) albums = itemsOf(disc.popularReleasesAlbums);
+      return {
+        song: songs, album: albums, single: releases(disc.singles), compilation: compilations,
+        appears: releases(related.appearsOn), artist: itemsOf(related.relatedArtists), name: personName(u.profile),
+      };
     }
     const tracks = Array.isArray(resp.tracks) ? resp.tracks : resp.tracks && Array.isArray(resp.tracks.items) ? resp.tracks.items : null;
     const albums = resp.albums && Array.isArray(resp.albums.items) ? resp.albums.items : Array.isArray(resp.albums) ? resp.albums : null;
@@ -931,7 +954,7 @@
     return { song: tracks || [], album: albums || [], name: text(resp.name) };
   }
 
-  // An artist's page answer to {items, covers}: top songs then albums.
+  // An artist's page answer to {items, covers}, in the order of ARTIST_CAPS.
   function parseArtistResponse(resp) {
     const sections = artistSections(resp);
     return sections ? assembleSearch(sections, ARTIST_CAPS, sections.name) : null;
@@ -1636,23 +1659,48 @@
       return all;
     }
 
-    // What Spotify said about each playlist that could be gone.
+    // What Spotify said about each playlist that could be gone, and the
+    // questions still open.
     const goneAnswers = {};
+    const goneAsking = {};
+    let goneWaiting = false;
+    let goneTimer = null;
+
+    // Asks Spotify about one playlist, once at a time; the answer is recorded
+    // whenever it comes. Never rejects.
+    function askGone(uri) {
+      if (goneAsking[uri]) return goneAsking[uri];
+      const asked = withTimeout(Promise.resolve().then(function () { return platform().PlaylistAPI.getMetadata(uri); }), GONE_ANSWER_MS).then(
+        function () { goneAnswers[uri] = { gone: false, at: Date.now() }; },
+        function (e) {
+          if (!saysGone(e)) return;
+          goneAnswers[uri] = { gone: true, at: Date.now() };
+          // Too late for the library that was waiting: read it again.
+          if (!goneWaiting && !goneTimer) {
+            goneTimer = setTimeout(function () { goneTimer = null; if (connected) refreshLibrary(false); }, 500);
+          }
+        }
+      ).then(function () { delete goneAsking[uri]; });
+      goneAsking[uri] = asked;
+      return asked;
+    }
 
     // Asks Spotify about the playlists that could be gone and returns the ones
-    // to leave out. The asking is bounded in count and time, so the library
-    // is never held up for long.
+    // to leave out. The asking is bounded in count and the wait in time, so
+    // the library is never held up for long.
     async function findGone(contents, rootlist) {
       const suspects = suspectPlaylists(contents, rootlist);
-      const now = Date.now();
-      await Promise.all(playlistsToAsk(suspects.ask, goneAnswers, now).map(async function (uri) {
+      const asks = playlistsToAsk(suspects.ask, goneAnswers, Date.now()).map(askGone);
+      if (asks.length) {
+        goneWaiting = true;
         try {
-          await withTimeout(Promise.resolve().then(function () { return platform().PlaylistAPI.getMetadata(uri); }), GONE_ASK_TIMEOUT_MS);
-          goneAnswers[uri] = { gone: false, at: now };
+          await withTimeout(Promise.all(asks), GONE_ASK_TIMEOUT_MS);
         } catch (e) {
-          if (saysGone(e)) goneAnswers[uri] = { gone: true, at: now };
+          /* the answers still open are recorded when they come */
+        } finally {
+          goneWaiting = false;
         }
-      }));
+      }
       return gonePlaylists(suspects, goneAnswers);
     }
 

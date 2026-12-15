@@ -540,14 +540,29 @@ func (c *Client) RecentlyPlayed(ctx context.Context) ([]Track, error) {
 // artistAlbumsLimit is how many albums one call for an artist's albums asks for.
 const artistAlbumsLimit = 10
 
-// ArtistAlbums lists an artist's albums, one page of ten from offset.
-func (c *Client) ArtistAlbums(ctx context.Context, artistID string, offset int) (Page[Album], error) {
+// The release groups an artist's albums can be asked by.
+const (
+	GroupAlbum       = "album"
+	GroupSingle      = "single"
+	GroupCompilation = "compilation"
+	GroupAppearsOn   = "appears_on"
+)
+
+// ArtistAlbums lists an artist's releases of one group (a Group constant), one
+// page of ten from offset.
+func (c *Client) ArtistAlbums(ctx context.Context, artistID, group string, offset int) (Page[Album], error) {
 	if !validID(artistID) {
 		return Page[Album]{}, errors.New("the artist id is not valid")
 	}
+	switch group {
+	case GroupAlbum, GroupSingle, GroupCompilation, GroupAppearsOn:
+	default:
+		return Page[Album]{}, errors.New("the release group is not valid")
+	}
 	q := url.Values{
-		"limit":  {strconv.Itoa(artistAlbumsLimit)},
-		"offset": {strconv.Itoa(clampOffset(offset))},
+		"include_groups": {group},
+		"limit":          {strconv.Itoa(artistAlbumsLimit)},
+		"offset":         {strconv.Itoa(clampOffset(offset))},
 	}
 	var pg rawPaging
 	if _, err := c.do(ctx, "listing an artist's albums", http.MethodGet, "/artists/"+artistID+"/albums", q, nil, &pg); err != nil {

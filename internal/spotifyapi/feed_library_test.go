@@ -332,6 +332,12 @@ func TestSearchOffersArtistsAndTheArtistAskReturnsAlbums(t *testing.T) {
 	r.set("GET /artists/"+artID+"/albums", 200, strings.ReplaceAll(`{"total":2,"next":null,"items":[
 		{"id":"`+alID+`","name":"First LP","uri":"spotify:album:`+alID+`","total_tracks":9,"artists":[{"name":"Singer"}],"images":[{"url":"IMGBASE/img/lp1.png"}]},
 		{"id":"`+tid2+`","name":"Second LP","uri":"spotify:album:`+tid2+`","total_tracks":11,"artists":[{"name":"Singer"}],"images":[]}]}`, "IMGBASE", r.api.srv.URL))
+	r.set("GET /artists/"+artID+"/albums single", 200, `{"total":2,"next":null,"items":[
+		{"id":"`+tid1+`","name":"A Single","uri":"spotify:album:`+tid1+`","artists":[{"name":"Singer"}],"images":[]},
+		{"id":"`+alID+`","name":"First LP","uri":"spotify:album:`+alID+`","artists":[{"name":"Singer"}],"images":[]}]}`)
+	r.set("GET /artists/"+artID+"/albums compilation", 500, `{}`)
+	r.set("GET /artists/"+artID+"/albums appears_on", 200, `{"total":1,"next":null,"items":[
+		{"id":"`+tid3+`","name":"Guest Spot","uri":"spotify:album:`+tid3+`","artists":[{"name":"Someone"}],"images":[]}]}`)
 	r.start()
 	r.healthy()
 	searchList := func() protocol.List {
@@ -364,10 +370,21 @@ func TestSearchOffersArtistsAndTheArtistAskReturnsAlbums(t *testing.T) {
 		if al.Status == protocol.ListStale {
 			al = r.src.List(protocol.ListRequest{Kind: protocol.ListSearch, Rev: al.Rev})
 		}
-		return al.Status == protocol.ListOK && len(al.Index) == 2
+		return al.Status == protocol.ListOK && len(al.Index) == 4
 	})
 	if al.Index[0].Kind != protocol.RowAlbum || al.Index[0].Name != "First LP" || al.Index[0].Sub != "Singer" || al.Index[1].Name != "Second LP" {
 		t.Fatalf("albums: %+v", al.Index)
+	}
+	// A release already listed is not repeated, a group that fails is left out,
+	// and an appearance names the release's own artist.
+	if al.Index[2].Kind != protocol.RowSingle || al.Index[2].Name != "A Single" {
+		t.Fatalf("singles: %+v", al.Index)
+	}
+	if al.Index[3].Kind != protocol.RowAppearsOn || al.Index[3].Name != "Guest Spot" || al.Index[3].Sub != "Someone" {
+		t.Fatalf("appearances: %+v", al.Index)
+	}
+	if n := r.count("GET", "/artists/"+artID+"/albums"); n != 4 {
+		t.Fatalf("%d calls for the artist's releases, want one per group", n)
 	}
 	q := r.last("GET", "/artists/"+artID+"/albums").Query
 	if q.Get("limit") != "10" || q.Get("offset") != "0" {

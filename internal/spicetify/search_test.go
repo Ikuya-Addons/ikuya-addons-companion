@@ -17,7 +17,7 @@ import (
 func sid(n int) string { return fmt.Sprintf("%022d", n) }
 
 func srRow(kind, name string, n int, withArt bool) map[string]any {
-	typ := map[string]string{"song": "track", "artist": "artist", "album": "album", "playlist": "playlist"}[kind]
+	typ := map[string]string{"song": "track", "artist": "artist", "album": "album", "playlist": "playlist", "single": "album", "compilation": "album", "appears": "album"}[kind]
 	r := map[string]any{"kind": kind, "name": name, "sub": "sub of " + name, "count": 3, "uri": "spotify:" + typ + ":" + sid(n)}
 	if withArt {
 		r["art"] = true
@@ -289,6 +289,72 @@ func TestSearchNeedsAnExtensionThatCanSearch(t *testing.T) {
 	p.detach(p.current())
 	if err := p.Do(query("x")); !errors.Is(err, errNotConnected) {
 		t.Fatalf("no extension: %v", err)
+	}
+}
+
+// An artist's page carries releases under kinds of their own and related
+// artists; a related artist opens from the page, and Back then returns to the
+// results the first artist was opened from.
+func TestSearchArtistPageSectionsAndArtistFromArtist(t *testing.T) {
+	ts, c, p := searchUp(t)
+	now := ts.clk.Now()
+	resultsFor(t, ts, c, p, "band", sampleResults()...)
+	artist := func(item uint16) protocol.Command {
+		return protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpArtist, Item: item}
+	}
+	if err := p.Do(artist(1)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := recvCmd(t, c, "artist")
+	c.sendJSON(searchReply(cmd["id"],
+		srRow("song", "Top", 10, false), srRow("album", "Disc", 11, false), srRow("single", "Single", 12, false),
+		srRow("compilation", "Best of", 13, false), srRow("appears", "Guest", 14, false), srRow("artist", "Related", 15, false),
+		map[string]any{"kind": "single", "name": "Not an album address", "uri": "spotify:track:" + sid(16)},
+	))
+	rev := p.State(now).SearchRev
+	waitUntil(t, func() bool { return p.List(searchReq(protocol.ListSearch, rev, 0, 0)).Status == protocol.ListOK }, "artist page")
+	l := p.List(searchReq(protocol.ListSearch, rev, 0, 0))
+	want := []byte{protocol.RowSong, protocol.RowAlbum, protocol.RowSingle, protocol.RowCompilation, protocol.RowAppearsOn, protocol.RowArtist}
+	if len(l.Index) != len(want) {
+		t.Fatalf("rows %+v", l.Index)
+	}
+	for i, k := range want {
+		if l.Index[i].Kind != k {
+			t.Fatalf("row %d kind %d, want %d", i, l.Index[i].Kind, k)
+		}
+	}
+	// A release of any of the new kinds opens like an album; a song row does not.
+	for item := uint16(1); item <= 4; item++ {
+		if got := p.List(searchReq(protocol.ListSearchTracks, rev, item, 0)); got.Status == protocol.ListFailed || got.Status == protocol.ListNone {
+			t.Fatalf("row %d does not open: %+v", item, got)
+		}
+		recvCmd(t, c, "tracks") // the companion asks the page for that release's songs
+	}
+	if got := p.List(searchReq(protocol.ListSearchTracks, rev, 0, 0)); got.Status != protocol.ListFailed {
+		t.Fatalf("a song row opened: %+v", got)
+	}
+	// The related artist opens from the page.
+	if err := p.Do(artist(5)); err != nil {
+		t.Fatal(err)
+	}
+	cmd = recvCmd(t, c, "artist")
+	if arg := cmd["arg"].(map[string]any); arg["uri"] != "spotify:artist:"+sid(15) {
+		t.Fatalf("arg %v", arg)
+	}
+	c.sendJSON(searchReply(cmd["id"], srRow("song", "Other top", 20, false)))
+	rev2 := p.State(now).SearchRev
+	waitUntil(t, func() bool { return p.List(searchReq(protocol.ListSearch, rev2, 0, 0)).Status == protocol.ListOK }, "second artist page")
+	// One Back returns to the query's results, and there is nothing behind them.
+	back := protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpBack}
+	if err := p.Do(back); err != nil {
+		t.Fatal(err)
+	}
+	l = p.List(searchReq(protocol.ListSearch, p.State(now).SearchRev, 0, 0))
+	if l.Status != protocol.ListOK || len(l.Index) != 4 || l.Index[1].Name != "The Artist" {
+		t.Fatalf("back: %+v", l)
+	}
+	if err := p.Do(back); !errors.Is(err, media.ErrQueueChanged) {
+		t.Fatalf("a second back: %v", err)
 	}
 }
 

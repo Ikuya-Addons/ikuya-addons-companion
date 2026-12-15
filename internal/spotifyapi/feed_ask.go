@@ -425,19 +425,51 @@ func (f *Feed) askRecentTracks(ctx context.Context, off int) spicetify.Reply {
 	return spicetify.Reply{Tracks: out}
 }
 
-// askArtist answers the Source's "artist" ask with the artist's albums. The
-// artist's top songs are not offered: the service refuses that call (HTTP 403)
-// for an app of this kind, so the answer is albums only, one page of ten.
+// artistGroups are the sections of an artist's page, in order: the release
+// group asked of Spotify and the row kind its releases are shown under.
+var artistGroups = []struct {
+	group string
+	kind  byte
+}{
+	{GroupAlbum, protocol.RowAlbum},
+	{GroupSingle, protocol.RowSingle},
+	{GroupCompilation, protocol.RowCompilation},
+	{GroupAppearsOn, protocol.RowAppearsOn},
+}
+
+// askArtist answers the Source's "artist" ask with the artist's releases: one
+// page of ten for each group, a release listed once. The artist's top songs
+// and related artists are not offered: the service refuses those calls for an
+// app of this kind. A group other than the albums that cannot be read is left
+// out; the page is refused only when the albums are.
 func (f *Feed) askArtist(ctx context.Context, arg any) spicetify.Reply {
 	id, ok := strings.CutPrefix(strOf(argMap(arg), "uri"), "spotify:artist:")
 	if !ok || !validID(id) {
 		return spicetify.Reply{Err: errors.New("spotify: bad argument to artist")}
 	}
-	pg, err := f.o.Client.ArtistAlbums(ctx, id, 0)
-	if err != nil {
-		return spicetify.Reply{Err: err}
+	var rows []spicetify.Row
+	seen := map[string]bool{}
+	for _, g := range artistGroups {
+		pg, err := f.o.Client.ArtistAlbums(ctx, id, g.group, 0)
+		if err != nil {
+			if g.group == GroupAlbum {
+				return spicetify.Reply{Err: err}
+			}
+			continue
+		}
+		fresh := make([]Album, 0, len(pg.Items))
+		for _, a := range pg.Items {
+			if !seen[a.URI] {
+				seen[a.URI] = true
+				fresh = append(fresh, a)
+			}
+		}
+		rows = append(rows, f.albumRows(fresh, g.kind)...)
 	}
-	return spicetify.Reply{Rows: f.albumRows(pg.Items)}
+	if rows == nil {
+		rows = []spicetify.Row{}
+	}
+	return spicetify.Reply{Rows: rows}
 }
 
 func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {

@@ -107,7 +107,7 @@ func TestSearchConstants(t *testing.T) {
 	if SearchOpQuery != 1 || SearchOpArtist != 2 || SearchOpBack != 3 || SearchActPlay != 1 || SearchActQueue != 2 {
 		t.Fatal("search ops or actions changed")
 	}
-	if ListSearch != 4 || ListSearchTracks != 5 || ListSearchCovers != 6 || RowSong != 5 || RowArtist != 6 {
+	if ListSearch != 4 || ListSearchTracks != 5 || ListSearchCovers != 6 || RowSong != 5 || RowArtist != 6 || RowSingle != 7 || RowCompilation != 8 || RowAppearsOn != 9 {
 		t.Fatal("search list or row kinds changed")
 	}
 	if MaxSearchBytes != g.MaxSearchBytes {

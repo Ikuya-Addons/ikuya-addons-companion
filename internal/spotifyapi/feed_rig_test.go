@@ -158,6 +158,12 @@ func (r *rig) handle(_ int, req *http.Request) (int, map[string]string, string) 
 	key := req.Method + " " + req.URL.Path
 	r.mu.Lock()
 	rt, ok := r.routes[key]
+	// A route set as "<key> <group>" answers the calls that ask for that release group.
+	if g := req.URL.Query().Get("include_groups"); g != "" {
+		if byGroup, has := r.routes[key+" "+g]; has {
+			rt, ok = byGroup, true
+		}
+	}
 	gate := r.gates[key]
 	delete(r.gates, key)
 	r.mu.Unlock()

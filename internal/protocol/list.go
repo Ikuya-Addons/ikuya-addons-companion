@@ -17,7 +17,7 @@ const (
 	ListTrackID byte = 3
 	// The search twins of the library lists, all asked with the search revision
 	// as Rev: ListSearch carries the result rows (index form, kinds up to
-	// RowArtist), ListSearchTracks the songs of one result row (like
+	// RowAppearsOn), ListSearchTracks the songs of one result row (like
 	// ListTracks), ListSearchCovers the cover-file numbers of result rows (like
 	// ListCovers).
 	ListSearch       byte = 4
@@ -58,7 +58,18 @@ const (
 	// count 0).
 	RowSong
 	RowArtist
+	// RowSingle, RowCompilation and RowAppearsOn appear only on an artist's
+	// page: a release that is an album in all but its heading (a single or
+	// EP, a compilation, another artist's release this artist appears on).
+	RowSingle
+	RowCompilation
+	RowAppearsOn
 )
+
+// RowIsAlbum reports whether a row of this kind opens and plays as an album.
+func RowIsAlbum(kind byte) bool {
+	return kind == RowAlbum || kind == RowSingle || kind == RowCompilation || kind == RowAppearsOn
+}
 
 const (
 	// MaxListRows is the most rows one MsgList carries. A full answer is longer

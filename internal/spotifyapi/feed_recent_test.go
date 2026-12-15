@@ -150,7 +150,7 @@ func TestAnArtistsAlbumsAddToTheKnownCoversAndStayBounded(t *testing.T) {
 	for i := range maxKnownImages + 30 {
 		many = append(many, Album{Name: "a", URI: fmt.Sprintf("spotify:album:%022d", i), Images: []Image{{URL: r.api.srv.URL + "/img/x.png"}}})
 	}
-	r.feed.albumRows(many)
+	r.feed.albumRows(many, protocol.RowAlbum)
 	r.feed.mu.Lock()
 	n, oldest, newest := len(r.feed.findImages), r.feed.findImages[many[0].URI], r.feed.findImages[many[len(many)-1].URI]
 	r.feed.mu.Unlock()

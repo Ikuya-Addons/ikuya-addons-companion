@@ -522,6 +522,10 @@ var searchURIKinds = map[string]struct {
 	"artist":   {protocol.RowArtist, "artist"},
 	"album":    {protocol.RowAlbum, "album"},
 	"playlist": {protocol.RowPlaylist, "playlist"},
+	// An artist's page only: releases under headings of their own.
+	"single":      {protocol.RowSingle, "album"},
+	"compilation": {protocol.RowCompilation, "album"},
+	"appears":     {protocol.RowAppearsOn, "album"},
 }
 
 // searchURI reports whether u is "spotify:<typ>:" and 22 ASCII letters or
