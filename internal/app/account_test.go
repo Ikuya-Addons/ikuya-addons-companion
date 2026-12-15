@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spicetify"
 	"github.com/wowify/wowify/companion/internal/spotifyapi"
 )
 
@@ -54,6 +53,9 @@ func (f *fakeAccount) SetFollow(any bool)    { f.rec(fmt.Sprintf("SetFollow %v",
 
 func newAccountApp(t *testing.T, acc *fakeAccount, cfg config.Config) (*App, *config.Store, *fake) {
 	t.Helper()
+	if cfg.SpotifyMode == "" {
+		cfg.SpotifyMode = config.ModeAccount // these tests are about the account; a test of another mode says so
+	}
 	f := newFake()
 	d := f.deps(t, cfg)
 	d.Account = acc
@@ -170,7 +172,7 @@ func TestAccountSnapshotShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"state":"signIn","name":"","error":"","signInNote":"Spotify asks you to sign in again every six months.","clientId":"` + goodClientID + `","follow":"pc","redirectUri":"http://127.0.0.1:47620/callback","yielding":false}`
+	want := `{"state":"signIn","name":"","error":"","signInNote":"Spotify asks you to sign in again every six months.","clientId":"` + goodClientID + `","follow":"pc","redirectUri":"http://127.0.0.1:47620/callback"}`
 	if string(b) != want {
 		t.Fatalf("\n got %s\nwant %s", b, want)
 	}
@@ -184,24 +186,6 @@ func TestAccountIsOffWithoutAnAccount(t *testing.T) {
 	}
 	if err := a.Do("accountBegin", jsonArg(`"`+goodClientID+`"`)); err == nil {
 		t.Fatal("an absent account accepted a sign-in")
-	}
-}
-
-func TestAccountYieldsWhileTheExtensionAnswers(t *testing.T) {
-	acc := &fakeAccount{status: AccountStatus{State: "connected"}}
-	link := &fakeLink{running: true, status: spicetify.Status{Port: 47611, Paired: true, Connected: true}}
-	f := newFake()
-	d := f.deps(t, config.Config{Spicetify: true})
-	d.Account, d.Spotify = acc, link
-	a := New(d)
-	if !a.Snapshot().Account.Yielding {
-		t.Fatal("not yielding while the extension is connected")
-	}
-	link.mu.Lock()
-	link.status.Connected = false
-	link.mu.Unlock()
-	if a.Snapshot().Account.Yielding {
-		t.Fatal("yielding with no extension connected")
 	}
 }
 

@@ -29,6 +29,10 @@ type DirectLink interface {
 	State() (state, reason string)
 	// Stray reports whether a Spotify is running that the link did not start.
 	Stray() bool
+	// StartPlain starts the player's Spotify the ordinary way: no arguments, no
+	// pipes, attached to nothing. It may block, so the App calls it on workers
+	// only, and only when the player leaves Native with Spotify running.
+	StartPlain() error
 }
 
 const (
@@ -51,12 +55,16 @@ type DirectView struct {
 	State      string `json:"state"`
 	Error      string `json:"error"`
 	AutoReopen bool   `json:"autoReopen"`
+	// Armed is whether the player has connected Native and not disconnected it.
+	// It stays as it was while another mode is picked, so the page knows that
+	// entering Native opens Spotify.
+	Armed bool `json:"armed"`
 }
 
 // directView is the state the page sees for a link state and the switch.
 func directView(cfg config.Config, link DirectLink) DirectView {
-	v := DirectView{State: directOff, AutoReopen: cfg.DirectAutoReopen()}
-	if link == nil || !cfg.SpotifyDirect {
+	v := DirectView{State: directOff, AutoReopen: cfg.DirectAutoReopen(), Armed: cfg.SpotifyDirect}
+	if link == nil || !cfg.DirectOn() {
 		return v
 	}
 	state, reason := link.State()
@@ -75,9 +83,10 @@ func directView(cfg config.Config, link DirectLink) DirectView {
 	return v
 }
 
-// directLinkState is the link's own state while the switch is on, else "".
+// directLinkState is the link's own state while the direct connection is in
+// use, else "".
 func (a *App) directLinkState(cfg config.Config) string {
-	if a.d.Direct == nil || !cfg.SpotifyDirect {
+	if a.d.Direct == nil || !cfg.DirectOn() {
 		return ""
 	}
 	state, _ := a.d.Direct.State()
@@ -98,7 +107,7 @@ func (a *App) StartDirect() {
 	}
 	a.directSwitch.Lock()
 	defer a.directSwitch.Unlock()
-	if !a.d.Store.Get().SpotifyDirect {
+	if !a.d.Store.Get().DirectOn() {
 		return
 	}
 	a.d.Direct.Enable()
@@ -152,6 +161,13 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 	if l == nil {
 		return errNoDirect
 	}
+	// Native's own actions. The mode is held for the whole action, so a switch
+	// cannot slip in between the check and the change.
+	a.modeMu.Lock()
+	defer a.modeMu.Unlock()
+	if a.d.Store.Get().Mode() != config.ModeNative {
+		return errPickNative
+	}
 	switch action {
 	case "setSpotifyDirect":
 		on, confirm, err := parseSetDirect(arg)
@@ -169,7 +185,7 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 		// it off takes, so a reopen cannot undo a turn-off.
 		a.directSwitch.Lock()
 		defer a.directSwitch.Unlock()
-		if !a.d.Store.Get().SpotifyDirect {
+		if !a.d.Store.Get().DirectOn() {
 			return errors.New("the direct Spotify connection is off")
 		}
 		l.Enable()
@@ -240,7 +256,7 @@ func (a *App) turnDirectOff(l DirectLink, confirm bool) error {
 // whether the automatic update must wait for the music. mu is held; the
 // returned functions run on workers.
 func (a *App) directTickLocked(now time.Time, cfg config.Config, state string) (check, waitPlaying bool) {
-	if a.d.Direct == nil || !cfg.SpotifyDirect {
+	if a.d.Direct == nil || !cfg.DirectOn() {
 		return false, false
 	}
 	// While Spicetify is being changed, and for a while after, it restarts Spotify
@@ -272,7 +288,7 @@ func (a *App) checkDirect() {
 	if a.d.Playing != nil && a.d.Playing() {
 		return
 	}
-	if !a.d.Store.Get().SpotifyDirect || !a.d.Store.Get().DirectAutoReopen() {
+	if cfg := a.d.Store.Get(); !cfg.DirectOn() || !cfg.DirectAutoReopen() {
 		return
 	}
 	a.mu.Lock()

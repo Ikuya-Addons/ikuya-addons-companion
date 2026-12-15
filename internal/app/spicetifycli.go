@@ -184,7 +184,7 @@ func (a *App) Close() {
 // The page a notification opens when the player clicks it.
 const (
 	pageUpdates = "updates"
-	pageTools   = "tools"
+	pageSpotify = "spotify"
 )
 
 // notify is the one place a Windows notification is sent from. page is the
@@ -219,12 +219,12 @@ func (a *App) cliBaseLocked(cfg config.Config, now time.Time) string {
 }
 
 // needsApplyLocked reports whether Spotify has most likely wiped Spicetify: the
-// link is on, the extension is installed and registered, Spotify runs, the
+// mode is Spicetify, the extension is installed and registered, Spotify runs, the
 // extension was connected once since the last apply and has now been away for
 // a while.
 func (a *App) needsApplyLocked(cfg config.Config, now time.Time) bool {
 	c := &a.cli
-	return cfg.Spicetify && a.spotInstalled && c.registered && c.spotRunning &&
+	return cfg.SpicetifyOn() && a.spotInstalled && c.registered && c.spotRunning &&
 		cfg.SpicetifySeenConnected && !c.lostAt.IsZero() && now.Sub(c.lostAt) >= cliLostFor
 }
 
@@ -240,7 +240,7 @@ func (a *App) cliStateLocked(cfg config.Config, now time.Time) string {
 	return a.cliBaseLocked(cfg, now)
 }
 
-// cliViewLocked builds the view and the mark on the Tools tab. mu is held.
+// cliViewLocked builds the view and the mark on the Spotify tab. mu is held.
 func (a *App) cliViewLocked(cfg config.Config, now time.Time) (CLIView, bool) {
 	c := &a.cli
 	v := CLIView{Lines: []string{}}
@@ -308,9 +308,10 @@ func (a *App) readCLI(now time.Time) cliRead {
 }
 
 // cliCheckLatest looks up Spicetify's newest release on a worker, at most once
-// an hour, and only when a Spicetify is installed or the Tools page is shown.
+// an hour, only in Spicetify mode, and only when a Spicetify is installed or the
+// Spotify tab is shown.
 func (a *App) cliCheckLatest(toolsShown bool) {
-	if a.d.CLI == nil {
+	if a.d.CLI == nil || !a.d.Store.Get().SpicetifyOn() {
 		return
 	}
 	now := a.d.Now()
@@ -350,11 +351,12 @@ func (a *App) cliContext() context.Context {
 // cliTick runs once a second from Tick: it watches the extension, sends the
 // notifications and starts an automatic job when one is due and nothing plays.
 func (a *App) cliTick(cfg config.Config, now time.Time) {
-	if a.d.CLI == nil {
+	// Outside Spicetify mode nothing about Spicetify is watched, noticed or run.
+	if a.d.CLI == nil || !cfg.SpicetifyOn() {
 		return
 	}
 	connected, linkUp := false, false
-	if l := a.d.Spotify; l != nil && cfg.Spicetify && l.Running() {
+	if l := a.d.Spotify; l != nil && l.Running() {
 		linkUp = true
 		connected = l.Status().Connected
 	}
@@ -390,14 +392,14 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 	// the notice the automatic repair sends when it acts is the one for this
 	// occurrence.
 	case entered && !cfg.SpicetifyAutoUpdate && !open:
-		tell = func() { a.notify("Spicetify needs applying again", "Open WoWify to fix it.", pageTools) }
+		tell = func() { a.notify("Spicetify needs applying again", "Open WoWify to fix it.", pageSpotify) }
 	case base == cliUpdateAvailable && c.kind == cliManaged && !cfg.SpicetifyAutoUpdate && !open &&
 		c.latest != c.notifiedFor && c.latest != cfg.SpicetifyNotifiedVersion:
 		latest := c.latest
 		tell = func() {
 			// Nothing is remembered when notifications are off, so turning them on
 			// later still tells the player once.
-			if !a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open WoWify to update it.", pageTools) {
+			if !a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open WoWify to update it.", pageSpotify) {
 				return
 			}
 			a.mu.Lock()
@@ -452,7 +454,14 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 // a worker. An automatic job is also refused when the need that started it is
 // gone or the setting was turned off meanwhile.
 func (a *App) startCLIJob(spec cliSpec, auto bool) error {
+	// The mode is checked and the job marked as started under the mode mutex, so a
+	// switch away from Spicetify either sees the job or happens before it.
+	a.modeMu.Lock()
+	defer a.modeMu.Unlock()
 	cfg := a.d.Store.Get()
+	if !cfg.SpicetifyOn() {
+		return errPickSpicetify
+	}
 	now := a.d.Now()
 	a.mu.Lock()
 	c := &a.cli
@@ -505,7 +514,7 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 		if spec.kind == cliJobApply {
 			title = "Applying Spicetify again"
 		}
-		a.notify(title, text, pageTools)
+		a.notify(title, text, pageSpotify)
 	}
 	a.spawn(func() { a.runCLIJob(spec, auto, deleteFolders, latest) })
 	return nil
@@ -669,7 +678,7 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 			if spec.kind == cliJobApply {
 				title = "Spicetify could not be applied"
 			}
-			a.notify(title, "Open WoWify to see why.", pageTools)
+			a.notify(title, "Open WoWify to see why.", pageSpotify)
 		}
 	} else {
 		a.d.Log("spicetify: %s finished", name)
@@ -689,7 +698,6 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 				c.SpicetifyByWoWify = false
 				c.SpicetifyNotifiedVersion = ""
 			})
-			a.switchSpicetifyLinkOff()
 		default:
 			_, _ = a.d.Store.Update(clearSeen)
 		}
@@ -739,23 +747,14 @@ func stepName(s spicetifycli.Step) string {
 	return string(s)
 }
 
-// switchSpicetifyLinkOff turns the Spicetify link switch off after a removal.
-func (a *App) switchSpicetifyLinkOff() {
-	if !a.d.Store.Get().Spicetify {
-		return
-	}
-	if a.d.Spotify != nil {
-		_ = a.doSpotify("setSpicetify", json.RawMessage("false"))
-		return
-	}
-	_, _ = a.d.Store.Update(func(c *config.Config) { c.Spicetify = false })
-}
-
 // doCLI runs the Spicetify actions. The jobs run on a worker; the call returns
 // at once.
 func (a *App) doCLI(action string, arg json.RawMessage) error {
 	if a.d.CLI == nil {
 		return errNoCLI
+	}
+	if !a.d.Store.Get().SpicetifyOn() {
+		return errPickSpicetify
 	}
 	switch action {
 	case "cliInstall":
@@ -839,6 +838,11 @@ func (a *App) setNotifications(arg json.RawMessage) error {
 }
 
 func (a *App) setSpicetifyAutoUpdate(arg json.RawMessage) error {
+	a.modeMu.Lock()
+	defer a.modeMu.Unlock()
+	if !a.d.Store.Get().SpicetifyOn() {
+		return errPickSpicetify
+	}
 	var on bool
 	if err := json.Unmarshal(arg, &on); err != nil {
 		return errors.New("setSpicetifyAutoUpdate needs true or false")

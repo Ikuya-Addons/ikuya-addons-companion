@@ -146,9 +146,10 @@ type Snapshot struct {
 	Direct  DirectView  `json:"direct"`
 	Account AccountView `json:"account"`
 	Toast   *Toast      `json:"toast"`
-	// ToolsMark is true while the Tools tab has something to say: Spicetify
-	// needs applying again, or has an update that the player has to start.
-	ToolsMark bool `json:"toolsMark"`
+	// SpotifyMark is true while the Spotify tab has something to say: in
+	// Spicetify mode, Spicetify needs applying again, or has an update that the
+	// player has to start.
+	SpotifyMark bool `json:"spotifyMark"`
 }
 
 const (
@@ -177,8 +178,11 @@ type App struct {
 	wg sync.WaitGroup // every goroutine the App starts; see wait
 
 	refreshMu sync.Mutex // serialises refresh so the newest read wins
-	spotMu    sync.Mutex // one Spotify action at a time; never held with mu
-	accMu     sync.Mutex // one account action at a time; never held with mu
+	// Locks that may be held together are taken in this order: modeMu, directSwitch,
+	// spotMu, mu. accMu is taken after modeMu and never with the others.
+	modeMu sync.Mutex // guards the Spotify mode: a switch and every mode-gated action
+	spotMu sync.Mutex // one Spotify action at a time; never held with mu
+	accMu  sync.Mutex // one account action at a time; never held with mu
 
 	mu sync.Mutex
 	// Cache of slow reads, filled by refresh.
@@ -275,7 +279,7 @@ func New(d Deps) *App {
 	// Spicetify's own state is read by the first tick, not here, because it
 	// runs a program.
 	a.refreshWith(false)
-	a.cli.forceRead = a.d.CLI != nil
+	a.cli.forceRead = a.d.CLI != nil && a.d.Store.Get().SpicetifyOn()
 	return a
 }
 
@@ -305,15 +309,18 @@ func (a *App) refreshWith(cli bool) {
 	if a.d.Autostart != nil {
 		on, onErr = a.d.Autostart.Enabled()
 	}
+	// Spicetify's folder, its extension file and the program itself are looked at
+	// only in Spicetify mode.
+	spiceOn := cfg.SpicetifyOn()
 	var found, present, current bool
-	if l := a.d.Spotify; l != nil {
+	if l := a.d.Spotify; l != nil && spiceOn {
 		found = l.Found()
 		present, current = l.Installed()
 	}
 	now := a.d.Now()
 	var rd cliRead
 	var running bool
-	if cli && a.d.CLI != nil {
+	if cli && a.d.CLI != nil && spiceOn {
 		rd = a.readCLI(now)
 		running = a.d.SpotifyAppRunning != nil && a.d.SpotifyAppRunning()
 	}
@@ -323,7 +330,7 @@ func (a *App) refreshWith(cli bool) {
 		c.known, c.forceRead, c.pageRead, c.readAt, c.fp = true, false, false, now, rd.fp
 		c.kind, c.version, c.spotifyApp, c.registered = rd.kind, rd.version, rd.spotifyApp, rd.registered
 	}
-	if cli && a.d.CLI != nil {
+	if cli && a.d.CLI != nil && spiceOn {
 		a.cli.spotRunning = running
 	}
 	a.spotFound, a.spotInstalled, a.spotCurrent = found, present, current
@@ -358,7 +365,7 @@ func (a *App) Snapshot() Snapshot {
 	}
 	var spotSt spicetify.Status
 	var spotRunning bool
-	if l := a.d.Spotify; l != nil && cfg.Spicetify {
+	if l := a.d.Spotify; l != nil && cfg.SpicetifyOn() {
 		spotRunning = l.Running()
 		spotSt = l.Status()
 	}
@@ -423,11 +430,11 @@ func (a *App) Snapshot() Snapshot {
 		u.ConfirmNote = msgSpotifyWillClose
 	}
 
-	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
-	s.Spotify.CLI, s.ToolsMark = a.cliViewLocked(cfg, a.d.Now())
+	s.Spotify = a.spotifyView(cfg, spotSt, spotRunning)
+	s.Spotify.CLI, s.SpotifyMark = a.cliViewLocked(cfg, a.d.Now())
+	s.SpotifyMark = s.SpotifyMark && cfg.SpicetifyOn()
 	s.Direct = direct
-	s.Account = accountView(acc, cfg, spotSt, spotRunning)
-	s.Account.Yielding = s.Account.Yielding || direct.State == directConnected
+	s.Account = accountView(acc, cfg)
 
 	if a.toast != nil {
 		t := *a.toast
@@ -563,7 +570,9 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		// No restart: the lyrics layer reads the setting when it needs it.
 		_, err := a.d.Store.Update(func(c *config.Config) { c.OnlineLyrics = on })
 		return err
-	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
+	case "setSpotifyMode":
+		return a.setSpotifyMode(arg)
+	case "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
 	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRegister", "cliRetry":
 		return a.doCLI(action, arg)
@@ -594,21 +603,21 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		if err := json.Unmarshal(arg, &p); err != nil {
 			return errors.New("showPage needs a page name")
 		}
-		if p != "settings" && p != "tools" && p != "updates" && p != "setup" {
+		if p != "settings" && p != pageSpotify && p != pageUpdates && p != "setup" {
 			return fmt.Errorf("unknown page %q", p)
 		}
 		a.mu.Lock()
 		a.page = p
 		a.upd.needsConfirm = false
 		a.mu.Unlock()
-		if (p == "settings" || p == "tools") && a.d.CLI != nil {
-			// The pages that show what Spicetify has: look at it again, but not more
-			// than once a minute, and ask for its newest release.
+		if p == pageSpotify && a.d.CLI != nil && a.d.Store.Get().SpicetifyOn() {
+			// The page that shows what Spicetify has, in Spicetify mode: look at it
+			// again, but not more than once a minute, and ask for its newest release.
 			a.mu.Lock()
 			a.cli.pageRead = true
 			a.mu.Unlock()
 			a.spawn(a.refresh)
-			a.cliCheckLatest(p == "tools")
+			a.cliCheckLatest(true)
 		}
 		return nil
 	case "openLog":

@@ -100,7 +100,7 @@ func (a *App) Tick() {
 	if a.d.WindowOpen() {
 		every = refreshOpen
 	}
-	doRefresh := !a.refreshing && (now.Sub(a.refreshedAt) >= every || a.cli.forceRead)
+	doRefresh := !a.refreshing && (now.Sub(a.refreshedAt) >= every || a.cli.forceRead && cfg.SpicetifyOn())
 	if doRefresh {
 		a.refreshing = true
 	}

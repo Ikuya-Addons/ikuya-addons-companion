@@ -39,8 +39,9 @@ func (d *fakeDirect) count(s string) int {
 	return n
 }
 
-func (d *fakeDirect) Enable()  { d.rec("Enable") }
-func (d *fakeDirect) Disable() { d.rec("Disable") }
+func (d *fakeDirect) StartPlain() error { d.rec("StartPlain"); return nil }
+func (d *fakeDirect) Enable()           { d.rec("Enable") }
+func (d *fakeDirect) Disable()          { d.rec("Disable") }
 
 func (d *fakeDirect) Open(context.Context) error {
 	d.rec("Open")
@@ -125,7 +126,7 @@ func TestDirectSnapshotShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"state":"off","error":"","autoReopen":true}`; string(b) != want {
+	if want := `{"state":"off","error":"","autoReopen":true,"armed":false}`; string(b) != want {
 		t.Fatalf("got %s want %s", b, want)
 	}
 }
@@ -447,22 +448,6 @@ func TestAutomaticUpdateDoesNotWaitWithoutAnAttachedSpotify(t *testing.T) {
 		if r.f.quits != 1 {
 			t.Errorf("%s: waited for music that is not ours: %s", st, r.f.order())
 		}
-	}
-}
-
-func TestAccountYieldsWhileTheDirectConnectionAnswers(t *testing.T) {
-	acc := &fakeAccount{status: AccountStatus{State: "connected"}}
-	f := newFake()
-	d := f.deps(t, config.Config{SpotifyDirect: true})
-	dir := &fakeDirect{state: "connected"}
-	d.Account, d.Direct = acc, dir
-	a := New(d)
-	if !a.Snapshot().Account.Yielding {
-		t.Fatal("not yielding while the direct connection answers")
-	}
-	dir.set("starting", "")
-	if a.Snapshot().Account.Yielding {
-		t.Fatal("yielding before the extension is connected")
 	}
 }
 

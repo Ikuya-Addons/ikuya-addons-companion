@@ -39,8 +39,11 @@ var (
 
 // SpotifyView is what the page shows about the Spotify link. State is one of
 // off, portsBusy, mismatch, connected, notFound, notInstalled, pairing and
-// waiting, decided in that order.
+// waiting, decided in that order. Enabled is true in Spicetify mode, the only
+// mode in which the link listens.
 type SpotifyView struct {
+	// Mode is the Spotify mode in force: native, spicetify or account.
+	Mode           string   `json:"mode"`
 	Enabled        bool     `json:"enabled"`
 	State          string   `json:"state"`
 	Code           string   `json:"code"`     // only while pairing
@@ -57,9 +60,10 @@ type SpotifyView struct {
 
 // spotifyView builds the view from cached disk flags and a status read
 // beforehand. It does no I/O.
-func (a *App) spotifyView(enabled bool, st spicetify.Status, running bool) SpotifyView {
-	enabled = enabled && a.d.Spotify != nil
+func (a *App) spotifyView(cfg config.Config, st spicetify.Status, running bool) SpotifyView {
+	enabled := cfg.SpicetifyOn() && a.d.Spotify != nil
 	v := SpotifyView{
+		Mode:           cfg.Mode(),
 		Enabled:        enabled,
 		Found:          a.spotFound,
 		Installed:      a.spotInstalled,
@@ -93,10 +97,10 @@ func (a *App) spotifyView(enabled bool, st spicetify.Status, running bool) Spoti
 	return v
 }
 
-// startSpotify starts the link at launch when the saved switch is on. The
+// startSpotify starts the link at launch in Spicetify mode. The
 // failure is logged once; the page shows portsBusy.
 func (a *App) startSpotify() {
-	if a.d.Spotify == nil || !a.d.Store.Get().Spicetify {
+	if a.d.Spotify == nil || !a.d.Store.Get().SpicetifyOn() {
 		return
 	}
 	if err := a.d.Spotify.Start(); err != nil {
@@ -108,24 +112,22 @@ func (a *App) startSpotify() {
 
 var errNoSpotify = errors.New("the Spotify link is not available in this build")
 
-// doSpotify runs the Spotify actions. They are serialised so a quick second
-// click waits for the first; none of them holds the state mutex.
-func (a *App) doSpotify(action string, arg json.RawMessage) error {
+// doSpotify runs the Spotify link's actions, which only make sense in Spicetify
+// mode. They are serialised so a quick second click waits for the first; none
+// of them holds the state mutex.
+func (a *App) doSpotify(action string, _ json.RawMessage) error {
 	l := a.d.Spotify
 	if l == nil {
 		return errNoSpotify
 	}
-	var on bool
-	if action == "setSpicetify" {
-		if err := json.Unmarshal(arg, &on); err != nil {
-			return errors.New("setSpicetify needs true or false")
-		}
+	a.modeMu.Lock()
+	defer a.modeMu.Unlock()
+	if !a.d.Store.Get().SpicetifyOn() {
+		return errPickSpicetify
 	}
 	a.spotMu.Lock()
 	defer a.spotMu.Unlock()
 	switch action {
-	case "setSpicetify":
-		return a.setSpicetify(l, on)
 	case "installExtension":
 		err := l.Install()
 		a.refresh()
@@ -137,24 +139,4 @@ func (a *App) doSpotify(action string, arg json.RawMessage) error {
 	default: // forgetExtension
 		return l.Forget()
 	}
-}
-
-func (a *App) setSpicetify(l SpotifyLink, on bool) error {
-	if _, err := a.d.Store.Update(func(c *config.Config) { c.Spicetify = on }); err != nil {
-		return err
-	}
-	if !on {
-		l.Stop()
-		a.d.Log("spotify link off")
-		a.d.Restart() // the engine reopens its player without the extension
-		return nil
-	}
-	if err := l.Start(); err != nil {
-		a.d.Log("spotify link: %v", err)
-		return err
-	}
-	a.d.Log("spotify link on, port %d", l.Status().Port)
-	a.refresh()
-	a.d.Restart() // the engine reopens its player with the extension
-	return nil
 }

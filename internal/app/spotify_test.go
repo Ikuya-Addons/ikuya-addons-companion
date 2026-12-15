@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -106,7 +107,11 @@ func TestSpotifyStates(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			a, _, _ := newLinkedApp(t, c.l, config.Config{Spicetify: c.cfg})
+			mode := config.ModeNative
+			if c.cfg {
+				mode = config.ModeSpicetify
+			}
+			a, _, _ := newLinkedApp(t, c.l, config.Config{SpotifyMode: mode})
 			a.wait()
 			sp := a.Snapshot().Spotify
 			if sp.State != c.state || sp.Code != c.code || sp.Enabled != c.cfg {
@@ -124,7 +129,7 @@ func TestSpotifyStates(t *testing.T) {
 
 func TestSpotifyMismatchNamesTheSide(t *testing.T) {
 	l := &fakeLink{running: true, status: spicetify.Status{ProtoMismatch: "companion"}}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if sp := a.Snapshot().Spotify; sp.State != "mismatch" || sp.Mismatch != "companion" {
 		t.Fatalf("%+v", sp)
 	}
@@ -132,7 +137,7 @@ func TestSpotifyMismatchNamesTheSide(t *testing.T) {
 
 func TestSpotifyPortAndFlags(t *testing.T) {
 	l := &fakeLink{running: true, found: true, present: true, current: false, status: spicetify.Status{Port: 47612, Paired: true}}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	sp := a.Snapshot().Spotify
 	if sp.Port != 47612 || !sp.Found || !sp.Installed || sp.Current {
 		t.Fatalf("%+v", sp)
@@ -141,27 +146,28 @@ func TestSpotifyPortAndFlags(t *testing.T) {
 
 func TestSpotifyNilLinkIsOff(t *testing.T) {
 	f := newFake()
-	d := f.deps(t, config.Config{Spicetify: true})
+	d := f.deps(t, config.Config{SpotifyMode: config.ModeSpicetify})
 	a := New(d)
 	if sp := a.Snapshot().Spotify; sp.State != "off" || sp.Enabled {
 		t.Fatalf("%+v", sp)
 	}
-	if err := a.Do("setSpicetify", raw(true)); err == nil {
-		t.Error("switching on without a link must fail")
+	if err := a.Do("setSpotifyMode", raw(map[string]any{"mode": "native"})); err != nil {
+		t.Errorf("switching modes without a link failed: %v", err)
 	}
 	if err := a.Do("installExtension", nil); err == nil {
 		t.Error("install without a link must fail")
 	}
 }
 
-func TestSetSpicetifyOnPersistsStartsAndRestarts(t *testing.T) {
+func TestEnteringSpicetifyPersistsStartsAndRestarts(t *testing.T) {
 	l := &fakeLink{found: true}
 	a, store, f := newLinkedApp(t, l, config.Config{})
-	if err := a.Do("setSpicetify", raw(true)); err != nil {
+	if err := a.Do("setSpotifyMode", raw(map[string]any{"mode": "spicetify"})); err != nil {
 		t.Fatal(err)
 	}
-	if !store.Get().Spicetify || l.count("Start") != 1 || !l.Running() {
-		t.Fatalf("config %v starts %d", store.Get().Spicetify, l.count("Start"))
+	a.wait()
+	if store.Get().Mode() != config.ModeSpicetify || l.count("Start") != 1 || !l.Running() {
+		t.Fatalf("mode %q starts %d", store.Get().Mode(), l.count("Start"))
 	}
 	if f.restarts != 1 {
 		t.Errorf("restarts = %d; the engine must reopen its player", f.restarts)
@@ -171,18 +177,19 @@ func TestSetSpicetifyOnPersistsStartsAndRestarts(t *testing.T) {
 	}
 }
 
-func TestSetSpicetifyOffStopsBeforeRestart(t *testing.T) {
+func TestLeavingSpicetifyStopsBeforeRestart(t *testing.T) {
 	l := &fakeLink{running: true}
 	f := newFake()
-	d := f.deps(t, config.Config{Spicetify: true})
+	d := f.deps(t, config.Config{SpotifyMode: config.ModeSpicetify})
 	d.Spotify = l
 	var runningAtRestart []bool
 	d.Restart = func() { runningAtRestart = append(runningAtRestart, l.Running()) }
 	a := New(d)
-	if err := a.Do("setSpicetify", raw(false)); err != nil {
+	if err := a.Do("setSpotifyMode", raw(map[string]any{"mode": "native"})); err != nil {
 		t.Fatal(err)
 	}
-	if d.Store.Get().Spicetify || l.count("Stop") != 1 || l.Running() {
+	a.wait()
+	if d.Store.Get().SpicetifyOn() || l.count("Stop") != 1 || l.Running() {
 		t.Fatal("not switched off")
 	}
 	if len(runningAtRestart) != 1 || runningAtRestart[0] {
@@ -193,31 +200,34 @@ func TestSetSpicetifyOffStopsBeforeRestart(t *testing.T) {
 	}
 }
 
-func TestSetSpicetifyStartFailureKeepsSwitchOn(t *testing.T) {
+func TestEnteringSpicetifyWithAStartFailureKeepsTheMode(t *testing.T) {
 	l := &fakeLink{startErr: errors.New("ports in use")}
 	a, store, f := newLinkedApp(t, l, config.Config{})
-	if err := a.Do("setSpicetify", raw(true)); err == nil {
-		t.Fatal("the failure must be returned so the page can toast it")
+	if err := a.Do("setSpotifyMode", raw(map[string]any{"mode": "spicetify"})); err != nil {
+		t.Fatalf("the mode changes even though the port is busy: %v", err)
 	}
+	a.wait()
 	sp := a.Snapshot().Spotify
-	if !store.Get().Spicetify || !sp.Enabled || sp.State != "portsBusy" {
+	if !store.Get().SpicetifyOn() || !sp.Enabled || sp.State != "portsBusy" {
 		t.Fatalf("%+v", sp)
 	}
-	if f.restarts != 0 {
-		t.Error("nothing changed for the engine, so no restart")
+	if f.restarts != 1 {
+		t.Errorf("restarts = %d", f.restarts)
 	}
 }
 
-func TestSetSpicetifyRejectsBadArgument(t *testing.T) {
+func TestSetSpotifyModeRejectsBadArguments(t *testing.T) {
 	a, _, _ := newLinkedApp(t, &fakeLink{}, config.Config{})
-	if err := a.Do("setSpicetify", raw("yes")); err == nil {
-		t.Error("expected an error")
+	for _, arg := range []string{``, `null`, `"spicetify"`, `true`, `{"mode": 3}`, `{}`} {
+		if err := a.Do("setSpotifyMode", json.RawMessage(arg)); err == nil {
+			t.Errorf("%q was accepted", arg)
+		}
 	}
 }
 
 func TestStartupWithSwitchOnStartsTheLink(t *testing.T) {
 	l := &fakeLink{}
-	newLinkedApp(t, l, config.Config{Spicetify: true})
+	newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if l.count("Start") != 1 {
 		t.Fatalf("starts = %d", l.count("Start"))
 	}
@@ -231,7 +241,7 @@ func TestStartupWithSwitchOnStartsTheLink(t *testing.T) {
 func TestStartupStartFailureIsLoggedOnceAndShowsPortsBusy(t *testing.T) {
 	l := &fakeLink{startErr: errors.New("ports in use")}
 	f := newFake()
-	d := f.deps(t, config.Config{Spicetify: true})
+	d := f.deps(t, config.Config{SpotifyMode: config.ModeSpicetify})
 	d.Spotify = l
 	var logs int
 	d.Log = func(string, ...any) { logs++ }
@@ -243,7 +253,7 @@ func TestStartupStartFailureIsLoggedOnceAndShowsPortsBusy(t *testing.T) {
 
 func TestInstallExtensionRefreshesFlags(t *testing.T) {
 	l := &fakeLink{running: true, found: true, status: spicetify.Status{Port: 47611, Code: "ABC234"}}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if s := a.Snapshot().Spotify; s.State != "notInstalled" || s.Installed {
 		t.Fatalf("before: %+v", s)
 	}
@@ -260,7 +270,7 @@ func TestInstallExtensionRefreshesFlags(t *testing.T) {
 
 func TestInstallExtensionErrorIsReturned(t *testing.T) {
 	l := &fakeLink{found: true, opErr: errors.New("disk full")}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if err := a.Do("installExtension", nil); err == nil {
 		t.Fatal("expected the error")
 	}
@@ -268,7 +278,7 @@ func TestInstallExtensionErrorIsReturned(t *testing.T) {
 
 func TestRemoveExtensionRefreshesFlags(t *testing.T) {
 	l := &fakeLink{running: true, found: true, present: true, current: true, status: spicetify.Status{Port: 47611, Paired: true}}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if err := a.Do("removeExtension", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +289,7 @@ func TestRemoveExtensionRefreshesFlags(t *testing.T) {
 
 func TestForgetExtensionCallsThrough(t *testing.T) {
 	l := &fakeLink{running: true, found: true, present: true, current: true, status: spicetify.Status{Paired: true}}
-	a, _, _ := newLinkedApp(t, l, config.Config{Spicetify: true})
+	a, _, _ := newLinkedApp(t, l, config.Config{SpotifyMode: config.ModeSpicetify})
 	if err := a.Do("forgetExtension", nil); err != nil || l.count("Forget") != 1 {
 		t.Fatalf("err %v forgets %d", err, l.count("Forget"))
 	}
@@ -293,7 +303,7 @@ func TestSpotifyActionsDoNotOverlap(t *testing.T) {
 	gate := make(chan struct{})
 	started := make(chan struct{})
 	l := &blockingLink{fakeLink: fakeLink{found: true}, gate: gate, started: started}
-	a, _, _ := newLinkedApp(t, &l.fakeLink, config.Config{})
+	a, _, _ := newLinkedApp(t, &l.fakeLink, config.Config{SpotifyMode: config.ModeSpicetify})
 	a.d.Spotify = l
 	done := make(chan struct{})
 	go func() { _ = a.Do("installExtension", nil); close(done) }()

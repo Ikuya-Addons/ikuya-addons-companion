@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spicetify"
 	"github.com/wowify/wowify/companion/internal/spotifyapi"
 )
 
@@ -85,7 +84,6 @@ func AccountError(err error) string {
 }
 
 // AccountView is what the page shows about the Spotify account connection.
-// Yielding is true while the Spicetify link is the one answering.
 type AccountView struct {
 	State       string `json:"state"`
 	Name        string `json:"name"`
@@ -94,11 +92,10 @@ type AccountView struct {
 	ClientID    string `json:"clientId"`
 	Follow      string `json:"follow"` // "pc" or "any"
 	RedirectURI string `json:"redirectUri"`
-	Yielding    bool   `json:"yielding"`
 }
 
 // accountView builds the view from a status read beforehand. It does no I/O.
-func accountView(st AccountStatus, cfg config.Config, spot spicetify.Status, spotRunning bool) AccountView {
+func accountView(st AccountStatus, cfg config.Config) AccountView {
 	v := AccountView{
 		State:       st.State,
 		Name:        st.Name,
@@ -106,7 +103,6 @@ func accountView(st AccountStatus, cfg config.Config, spot spicetify.Status, spo
 		ClientID:    cfg.SpotifyClientID,
 		Follow:      config.NormalFollow(cfg.SpotifyFollow),
 		RedirectURI: spotifyapi.RedirectURI,
-		Yielding:    cfg.Spicetify && spotRunning && spot.Connected,
 	}
 	if v.State == "" {
 		v.State = accOff
@@ -137,6 +133,16 @@ func (a *App) doAccount(action string, arg json.RawMessage) error {
 	if hasArg && (action == "accountBegin" || action == "accountFollow") {
 		if err := json.Unmarshal(arg, &s); err != nil {
 			return errors.New(action + " needs a text value")
+		}
+	}
+	// A sign-in and the follow choice belong to Dev App mode. The mode is held
+	// for the whole action, so a switch away cannot slip in between the check and
+	// the sign-in starting, and cancels it afterwards.
+	if action == "accountBegin" || action == "accountFollow" {
+		a.modeMu.Lock()
+		defer a.modeMu.Unlock()
+		if !a.d.Store.Get().AccountOn() {
+			return errPickDevApp
 		}
 	}
 	a.accMu.Lock()
