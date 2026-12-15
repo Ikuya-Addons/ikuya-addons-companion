@@ -1,0 +1,223 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/config"
+)
+
+// DirectLink is the optional direct Spotify connection: the companion starts
+// the Spotify app itself and runs its extension in it. The App only steers it;
+// its owner implements it. Open, Close and Stray may block, so the App calls
+// them on workers only.
+type DirectLink interface {
+	// Open closes a running Spotify, starts it and connects to it.
+	Open(ctx context.Context) error
+	// Close closes the connection, which closes Spotify.
+	Close() error
+	// State is cheap. It is one of off, unsupported, needsReopen, starting,
+	// connected and failed; the reason is a sentence for the last two of
+	// failed and unsupported and empty otherwise.
+	State() (state, reason string)
+	// Stray reports whether a Spotify is running that the link did not start.
+	Stray() bool
+}
+
+const (
+	msgSpotifyWillClose = "Spotify will close."
+	// directCheckEvery is how often the App looks for a Spotify it could reopen.
+	directCheckEvery = 10 * time.Second
+	// directRetryAfter is how long automatic reopening rests after a failed
+	// attempt.
+	directRetryAfter = 2 * time.Minute
+
+	directStarting  = "starting"
+	directConnected = "connected"
+	directFailed    = "failed"
+	directOff       = "off"
+)
+
+// DirectView is what the page shows about the direct connection. State is off
+// whenever the switch is off, and never off while it is on.
+type DirectView struct {
+	State      string `json:"state"`
+	Error      string `json:"error"`
+	AutoReopen bool   `json:"autoReopen"`
+}
+
+// directView is the state the page sees for a link state and the switch.
+func directView(cfg config.Config, link DirectLink) DirectView {
+	v := DirectView{State: directOff, AutoReopen: cfg.DirectAutoReopen()}
+	if link == nil || !cfg.SpotifyDirect {
+		return v
+	}
+	state, reason := link.State()
+	switch state {
+	case directOff, "":
+		// The switch is on and the link has not started yet.
+		v.State = directStarting
+	case directFailed, "unsupported":
+		v.State, v.Error = state, reason
+	default:
+		v.State = state
+	}
+	return v
+}
+
+func directAttached(state string) bool { return state == directStarting || state == directConnected }
+
+// StartDirect opens the direct connection when the switch was left on. It
+// returns at once; the main program calls it once the window and the tray exist.
+func (a *App) StartDirect() {
+	if a.d.Direct == nil || !a.d.Store.Get().SpotifyDirect {
+		return
+	}
+	a.openDirect()
+}
+
+// openDirect runs Open on a worker.
+func (a *App) openDirect() {
+	a.mu.Lock()
+	a.directOpening++
+	a.mu.Unlock()
+	a.spawn(a.openNow)
+}
+
+// openNow runs Open and waits for it; the caller has counted it in
+// directOpening. A failed attempt rests automatic reopening for a while.
+func (a *App) openNow() {
+	l := a.d.Direct
+	err := l.Open(context.Background())
+	state, _ := l.State()
+	a.mu.Lock()
+	a.directOpening--
+	if err != nil || state == directFailed || state == "unsupported" {
+		a.directRetryAt = a.d.Now().Add(directRetryAfter)
+	}
+	a.mu.Unlock()
+}
+
+// doDirect runs the direct connection's actions.
+func (a *App) doDirect(action string, arg json.RawMessage) error {
+	l := a.d.Direct
+	if l == nil {
+		return errNoDirect
+	}
+	switch action {
+	case "setSpotifyDirect":
+		on, confirm, err := parseSetDirect(arg)
+		if err != nil {
+			return err
+		}
+		if on {
+			return a.turnDirectOn(l)
+		}
+		return a.turnDirectOff(l, confirm)
+	case "directReopen":
+		if !a.d.Store.Get().SpotifyDirect {
+			return errors.New("the direct Spotify connection is off")
+		}
+		a.openDirect()
+		return nil
+	default: // setSpotifyDirectAutoReopen
+		var on bool
+		if err := json.Unmarshal(arg, &on); err != nil || bytes.Equal(bytes.TrimSpace(arg), []byte("null")) {
+			return errors.New("setSpotifyDirectAutoReopen needs true or false")
+		}
+		_, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirectNoAutoReopen = !on })
+		return err
+	}
+}
+
+var errNoDirect = errors.New("the direct Spotify connection is not available in this build")
+
+// parseSetDirect reads true, false, or {"on": bool, "confirm": bool}.
+func parseSetDirect(arg json.RawMessage) (on, confirm bool, err error) {
+	bad := errors.New("setSpotifyDirect needs true, false or {\"on\": false, \"confirm\": true}")
+	t := bytes.TrimSpace(arg)
+	if bytes.Equal(t, []byte("true")) {
+		return true, false, nil
+	}
+	if bytes.Equal(t, []byte("false")) {
+		return false, false, nil
+	}
+	var o struct {
+		On      *bool `json:"on"`
+		Confirm bool  `json:"confirm"`
+	}
+	if len(t) == 0 || t[0] != '{' || json.Unmarshal(t, &o) != nil || o.On == nil {
+		return false, false, bad
+	}
+	return *o.On, o.Confirm, nil
+}
+
+func (a *App) turnDirectOn(l DirectLink) error {
+	if state, _ := l.State(); a.d.Store.Get().SpotifyDirect && directAttached(state) {
+		return nil
+	}
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = true }); err != nil {
+		return err
+	}
+	a.d.Restart() // the engine reopens its player with the direct connection
+	a.openDirect()
+	return nil
+}
+
+// turnDirectOff refuses while a Spotify is attached or starting unless the
+// player confirmed, because turning it off closes Spotify.
+func (a *App) turnDirectOff(l DirectLink, confirm bool) error {
+	state, _ := l.State()
+	if directAttached(state) && !confirm {
+		return errors.New(msgSpotifyWillClose)
+	}
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = false }); err != nil {
+		return err
+	}
+	a.d.Restart() // the engine reopens its player without it
+	a.spawn(func() { _ = l.Close() })
+	return nil
+}
+
+// directTickLocked decides, for Tick, whether to look for a Spotify to reopen and
+// whether the automatic update must wait for the music. mu is held; the
+// returned functions run on workers.
+func (a *App) directTickLocked(now time.Time, cfg config.Config, state string) (check, waitPlaying bool) {
+	if a.d.Direct == nil || !cfg.SpotifyDirect {
+		return false, false
+	}
+	if cfg.DirectAutoReopen() && a.directOpening == 0 && !a.directChecking &&
+		!now.Before(a.directCheckAt) && !now.Before(a.directRetryAt) {
+		a.directChecking = true
+		a.directCheckAt = now.Add(directCheckEvery)
+		check = true
+	}
+	return check, directAttached(state) && a.d.Playing != nil
+}
+
+// checkDirect reopens Spotify when one the link did not start is running and
+// nothing is playing. It runs on a worker.
+func (a *App) checkDirect() {
+	defer func() {
+		a.mu.Lock()
+		a.directChecking = false
+		a.mu.Unlock()
+	}()
+	l := a.d.Direct
+	if !l.Stray() {
+		return
+	}
+	if a.d.Playing != nil && a.d.Playing() {
+		return
+	}
+	if !a.d.Store.Get().SpotifyDirect || !a.d.Store.Get().DirectAutoReopen() {
+		return
+	}
+	a.mu.Lock()
+	a.directOpening++
+	a.mu.Unlock()
+	a.openNow()
+}

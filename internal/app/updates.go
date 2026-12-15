@@ -93,6 +93,10 @@ func (a *App) Tick() {
 	cfg := a.d.Store.Get()
 	now := a.d.Now()
 	linked := st.Phase == engine.Linked
+	directState := ""
+	if a.d.Direct != nil && cfg.SpotifyDirect {
+		directState, _ = a.d.Direct.State()
+	}
 
 	a.mu.Lock()
 	every := refreshIdle
@@ -115,7 +119,32 @@ func (a *App) Tick() {
 	}
 	doCheck := !a.busy && !now.Before(a.nextCheck)
 	doAuto := cfg.AutoUpdate && !a.busy && a.upd.state == updAvailable && st.Phase == engine.Asleep
+	doDirect, waitPlaying := a.directTickLocked(now, cfg, directState)
+	// Installing closes Spotify, so the automatic update waits until nothing is
+	// playing. The answer may take a moment, so a worker asks.
+	askPlaying := doAuto && waitPlaying && !a.autoPlayCheck
+	if doAuto && waitPlaying {
+		doAuto = false
+		if askPlaying {
+			a.autoPlayCheck = true
+		}
+	}
 	a.mu.Unlock()
+
+	if doDirect {
+		a.spawn(a.checkDirect)
+	}
+	if askPlaying {
+		a.spawn(func() {
+			playing := a.d.Playing()
+			a.mu.Lock()
+			a.autoPlayCheck = false
+			a.mu.Unlock()
+			if !playing {
+				_ = a.beginUpdate(false)
+			}
+		})
+	}
 
 	if doRefresh {
 		a.spawn(func() {

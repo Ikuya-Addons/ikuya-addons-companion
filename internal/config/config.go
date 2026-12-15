@@ -47,7 +47,19 @@ type Config struct {
 	// empty) for the Spotify app on this PC, "any" for any device or app. See
 	// NormalFollow.
 	SpotifyFollow string `json:"spotifyFollow"`
+	// SpotifyDirect turns on the direct Spotify connection: the companion starts
+	// the Spotify app itself and runs the extension in it. Off by default.
+	SpotifyDirect bool `json:"spotifyDirect"`
+	// SpotifyDirectNoAutoReopen is the opposite of the setting the player sees,
+	// so that a config without the key means "reopen automatically". See
+	// DirectAutoReopen.
+	SpotifyDirectNoAutoReopen bool `json:"spotifyDirectNoAutoReopen"`
 }
+
+// DirectAutoReopen reports whether the companion may restart Spotify by itself
+// when a Spotify it did not start is running and nothing is playing. On unless
+// the player turned it off.
+func (c Config) DirectAutoReopen() bool { return !c.SpotifyDirectNoAutoReopen }
 
 // NormalFollow maps s to "pc" or "any". Matching is case-insensitive and
 // ignores surrounding space; anything else, including empty, becomes "pc".

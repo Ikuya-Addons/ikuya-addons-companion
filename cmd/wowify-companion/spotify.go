@@ -24,6 +24,9 @@ type spotifyLink struct {
 	ports []int
 	start func(spicetify.Options) (*spicetify.Server, error)
 	trim  func() // see spicetify.Options.Trim; set before Start
+	// direct is the direct Spotify connection; nil for none. The player chooser
+	// uses it while its switch is on.
+	direct *directLink
 
 	mu  sync.Mutex
 	srv *spicetify.Server
@@ -116,10 +119,14 @@ func (l *spotifyLink) Found() bool                    { _, ok := spicetify.Exten
 func (l *spotifyLink) wrapPlayer(system media.Player, acct *spotifyAccount) media.Player {
 	srv := l.server()
 	web := acct.Source()
-	if srv == nil && web == nil {
+	direct := l.direct != nil && l.store.Get().SpotifyDirect
+	if srv == nil && web == nil && !direct {
 		return system
 	}
 	s := media.Sources{System: system}
+	if direct {
+		s.Direct, s.DirectConnected = l.direct.Player(), l.direct.Connected
+	}
 	if srv != nil {
 		ext := srv.Player()
 		s.Ext, s.ExtConnected = ext, ext.Connected

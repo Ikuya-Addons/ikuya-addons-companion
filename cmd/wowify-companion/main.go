@@ -120,6 +120,8 @@ func run() int {
 	ui.OnClosed = trim
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim
+	direct := newDirectLink(logger)
+	spot.direct = direct
 	var host *linkHost
 	hostname, _ := os.Hostname()
 	acct := newSpotifyAccount(accountOptions{
@@ -209,6 +211,8 @@ func run() int {
 		Log:       logger,
 		Spotify:   spot,
 		Account:   acct,
+		Direct:    direct,
+		Playing:   direct.Playing,
 		OpenURL:   openSpotifyPage,
 		Trim:      trim,
 	})
@@ -311,6 +315,7 @@ func run() int {
 		if *updated {
 			tray.Notify(updatedNotice(version.String(), *restartGame, *addonUpdated))
 		}
+		a.StartDirect() // the window and the tray exist now
 	}, OnActivate: func() {
 		page := ""
 		if updateNotice.Swap(false) {

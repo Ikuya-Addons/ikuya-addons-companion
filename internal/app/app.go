@@ -61,6 +61,12 @@ type Deps struct {
 	Spotify SpotifyLink
 	// Account is the optional Spotify account connection. Nil means absent.
 	Account SpotifyAccount
+	// Direct is the optional direct Spotify connection. Nil means absent.
+	Direct DirectLink
+	// Playing reports whether any music source is playing. It may block, so it
+	// is only called on workers. Nil means unknown, which counts as not
+	// playing.
+	Playing func() bool
 	// OpenURL opens a page in the default browser. It is only ever given
 	// the one fixed address the account section links to. Nil for none.
 	OpenURL func(url string) error
@@ -117,6 +123,7 @@ type Snapshot struct {
 		NeedsConfirm bool        `json:"needsConfirm"`
 	} `json:"update"`
 	Spotify SpotifyView `json:"spotify"`
+	Direct  DirectView  `json:"direct"`
 	Account AccountView `json:"account"`
 	Toast   *Toast      `json:"toast"`
 }
@@ -174,6 +181,13 @@ type App struct {
 	busy      bool
 	upd       updateState
 	nextCheck time.Time
+
+	// The direct Spotify connection's automatic reopening.
+	directOpening  int       // Open calls the App has running
+	directChecking bool      // a look for a Spotify to reopen is running
+	directCheckAt  time.Time // not looked at before this
+	directRetryAt  time.Time // no automatic reopening before this, after a failure
+	autoPlayCheck  bool      // the automatic update is asking whether music plays
 }
 
 // UpdateState is where the app is with a newer release. The values are the
@@ -301,6 +315,7 @@ func (a *App) Snapshot() Snapshot {
 		spotRunning = l.Running()
 		spotSt = l.Status()
 	}
+	direct := directView(cfg, a.d.Direct)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -356,7 +371,9 @@ func (a *App) Snapshot() Snapshot {
 	u.NeedsConfirm = a.upd.needsConfirm && linked
 
 	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
+	s.Direct = direct
 	s.Account = accountView(acc, cfg, spotSt, spotRunning)
+	s.Account.Yielding = s.Account.Yielding || direct.State == directConnected
 
 	if a.toast != nil {
 		t := *a.toast
@@ -494,6 +511,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return err
 	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
+	case "setSpotifyDirect", "directReopen", "setSpotifyDirectAutoReopen":
+		return a.doDirect(action, arg)
 	case "accountBegin", "accountCancel", "accountDisconnect", "accountFollow", "accountOpenDeveloperSite":
 		return a.doAccount(action, arg)
 	case "checkUpdate":

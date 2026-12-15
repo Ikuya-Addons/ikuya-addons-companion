@@ -103,3 +103,36 @@ func TestOpenPlayerPutsTheExtensionInFrontWhileTheLinkRuns(t *testing.T) {
 	}
 	_ = got.Close()
 }
+
+func TestWrapPlayerPutsTheDirectConnectionInFrontOnlyWhileItsSwitchIsOn(t *testing.T) {
+	l := testLink(t)
+	l.direct = newDirectLink(func(string, ...any) {})
+	t.Cleanup(l.direct.Shutdown)
+	var sys media.Player = stubPlayer{}
+	if got := l.wrapPlayer(sys, nil); got != sys {
+		t.Fatal("wrapped with the switch off")
+	}
+	_, _ = l.store.Update(func(c *config.Config) { c.SpotifyDirect = true })
+	got := l.wrapPlayer(sys, nil)
+	if got == sys {
+		t.Fatal("not wrapped with the switch on")
+	}
+	_ = got.Close()
+	if l.direct.Connected() {
+		t.Fatal("connected before anything was started")
+	}
+}
+
+func TestDirectPlayingIsFalseWithoutAnyPlayer(t *testing.T) {
+	old := newSystemPlayer
+	newSystemPlayer = func(string) (media.Player, error) { return stubPlayer{}, nil }
+	t.Cleanup(func() { newSystemPlayer = old })
+	d := newDirectLink(func(string, ...any) {})
+	if d.Playing() {
+		t.Fatal("playing with nothing playing")
+	}
+	d.Shutdown()
+	if d.Playing() {
+		t.Fatal("playing after shutdown")
+	}
+}

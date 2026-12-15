@@ -31,6 +31,11 @@ var errSearchUnsupported = fmt.Errorf("%w: this needs a Spotify connection to se
 type Sources struct {
 	// System is the Windows media session; Close closes it.
 	System Player
+	// Direct is the extension in the Spotify app the companion started itself,
+	// and DirectConnected says whether it is there. Direct may be nil. It is
+	// tried before Ext.
+	Direct          Player
+	DirectConnected func() bool
 	// Ext is the Spotify browser extension and ExtConnected says whether it is
 	// there. Ext may be nil.
 	Ext          Player
@@ -56,9 +61,11 @@ const (
 	kindSystem kind = iota
 	kindExt
 	kindWeb
+	kindDirect
 )
 
-// chooser answers from the extension while it is connected, unless another
+// chooser answers from the direct connection, or else from the extension, while
+// one is connected, unless another
 // app is the system session, is playing, and Spotify is not. Another app that
 // merely becomes the system session (a browser tab, a paused video) does not
 // take over: that used to drop the library and the like button for a moment
@@ -130,7 +137,10 @@ func (c *chooser) forward() {
 	defer close(c.done)
 	// A player's Changes has one reader. With a connection, the merge reads the
 	// system session and the connection and the chooser reads the merge.
-	var ext, sys <-chan struct{} // a nil channel never ticks
+	var ext, dir, sys <-chan struct{} // a nil channel never ticks
+	if c.s.Direct != nil {
+		dir = c.s.Direct.Changes()
+	}
 	if c.s.Ext != nil {
 		ext = c.s.Ext.Changes()
 	}
@@ -145,6 +155,7 @@ func (c *chooser) forward() {
 			return
 		case <-sys:
 		case <-ext:
+		case <-dir:
 		}
 		select {
 		case c.changes <- struct{}{}:
@@ -153,8 +164,11 @@ func (c *chooser) forward() {
 	}
 }
 
-func (c *chooser) extActive() bool {
-	if c.s.Ext == nil || c.s.ExtConnected == nil || !c.s.ExtConnected() {
+// spotifyActive says whether a Spotify source (the direct connection or the
+// extension) answers: it is connected, unless another app is the system
+// session and is playing while Spotify is not.
+func (c *chooser) spotifyActive(p Player, connected func() bool) bool {
+	if p == nil || connected == nil || !connected() {
 		return false
 	}
 	id := c.s.System.AppID()
@@ -162,7 +176,21 @@ func (c *chooser) extActive() bool {
 		return true
 	}
 	now := c.now()
-	return c.s.Ext.State(now).Playing || !c.s.System.State(now).Playing
+	return p.State(now).Playing || !c.s.System.State(now).Playing
+}
+
+func (c *chooser) directActive() bool { return c.spotifyActive(c.s.Direct, c.s.DirectConnected) }
+func (c *chooser) extActive() bool    { return c.spotifyActive(c.s.Ext, c.s.ExtConnected) }
+
+// spotifySource is the Spotify source that answers now and its kind, or nil.
+func (c *chooser) spotifySource() (Player, kind) {
+	switch {
+	case c.directActive():
+		return c.s.Direct, kindDirect
+	case c.extActive():
+		return c.s.Ext, kindExt
+	}
+	return nil, kindSystem
 }
 
 // webMode says how the connection answers right now: not at all (webNone),
@@ -195,8 +223,9 @@ func (c *chooser) webMode() webMode {
 // pick returns the source that answers now and which of the three it is.
 func (c *chooser) pick() (Player, kind, webMode) {
 	k, w := kindSystem, webNone
-	if c.extActive() {
-		k = kindExt
+	sp, sk := c.spotifySource()
+	if sp != nil {
+		k = sk
 	} else if w = c.webMode(); w != webNone {
 		k = kindWeb
 	}
@@ -207,6 +236,8 @@ func (c *chooser) pick() (Player, kind, webMode) {
 	c.mu.Unlock()
 	if changed && logf != nil {
 		switch k {
+		case kindDirect:
+			logf("player: answering from the direct Spotify connection")
 		case kindExt:
 			logf("player: answering from the Spotify extension")
 		case kindWeb:
@@ -216,6 +247,8 @@ func (c *chooser) pick() (Player, kind, webMode) {
 		}
 	}
 	switch {
+	case k == kindDirect:
+		return c.s.Direct, k, w
 	case k == kindExt:
 		return c.s.Ext, k, w
 	case w == webMerged:
@@ -235,17 +268,25 @@ func (c *chooser) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	return c.active().Covers(req)
 }
 
-// CanLyrics reports whether the extension is the active source and can read
-// lyrics; the system session and the account connection cannot.
-func (c *chooser) CanLyrics() bool {
-	ls, ok := c.s.Ext.(LyricsSource)
-	return ok && c.extActive() && ls.CanLyrics()
+// lyricSource is the Spotify source that answers now when it can read lyrics.
+func (c *chooser) lyricSource() (LyricsSource, bool) {
+	p, _ := c.spotifySource()
+	ls, ok := p.(LyricsSource)
+	return ls, ok
 }
 
-// Lyrics asks the extension for a song's lyrics while it is the active source.
+// CanLyrics reports whether a Spotify source (the direct connection or the
+// extension) is the active one and can read lyrics; the system session and the
+// account connection cannot.
+func (c *chooser) CanLyrics() bool {
+	ls, ok := c.lyricSource()
+	return ok && ls.CanLyrics()
+}
+
+// Lyrics asks the active Spotify source for a song's lyrics.
 func (c *chooser) Lyrics(trackID string) ([]protocol.LyricLine, error) {
-	ls, ok := c.s.Ext.(LyricsSource)
-	if !ok || !c.extActive() {
+	ls, ok := c.lyricSource()
+	if !ok {
 		return nil, errLyricsUnsupported
 	}
 	return ls.Lyrics(trackID)
@@ -276,10 +317,10 @@ func (c *chooser) Do(cmd protocol.Command) error {
 }
 
 // Cover shows the system picture only while it belongs to the track the
-// extension reports; a mismatch withholds it. While the connection answers on
+// Spotify source reports; a mismatch withholds it. While the connection answers on
 // its own it is the connection's picture. The generation only grows.
 func (c *chooser) Cover() ([]byte, uint64) {
-	_, k, w := c.pick()
+	p, k, w := c.pick()
 	var img []byte
 	var gen uint64
 	fromWeb := w == webAlone
@@ -291,9 +332,9 @@ func (c *chooser) Cover() ([]byte, uint64) {
 		img, gen = c.s.System.Cover()
 	}
 	held := false
-	if k == kindExt {
+	if k == kindExt || k == kindDirect {
 		now := c.now()
-		a, b := c.s.System.State(now), c.s.Ext.State(now)
+		a, b := c.s.System.State(now), p.State(now)
 		held = !sameTrack(a, b)
 	}
 	c.mu.Lock()

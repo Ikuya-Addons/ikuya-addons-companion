@@ -135,3 +135,31 @@ func TestLoadMissingLeavesNoBad(t *testing.T) {
 		t.Fatal(".bad written for a missing file")
 	}
 }
+
+func TestDirectSettingsDefaultsAndRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	// A config written by an older version has neither key.
+	write(t, p, []byte(`{"wowDir":"x"}`))
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SpotifyDirect || !c.DirectAutoReopen() {
+		t.Fatalf("older config: direct=%v autoReopen=%v, want off and on", c.SpotifyDirect, c.DirectAutoReopen())
+	}
+	c.SpotifyDirect, c.SpotifyDirectNoAutoReopen = true, true
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"spotifyDirect": true`) || !strings.Contains(string(b), `"spotifyDirectNoAutoReopen": true`) {
+		t.Fatalf("file = %s", b)
+	}
+	got, err := Load(p)
+	if err != nil || !got.SpotifyDirect || got.DirectAutoReopen() {
+		t.Fatalf("round trip: %+v err=%v", got, err)
+	}
+}
