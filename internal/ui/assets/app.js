@@ -43,7 +43,7 @@
       spotify: { enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'] },
-      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, appearance: 'night', capture: 'screen' },
+      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen' },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false },
       toast: null
     };
@@ -145,6 +145,7 @@
     if (action === 'setCapture') { s.settings.capture = arg; }
     if (action === 'setAutostart') { s.settings.autostart = !!arg; }
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
+    if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     fixtureSpotify(s.spotify, action, arg);
     render(s);
   }
@@ -323,6 +324,7 @@
     if (document.activeElement !== music && music.value !== s.settings.musicApp) { music.value = s.settings.musicApp; }
     $('set-autostart').checked = !!s.settings.autostart;
     $('set-autoupdate').checked = !!s.settings.autoUpdate;
+    $('set-lyrics').checked = !!s.settings.onlineLyrics;
     markChoice($('appearance-choice'), s.settings.appearance);
   }
 
@@ -605,6 +607,7 @@
     $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
+    $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
     $('set-spotify').addEventListener('change', function (e) { send('setSpicetify', e.target.checked); });
     $('spot-install').addEventListener('click', function () { send('installExtension'); });
     $('spot-remove').addEventListener('click', function () { send('removeExtension'); });

@@ -327,7 +327,7 @@ func buildEngine(store *config.Store, spot *spotifyLink, trace func(string, ...a
 		Windows: wow.Windows,
 		Capture: capt,
 		Player: func() (media.Player, error) {
-			return openPlayer(store.Get().PreferredApp, spot)
+			return openLyricsPlayer(store, spot, trace)
 		},
 		LinkDir: func() (string, error) {
 			return wow.ResolveAddonDir(store.Get(), wow.RegistryInstall, wow.UninstallInstall)

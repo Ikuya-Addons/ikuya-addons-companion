@@ -20,6 +20,7 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 		Appearance:      "night",
 		SetupDone:       true,
 		NotifiedVersion: "1.2.3",
+		OnlineLyrics:    true,
 	}
 	if err := Save(p, want); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -30,6 +31,24 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestOnlineLyricsIsOffByDefaultAndIsSavedUnderItsOwnKey(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	if got, err := Load(p); err != nil || got.OnlineLyrics {
+		t.Fatalf("a missing file: %+v, %v", got, err)
+	}
+	write(t, p, []byte(`{"wowDir":"x"}`))
+	if got, err := Load(p); err != nil || got.OnlineLyrics {
+		t.Fatalf("a file without the key: %+v, %v", got, err)
+	}
+	if err := Save(p, Config{OnlineLyrics: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || !strings.Contains(string(raw), `"onlineLyrics": true`) {
+		t.Fatalf("saved %s, %v", raw, err)
 	}
 }
 

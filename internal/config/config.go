@@ -36,6 +36,9 @@ type Config struct {
 	// SpicetifyTokenHash is the SHA-256 hex of the paired extension's token,
 	// empty when nothing is paired.
 	SpicetifyTokenHash string `json:"spicetifyTokenHash"`
+	// OnlineLyrics lets the companion look a song's lyrics up on lrclib.net,
+	// which is sent the song's title, artist, album and length. Off by default.
+	OnlineLyrics bool `json:"onlineLyrics"`
 }
 
 // NormalAppearance maps s to one of "system", "night" or "day". Matching is

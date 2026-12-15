@@ -479,6 +479,32 @@ func TestSettingsActions(t *testing.T) {
 	}
 }
 
+func TestOnlineLyricsSetting(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if a.Snapshot().Settings.OnlineLyrics || store.Get().OnlineLyrics {
+		t.Fatal("online lyrics is on by default")
+	}
+	if err := a.Do("setOnlineLyrics", raw(true)); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Snapshot().Settings.OnlineLyrics || !store.Get().OnlineLyrics {
+		t.Fatal("the setting was not stored")
+	}
+	if f.restarts != 0 {
+		t.Errorf("restarts = %d, want none: the setting takes effect at once", f.restarts)
+	}
+	if err := a.Do("setOnlineLyrics", raw("yes")); err == nil {
+		t.Fatal("a non-boolean was accepted")
+	}
+	if !store.Get().OnlineLyrics {
+		t.Fatal("a rejected value changed the config")
+	}
+	if err := a.Do("setOnlineLyrics", raw(false)); err != nil || a.Snapshot().Settings.OnlineLyrics {
+		t.Fatalf("turning it off: %v", err)
+	}
+}
+
 func TestAutostartFailureShowsRealState(t *testing.T) {
 	f := newFake()
 	f.autoSetErr = errors.New("registry is locked")

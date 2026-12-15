@@ -35,6 +35,29 @@ func TestIndexReferencesExist(t *testing.T) {
 	}
 }
 
+func TestOnlineLyricsToggleIsWiredEndToEnd(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	for _, want := range []string{
+		`<label for="set-lyrics">Online lyrics</label>`,
+		`<input class="box" type="checkbox" id="set-lyrics">`,
+		"When Spotify has no lyrics for a song, or you are not using the Spicetify link, look them up on lrclib.net. " +
+			"The song's title, artist, album and length are sent to that site. Off by default.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		"$('set-lyrics').checked = !!s.settings.onlineLyrics;",
+		"send('setOnlineLyrics', e.target.checked)",
+		"onlineLyrics: false",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}
+
 func TestAssetsAreSelfContained(t *testing.T) {
 	url := regexp.MustCompile(`https?://[^\s'"<>)]*`)
 	inlineStyle := regexp.MustCompile(`(?i)\sstyle\s*=`)

@@ -1,0 +1,21 @@
+package main
+
+import (
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/lyrics"
+	"github.com/wowify/wowify/companion/internal/media"
+)
+
+// openLyricsPlayer is the engine's player: openPlayer's, with the lyrics
+// layer in front. Whether lyrics may be looked up on the internet is read from
+// the store whenever it matters, so changing it needs no restart.
+func openLyricsPlayer(store *config.Store, spot *spotifyLink, trace func(string, ...any)) (media.Player, error) {
+	p, err := openPlayer(store.Get().PreferredApp, spot)
+	if err != nil {
+		return nil, err
+	}
+	return lyrics.Wrap(p, lyrics.Options{
+		Online: func() bool { return store.Get().OnlineLyrics },
+		Trace:  trace,
+	}), nil
+}

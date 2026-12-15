@@ -98,6 +98,8 @@ type Snapshot struct {
 		AutoUpdate bool   `json:"autoUpdate"`
 		Appearance string `json:"appearance"`
 		Capture    string `json:"capture"`
+		// OnlineLyrics lets the companion look lyrics up on lrclib.net.
+		OnlineLyrics bool `json:"onlineLyrics"`
 	} `json:"settings"`
 	Update struct {
 		State        UpdateState `json:"state"`
@@ -320,6 +322,7 @@ func (a *App) Snapshot() Snapshot {
 	}
 	s.Settings.Autostart = a.autostart
 	s.Settings.AutoUpdate = cfg.AutoUpdate
+	s.Settings.OnlineLyrics = cfg.OnlineLyrics
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
 	if cfg.CaptureMethod == capturePrintWin {
@@ -464,6 +467,14 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 			return errors.New("setAutoUpdate needs true or false")
 		}
 		_, err := a.d.Store.Update(func(c *config.Config) { c.AutoUpdate = on })
+		return err
+	case "setOnlineLyrics":
+		var on bool
+		if err := json.Unmarshal(arg, &on); err != nil {
+			return errors.New("setOnlineLyrics needs true or false")
+		}
+		// No restart: the lyrics layer reads the setting when it needs it.
+		_, err := a.d.Store.Update(func(c *config.Config) { c.OnlineLyrics = on })
 		return err
 	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
