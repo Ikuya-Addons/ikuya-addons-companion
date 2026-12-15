@@ -61,6 +61,9 @@ type Launcher interface {
 	// the app reads. wait returns when the process has exited; it must be
 	// called exactly once, because it releases the process handle.
 	Start(exe string) (r io.ReadCloser, w io.WriteCloser, wait func() error, err error)
+	// StartPlain runs exe the ordinary way: no arguments, no pipes, attached to
+	// nothing, and not waited for. It returns once the process has started.
+	StartPlain(exe string) error
 }
 
 // pipeArgs are the command-line switches that give a Chromium-based app its

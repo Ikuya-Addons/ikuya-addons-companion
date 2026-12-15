@@ -119,6 +119,12 @@ func (a *spotifyAccount) changed() {
 	}
 }
 
+// accountStandsBy is the account feed's idle function: it makes no request of
+// any kind unless Spotify Dev App is the picked mode.
+func accountStandsBy(store *config.Store) func() bool {
+	return func() bool { return !store.Get().AccountOn() }
+}
+
 // Start brings the connection up when a login is already stored. It makes no
 // request: the feed waits for the game to be linked.
 func (a *spotifyAccount) Start() {

@@ -279,3 +279,13 @@ func (systemLauncher) Start(exe string) (io.ReadCloser, io.WriteCloser, func() e
 	childOut.Close()
 	return fromChild, toChild, cmd.Wait, nil
 }
+
+// StartPlain runs exe with no arguments and no inherited handles, and lets go
+// of the process: nothing waits for it.
+func (systemLauncher) StartPlain(exe string) error {
+	cmd := exec.CommandContext(context.Background(), exe)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}

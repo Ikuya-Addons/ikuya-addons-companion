@@ -108,6 +108,10 @@ func run() int {
 		cfg = config.Config{}
 	}
 	store := config.NewStore(cfgPath, cfg)
+	// Before the link, the account and the engine read the mode.
+	migrateSpotifyMode(store, func(id string) bool {
+		return spotifyapi.NewTokenSource(spotifyapi.Default(), id, secret.System(), time.Now).SignedIn()
+	}, logger)
 
 	// 5. the link engine, rebuilt by Restart when the settings change
 	var traceLog func(string, ...any)
@@ -136,8 +140,8 @@ func run() int {
 		},
 		open:    openSpotifyPage,
 		restart: func() { host.Restart() },
-		// The signal the player chooser acts on: the extension answers first.
-		extConnected: accountIdle(spicetifyConnected(spot), direct.Connected),
+		// The feed stands by whenever Spotify Dev App is not the picked mode.
+		extConnected: accountStandsBy(store),
 	})
 	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, logger) }, logger)
 	// Before the first engine, so its player already has the connection.

@@ -10,6 +10,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/wowify/wowify/companion/internal/spotifydirect"
 )
 
 type stubPlayer struct{}
@@ -37,6 +38,7 @@ func testLink(t *testing.T) *spotifyLink {
 
 func TestWrapPlayerIsTheSystemPlayerUntilTheLinkRuns(t *testing.T) {
 	l := testLink(t)
+	_, _ = l.store.Update(func(c *config.Config) { c.SpotifyMode = config.ModeSpicetify })
 	var sys media.Player = stubPlayer{}
 	if got := l.wrapPlayer(sys, nil); got != sys {
 		t.Fatal("wrapped while the link is off")
@@ -91,6 +93,7 @@ func TestOpenPlayerPutsTheExtensionInFrontWhileTheLinkRuns(t *testing.T) {
 	t.Cleanup(func() { newSystemPlayer = old })
 
 	l := testLink(t)
+	_, _ = l.store.Update(func(c *config.Config) { c.SpotifyMode = config.ModeSpicetify })
 	got, err := openPlayer("", l, nil)
 	if err != nil || got != sys {
 		t.Fatalf("link off: got %v, %v; want the system player", got, err)
@@ -138,18 +141,19 @@ func TestDirectPlayingIsFalseWithoutAnyPlayer(t *testing.T) {
 	}
 }
 
-func TestAccountStandsByWhileEitherExtensionAnswers(t *testing.T) {
-	for _, tc := range []struct{ link, direct, want bool }{
-		{false, false, false}, {true, false, true}, {false, true, true}, {true, true, true},
+func TestAccountStandsByUnlessItIsThePickedMode(t *testing.T) {
+	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), config.Config{})
+	idle := accountStandsBy(store)
+	for _, tc := range []struct {
+		mode string
+		want bool
+	}{
+		{"", true}, {config.ModeNative, true}, {config.ModeSpicetify, true}, {config.ModeAccount, false},
 	} {
-		got := accountIdle(func() bool { return tc.link }, func() bool { return tc.direct })()
-		if got != tc.want {
-			t.Errorf("link=%v direct=%v: idle=%v", tc.link, tc.direct, got)
+		_, _ = store.Update(func(c *config.Config) { c.SpotifyMode = tc.mode })
+		if got := idle(); got != tc.want {
+			t.Errorf("mode %q: idle=%v, want %v", tc.mode, got, tc.want)
 		}
-	}
-	// With no extension running, the real link reports not connected.
-	if spicetifyConnected(testLink(t))() {
-		t.Fatal("connected with no server")
 	}
 }
 
@@ -167,5 +171,125 @@ func TestDirectProbeRetriesAFailedSessionOnlyOncePerMinute(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the session was opened %d times", calls)
+	}
+}
+
+func TestWrapPlayerFollowsThePickedMode(t *testing.T) {
+	var sys media.Player = stubPlayer{}
+	set := func(l *spotifyLink, mode string, direct bool) {
+		_, _ = l.store.Update(func(c *config.Config) { c.SpotifyMode, c.SpotifyDirect = mode, direct })
+	}
+
+	// Spicetify mode with the direct switch still armed: no direct source.
+	l := testLink(t)
+	l.direct = newDirectLink(func(string, ...any) {})
+	t.Cleanup(l.direct.Shutdown)
+	set(l, config.ModeSpicetify, true)
+	if got := l.wrapPlayer(sys, nil); got != sys {
+		t.Fatal("the direct source was kept outside Native")
+	}
+
+	// A running Spicetify listener is not read outside Spicetify mode.
+	if err := l.Start(); err != nil {
+		t.Fatal(err)
+	}
+	set(l, config.ModeNative, false)
+	if got := l.wrapPlayer(sys, nil); got != sys {
+		t.Fatal("the extension was read in Native mode")
+	}
+	set(l, config.ModeAccount, false)
+	if got := l.wrapPlayer(sys, nil); got != sys {
+		t.Fatal("the extension was read in Spotify Dev App mode")
+	}
+}
+
+func TestWrapPlayerGivesTheAccountSourceOnlyInAccountMode(t *testing.T) {
+	var sys media.Player = stubPlayer{}
+	r := newAcctRig(t, config.Config{SpotifyMode: config.ModeSpicetify})
+	l := testLink(t)
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.a.Source() == nil {
+		t.Fatal("no account source to hide")
+	}
+	if got := l.wrapPlayer(sys, r.a); got != sys {
+		t.Fatal("the account source was given in Spicetify mode")
+	}
+	_, _ = l.store.Update(func(c *config.Config) { c.SpotifyMode = config.ModeAccount })
+	got := l.wrapPlayer(sys, r.a)
+	if got == sys {
+		t.Fatal("the account source was not given in Spotify Dev App mode")
+	}
+	_ = got.Close()
+}
+
+func TestMigrateSpotifyModeSavesOnceAndLeavesAChosenModeAlone(t *testing.T) {
+	probes := 0
+	signedIn := func(string) bool { probes++; return true }
+	quiet := func(string, ...any) {}
+	newStore := func(c config.Config) *config.Store {
+		return config.NewStore(filepath.Join(t.TempDir(), "config.json"), c)
+	}
+
+	// Both old switches on: Native, saved to the file.
+	st := newStore(config.Config{Spicetify: true, SpotifyDirect: true})
+	migrateSpotifyMode(st, signedIn, quiet)
+	if st.Get().SpotifyMode != config.ModeNative {
+		t.Fatalf("mode %q", st.Get().SpotifyMode)
+	}
+	if probes != 0 {
+		t.Error("probed for a login with no Client ID saved")
+	}
+
+	// A login and a Client ID, nothing else on: the account.
+	st = newStore(config.Config{SpotifyClientID: "id"})
+	migrateSpotifyMode(st, signedIn, quiet)
+	if st.Get().SpotifyMode != config.ModeAccount || probes != 1 {
+		t.Fatalf("mode %q after %d probes", st.Get().SpotifyMode, probes)
+	}
+	// A second run changes nothing and probes nothing.
+	_, _ = st.Update(func(c *config.Config) { c.Spicetify = true })
+	migrateSpotifyMode(st, signedIn, quiet)
+	if st.Get().SpotifyMode != config.ModeAccount || probes != 1 {
+		t.Fatalf("second run: mode %q after %d probes", st.Get().SpotifyMode, probes)
+	}
+
+	// A mode the player chose stays.
+	st = newStore(config.Config{SpotifyMode: config.ModeSpicetify, SpotifyDirect: true})
+	migrateSpotifyMode(st, signedIn, quiet)
+	if st.Get().SpotifyMode != config.ModeSpicetify {
+		t.Fatalf("mode %q", st.Get().SpotifyMode)
+	}
+}
+
+type plainLauncher struct {
+	spotifydirect.Launcher
+	got   []string
+	calls int
+}
+
+func (p *plainLauncher) StartPlain(exe string) error {
+	p.calls++
+	p.got = append(p.got, exe)
+	return nil
+}
+
+func TestStartPlainStartsExactlyTheSpotifyPath(t *testing.T) {
+	d := newDirectLink(func(string, ...any) {})
+	t.Cleanup(d.Shutdown)
+	pl := &plainLauncher{}
+	d.launcher = pl
+	d.exe = func() (string, bool) { return `C:\Spotify\Spotify.exe`, true }
+	if err := d.StartPlain(); err != nil {
+		t.Fatal(err)
+	}
+	if pl.calls != 1 || pl.got[0] != `C:\Spotify\Spotify.exe` {
+		t.Fatalf("started %v", pl.got)
+	}
+	d.exe = func() (string, bool) { return "", false }
+	if err := d.StartPlain(); err == nil || pl.calls != 1 {
+		t.Fatalf("no Spotify: err=%v calls=%d", err, pl.calls)
 	}
 }

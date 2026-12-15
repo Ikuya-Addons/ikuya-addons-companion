@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -17,6 +18,10 @@ type directLink struct {
 	link *spotifydirect.Link
 	src  *spicetify.Source
 
+	// launcher and exe start Spotify plainly (StartPlain); tests replace them.
+	launcher spotifydirect.Launcher
+	exe      func() (string, bool)
+
 	mu        sync.Mutex
 	probe     media.Player // the Windows session, opened on first use
 	probeNext time.Time    // not opened again before this
@@ -25,10 +30,13 @@ type directLink struct {
 
 func newDirectLink(logf func(string, ...any)) *directLink {
 	src := spicetify.NewSource(time.Now, logf)
+	launcher := spotifydirect.SystemLauncher()
 	return &directLink{
-		src: src,
+		src:      src,
+		launcher: launcher,
+		exe:      spotifydirect.SpotifyExe,
 		link: spotifydirect.NewLink(spotifydirect.LinkOptions{
-			Launcher: spotifydirect.SystemLauncher(),
+			Launcher: launcher,
 			Exe:      spotifydirect.SpotifyExe,
 			Source:   src,
 			Scripts:  spotifydirect.Scripts(),
@@ -127,16 +135,16 @@ func (d *directLink) Playing() bool {
 	return p != nil && p.State(now).Playing
 }
 
-// accountIdle says the account connection should stand by: an extension, the
-// Spicetify link's or the direct connection's, answers instead.
-func accountIdle(spicetifyConnected, directConnected func() bool) func() bool {
-	return func() bool { return spicetifyConnected() || directConnected() }
-}
+// errNoSpotify is what StartPlain returns when the Spotify app is not found.
+var errNoSpotify = errors.New("the Spotify app was not found")
 
-// spicetifyConnected says the Spicetify link's extension is connected.
-func spicetifyConnected(spot *spotifyLink) func() bool {
-	return func() bool {
-		srv := spot.server()
-		return srv != nil && srv.Player().Connected()
+// StartPlain starts the player's Spotify app the ordinary way: its full path,
+// no arguments, no pipes, attached to nothing and not waited for. It may block,
+// so it is called from a worker.
+func (d *directLink) StartPlain() error {
+	exe, ok := d.exe()
+	if !ok {
+		return errNoSpotify
 	}
+	return d.launcher.StartPlain(exe)
 }

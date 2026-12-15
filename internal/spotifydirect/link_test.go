@@ -89,6 +89,8 @@ func (f *fakeLauncher) Close(string, time.Duration) error {
 	return f.closeErr
 }
 
+func (f *fakeLauncher) StartPlain(string) error { return nil }
+
 func (f *fakeLauncher) Start(string) (io.ReadCloser, io.WriteCloser, func() error, error) {
 	f.ord.add("start")
 	if f.startErr != nil {

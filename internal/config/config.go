@@ -70,6 +70,59 @@ type Config struct {
 	// SpicetifyNotifiedVersion is the Spicetify release the player was last told
 	// about by a notification.
 	SpicetifyNotifiedVersion string `json:"spicetifyNotifiedVersion"`
+	// SpotifyMode is how the companion reaches Spotify: "native", "spicetify" or
+	// "account". Empty means it was never chosen; see Mode and MigrateMode.
+	SpotifyMode string `json:"spotifyMode"`
+}
+
+// The ways the companion can reach Spotify. Only the picked one runs.
+const (
+	ModeNative    = "native"
+	ModeSpicetify = "spicetify"
+	ModeAccount   = "account"
+)
+
+// NormalMode maps s to one of the three modes. Matching is case-insensitive and
+// ignores surrounding space; anything else, including empty, becomes "native".
+func NormalMode(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case ModeSpicetify:
+		return ModeSpicetify
+	case ModeAccount:
+		return ModeAccount
+	default:
+		return ModeNative
+	}
+}
+
+// Mode is the Spotify mode in force.
+func (c Config) Mode() string { return NormalMode(c.SpotifyMode) }
+
+// DirectOn reports whether the direct connection is in use: the mode is Native
+// and the player has connected it. SpotifyDirect is left alone when another mode
+// is picked, so coming back needs no second read of the terms.
+func (c Config) DirectOn() bool { return c.Mode() == ModeNative && c.SpotifyDirect }
+
+// SpicetifyOn reports whether the Spicetify mode is picked.
+func (c Config) SpicetifyOn() bool { return c.Mode() == ModeSpicetify }
+
+// AccountOn reports whether the Spotify Dev App mode is picked.
+func (c Config) AccountOn() bool { return c.Mode() == ModeAccount }
+
+// MigrateMode is the mode for a settings file written before the mode existed:
+// the direct connection if it was on, else Spicetify if it was on, else the
+// account if a login is stored, else native. signedIn says a login is stored.
+func MigrateMode(c Config, signedIn bool) string {
+	switch {
+	case c.SpotifyDirect:
+		return ModeNative
+	case c.Spicetify:
+		return ModeSpicetify
+	case signedIn:
+		return ModeAccount
+	default:
+		return ModeNative
+	}
 }
 
 // Notifications reports whether the companion may send Windows notifications.

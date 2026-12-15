@@ -114,12 +114,20 @@ func (l *spotifyLink) Installed() (present, cur bool) { return spicetify.Install
 func (l *spotifyLink) Found() bool                    { _, ok := spicetify.ExtensionDir(); return ok }
 
 // wrapPlayer is the player the engine reads: the Windows session alone, or
-// with the extension in front of it while the link is running and with the
-// Spotify account connection behind it once there is one. acct may be nil.
+// with what the picked Spotify mode adds: the direct connection or the extension
+// (while its link is running) in front of it, or the Spotify account connection
+// behind it once there is one. acct may be nil.
 func (l *spotifyLink) wrapPlayer(system media.Player, acct *spotifyAccount) media.Player {
-	srv := l.server()
-	web := acct.Source()
-	direct := l.direct != nil && l.store.Get().SpotifyDirect
+	cfg := l.store.Get()
+	var srv *spicetify.Server
+	if cfg.SpicetifyOn() {
+		srv = l.server()
+	}
+	var web *spicetify.Source
+	if cfg.AccountOn() {
+		web = acct.Source()
+	}
+	direct := l.direct != nil && cfg.DirectOn()
 	if srv == nil && web == nil && !direct {
 		return system
 	}
@@ -168,4 +176,25 @@ func coverDir() string {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(p), "covers")
+}
+
+// migrateSpotifyMode gives a settings file from before the Spotify mode existed
+// its mode, once: it works only while the mode is empty and saves the result. A
+// stored login is looked for only when a Client ID is saved. If the save fails
+// nothing else is done: an empty mode reads as Native and the next start tries
+// again.
+func migrateSpotifyMode(store *config.Store, signedIn func(clientID string) bool, logf func(string, ...any)) {
+	c := store.Get()
+	if c.SpotifyMode != "" {
+		return
+	}
+	login := c.SpotifyClientID != "" && signedIn(c.SpotifyClientID)
+	mode := config.MigrateMode(c, login)
+	if _, err := store.Update(func(c *config.Config) {
+		if c.SpotifyMode == "" {
+			c.SpotifyMode = mode
+		}
+	}); err != nil {
+		logf("main: could not save the Spotify mode: %v", err)
+	}
 }

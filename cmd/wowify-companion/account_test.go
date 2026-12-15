@@ -399,8 +399,9 @@ func TestAnotherClientIDGetsItsOwnConnection(t *testing.T) {
 
 func TestWrapPlayerAddsTheConnectionOnceItExists(t *testing.T) {
 	var sys = stubPlayer{}
-	r := newAcctRig(t, config.Config{})
+	r := newAcctRig(t, config.Config{SpotifyMode: config.ModeAccount})
 	l := testLink(t)
+	_, _ = l.store.Update(func(c *config.Config) { c.SpotifyMode = config.ModeAccount })
 	if got := l.wrapPlayer(sys, r.a); got != sys {
 		t.Fatal("wrapped with no connection")
 	}

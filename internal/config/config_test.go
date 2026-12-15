@@ -196,3 +196,62 @@ func TestSpicetifyInstallSettingsDefaultsAndRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %+v err=%v", got, err)
 	}
 }
+
+func TestNormalMode(t *testing.T) {
+	for in, want := range map[string]string{"": ModeNative, "Native ": ModeNative, "SPICETIFY": ModeSpicetify, "account": ModeAccount, "x": ModeNative} {
+		if got := NormalMode(in); got != want {
+			t.Errorf("NormalMode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestModePredicates(t *testing.T) {
+	tests := []struct {
+		name                   string
+		c                      Config
+		mode                   string
+		direct, spicetify, acc bool
+	}{
+		{"empty", Config{}, ModeNative, false, false, false},
+		{"native off", Config{SpotifyMode: ModeNative}, ModeNative, false, false, false},
+		{"native armed", Config{SpotifyMode: ModeNative, SpotifyDirect: true}, ModeNative, true, false, false},
+		{"empty armed", Config{SpotifyDirect: true}, ModeNative, true, false, false},
+		{"spicetify with direct armed", Config{SpotifyMode: ModeSpicetify, SpotifyDirect: true}, ModeSpicetify, false, true, false},
+		{"account", Config{SpotifyMode: ModeAccount, SpotifyDirect: true}, ModeAccount, false, false, true},
+	}
+	for _, tt := range tests {
+		if tt.c.Mode() != tt.mode || tt.c.DirectOn() != tt.direct || tt.c.SpicetifyOn() != tt.spicetify || tt.c.AccountOn() != tt.acc {
+			t.Errorf("%s: mode=%q direct=%v spicetify=%v account=%v", tt.name, tt.c.Mode(), tt.c.DirectOn(), tt.c.SpicetifyOn(), tt.c.AccountOn())
+		}
+	}
+}
+
+func TestMigrateMode(t *testing.T) {
+	tests := []struct {
+		name     string
+		c        Config
+		signedIn bool
+		want     string
+	}{
+		{"direct", Config{SpotifyDirect: true}, false, ModeNative},
+		{"both old switches", Config{SpotifyDirect: true, Spicetify: true}, true, ModeNative},
+		{"spicetify", Config{Spicetify: true}, false, ModeSpicetify},
+		{"signed in with spicetify", Config{Spicetify: true}, true, ModeSpicetify},
+		{"signed in", Config{}, true, ModeAccount},
+		{"nothing", Config{}, false, ModeNative},
+	}
+	for _, tt := range tests {
+		if got := MigrateMode(tt.c, tt.signedIn); got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestLoadKeepsEmptyMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	write(t, p, []byte(`{"wowDir":"x"}`))
+	c, err := Load(p)
+	if err != nil || c.SpotifyMode != "" {
+		t.Fatalf("mode %q err %v", c.SpotifyMode, err)
+	}
+}
