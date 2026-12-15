@@ -32,6 +32,10 @@ var ErrSignInNeeded = errors.New("sign in to Spotify again")
 // errInvalidGrant is the token endpoint refusing a code or refresh token.
 var errInvalidGrant = errors.New("Spotify refused the grant")
 
+// errInvalidClient is the token endpoint refusing the app itself. At sign-in it
+// is ErrBadClient; at a refresh the app is gone and the login with it.
+var errInvalidClient = errors.New("Spotify refused the client")
+
 // Tokens are the result of a sign-in.
 type Tokens struct {
 	Access  string
@@ -85,7 +89,9 @@ func requestToken(ctx context.Context, ep Endpoints, form url.Values) (tokenRepl
 			switch reply.Error {
 			case "invalid_grant":
 				return tokenReply{}, errInvalidGrant
-			case "invalid_client", "invalid_request":
+			case "invalid_client":
+				return tokenReply{}, errInvalidClient
+			case "invalid_request":
 				return tokenReply{}, ErrBadClient
 			}
 		}
@@ -110,6 +116,9 @@ func exchangeCode(ctx context.Context, ep Endpoints, clientID, code, verifier st
 	})
 	if errors.Is(err, errInvalidGrant) {
 		return Tokens{}, errors.New("Spotify did not accept the sign-in code")
+	}
+	if errors.Is(err, errInvalidClient) {
+		return Tokens{}, ErrBadClient
 	}
 	if err != nil {
 		return Tokens{}, err
@@ -181,7 +190,7 @@ func (t *TokenSource) Token(ctx context.Context) (string, error) {
 		"refresh_token": {refresh},
 		"client_id":     {t.clientID},
 	})
-	if errors.Is(err, errInvalidGrant) {
+	if errors.Is(err, errInvalidGrant) || errors.Is(err, errInvalidClient) {
 		if derr := t.store.Delete(refreshSecret); derr != nil {
 			return "", fmt.Errorf("%w (and the stored login could not be removed: %w)", ErrSignInNeeded, derr)
 		}

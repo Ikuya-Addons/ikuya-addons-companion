@@ -30,7 +30,8 @@ const (
 	playingExtras   = 5 * time.Second  // extras (and PC-mode state) while playing
 	pausedExtras    = 30 * time.Second // the same while paused
 	warmupInterval  = time.Second      // reads until the feed is healthy
-	retryInterval   = 2 * time.Second  // reads after a failed one
+	retryInterval   = 2 * time.Second  // the wait after the first failed read
+	maxRetry        = 60 * time.Second // the longest wait between failed reads
 	afterCommand    = 300 * time.Millisecond
 	confirmCommand  = 1200 * time.Millisecond // the second read after a command
 	maxConfirms     = 16
@@ -489,7 +490,7 @@ func (f *Feed) applyFatal() {
 func (f *Feed) stateInterval(playing bool) time.Duration {
 	switch {
 	case f.fails > 0:
-		return retryInterval
+		return f.retryDelay()
 	case f.idle:
 		return idleInterval
 	case !f.Healthy():
@@ -498,6 +499,20 @@ func (f *Feed) stateInterval(playing bool) time.Duration {
 		return anyInterval
 	}
 	return extrasInterval(playing)
+}
+
+// retryDelay is the wait to the next read after failed ones: two seconds after
+// the first, doubling with each one that follows, at most a minute. A read that
+// works starts it over.
+func (f *Feed) retryDelay() time.Duration {
+	d := retryInterval
+	for range max(f.fails, 1) - 1 {
+		d *= 2
+		if d >= maxRetry {
+			return maxRetry
+		}
+	}
+	return d
 }
 
 func extrasInterval(playing bool) time.Duration {

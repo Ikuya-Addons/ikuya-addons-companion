@@ -19,12 +19,12 @@ func TestUnhealthyAfterThreeFailuresHealthyAfterTwoGoodReads(t *testing.T) {
 		t.Fatal("no change ticked when the feed became healthy")
 	}
 	r.set("GET /me/player", 500, "")
-	r.fire()
-	r.fire()
+	r.untilRead()
+	r.untilRead()
 	if !r.feed.Healthy() || !r.src.Connected() {
 		t.Fatal("unhealthy after two failures")
 	}
-	r.fire()
+	r.untilRead()
 	if r.feed.Healthy() || r.src.Connected() {
 		t.Fatal("still healthy after three failures")
 	}
@@ -34,11 +34,11 @@ func TestUnhealthyAfterThreeFailuresHealthyAfterTwoGoodReads(t *testing.T) {
 		t.Fatal("no change ticked when the feed became unhealthy")
 	}
 	r.play(item(tid1, "S", "A"))
-	r.fire()
+	r.untilRead()
 	if r.feed.Healthy() {
 		t.Fatal("healthy after one good read")
 	}
-	r.fire()
+	r.untilRead()
 	if !r.feed.Healthy() || !r.src.Connected() {
 		t.Fatal("not healthy after two good reads")
 	}
@@ -337,5 +337,58 @@ func TestTwoQuickFailuresStayHealthyThreeDoNot(t *testing.T) {
 	r.untilRead()
 	if r.feed.Healthy() {
 		t.Fatal("healthy after three quick failures")
+	}
+}
+
+// readGaps returns the fake time between each read of the playback and the
+// next, for n gaps, starting from the next read.
+func (r *rig) readGaps(n int) []time.Duration {
+	r.t.Helper()
+	r.untilRead()
+	prev := r.clk.now()
+	var gaps []time.Duration
+	for range n {
+		r.untilRead()
+		gaps = append(gaps, r.clk.now().Sub(prev))
+		prev = r.clk.now()
+	}
+	return gaps
+}
+
+func TestFailedReadsBackOffAndAGoodOneStartsOver(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.play(item(tid1, "S", "A"))
+	r.start()
+	r.healthy()
+	r.set("GET /me/player", 500, "{}")
+	// The gap after the k-th failed read in a row.
+	want := []time.Duration{2, 4, 8, 16, 32, 60, 60}
+	for i, got := range r.readGaps(len(want)) {
+		if got != want[i]*time.Second {
+			t.Fatalf("the wait after failed read %d is %v, want %v", i+1, got, want[i]*time.Second)
+		}
+	}
+	r.play(item(tid1, "S", "A"))
+	r.untilRead() // this one works
+	r.set("GET /me/player", 500, "{}")
+	if got := r.readGaps(1)[0]; got != 2*time.Second {
+		t.Fatalf("the first failure after a good read waits %v, want 2s", got)
+	}
+}
+
+func TestANudgeStillReadsAtOnceAfterFailures(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.play(item(tid1, "S", "A"))
+	r.start()
+	r.healthy()
+	r.set("GET /me/player", 500, "{}")
+	if gaps := r.readGaps(4); gaps[3] != 16*time.Second {
+		t.Fatalf("gaps %v: not backing off", gaps)
+	}
+	n := r.count("GET", "/me/player")
+	r.feed.Nudge()
+	r.quiet()
+	if got := r.count("GET", "/me/player"); got <= n {
+		t.Fatalf("a nudge did not read at once (%d reads)", got)
 	}
 }

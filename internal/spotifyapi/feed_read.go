@@ -80,7 +80,7 @@ func (f *Feed) failedRead(err error, now time.Time) {
 		}
 	}
 	f.readFailed(now)
-	f.scheduleState(now, retryInterval)
+	f.scheduleState(now, f.retryDelay())
 }
 
 // stateOf turns a playback into what the Source is told. Nothing playing, or

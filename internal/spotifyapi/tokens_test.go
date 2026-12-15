@@ -187,9 +187,26 @@ func TestNothingStoredAsksForSignIn(t *testing.T) {
 	}
 }
 
-func TestBadClientOnRefreshKeepsTheToken(t *testing.T) {
+// A refresh that Spotify answers invalid_client means the app the login was
+// made with is gone: the player has to sign in again, as for a revoked login.
+func TestAClientRefusedOnRefreshAsksForSignIn(t *testing.T) {
 	acc := newFakeAccounts(t)
 	acc.respond(http.StatusBadRequest, `{"error":"invalid_client"}`)
+	ts, store, _ := newSource(t, acc, "gone")
+	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrSignInNeeded) {
+		t.Fatalf("err = %v, want ErrSignInNeeded", err)
+	}
+	if got := storedToken(t, store); got != "" {
+		t.Fatalf("the login of a deleted app is still stored: %q", got)
+	}
+	if ts.SignedIn() {
+		t.Fatal("still signed in")
+	}
+}
+
+func TestAMalformedRefreshKeepsTheToken(t *testing.T) {
+	acc := newFakeAccounts(t)
+	acc.respond(http.StatusBadRequest, `{"error":"invalid_request"}`)
 	ts, store, _ := newSource(t, acc, "keep")
 	if _, err := ts.Token(context.Background()); !errors.Is(err, ErrBadClient) {
 		t.Fatalf("err = %v, want ErrBadClient", err)
