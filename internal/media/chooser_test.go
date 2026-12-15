@@ -318,3 +318,22 @@ func TestChooserVolumeAndQueueEditGoOnlyToTheExtension(t *testing.T) {
 		}
 	}
 }
+
+func TestChooserSearchCommandsGoOnlyToTheExtension(t *testing.T) {
+	for _, cmd := range []protocol.Command{
+		{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpQuery, Text: "dune"},
+		{ID: protocol.CmdSearchPlay, SearchRev: 1, Track: protocol.PlayFromTop, Action: protocol.SearchActPlay},
+	} {
+		sys, ext := newSrc(), newSrc()
+		connected := true
+		c := NewChooser(sys, ext, func() bool { return connected })
+		defer c.Close()
+		if err := c.Do(cmd); err != nil || len(ext.cmds) != 1 || len(sys.cmds) != 0 {
+			t.Fatalf("command %#x with the extension: %v ext=%d sys=%d", cmd.ID, err, len(ext.cmds), len(sys.cmds))
+		}
+		connected = false
+		if err := c.Do(cmd); !errors.Is(err, ErrUnsupported) || len(sys.cmds) != 0 || len(ext.cmds) != 1 {
+			t.Fatalf("command %#x on the system source: err=%v sys=%d", cmd.ID, err, len(sys.cmds))
+		}
+	}
+}

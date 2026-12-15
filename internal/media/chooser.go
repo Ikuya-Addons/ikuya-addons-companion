@@ -24,6 +24,7 @@ var errTrackUnsupported = fmt.Errorf("%w: only the Spotify extension can start o
 var errPlayListUnsupported = fmt.Errorf("%w: the system session cannot start a library list", ErrUnsupported)
 var errVolumeUnsupported = fmt.Errorf("%w: only the Spotify extension can set the volume", ErrUnsupported)
 var errQueueEditUnsupported = fmt.Errorf("%w: only the Spotify extension can edit the queue", ErrUnsupported)
+var errSearchUnsupported = fmt.Errorf("%w: only the Spotify extension can search", ErrUnsupported)
 
 // chooser answers from the extension while it is connected, unless another
 // app is the system session, is playing, and Spotify is not. Another app that
@@ -145,6 +146,9 @@ func (c *chooser) Do(cmd protocol.Command) error {
 	}
 	if cmd.ID == protocol.CmdQueueEdit && !c.extActive() {
 		return errQueueEditUnsupported
+	}
+	if (cmd.ID == protocol.CmdSearch || cmd.ID == protocol.CmdSearchPlay) && !c.extActive() {
+		return errSearchUnsupported
 	}
 	if cmd.ID == protocol.CmdPlayList && !c.extActive() {
 		return errPlayListUnsupported

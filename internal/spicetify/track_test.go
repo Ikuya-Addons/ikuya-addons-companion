@@ -175,3 +175,13 @@ func TestListTrackIDWithoutSession(t *testing.T) {
 		t.Fatalf("no session: %+v", l)
 	}
 }
+
+func TestSearchListKindsAreNotServedYet(t *testing.T) {
+	ts := startTest(t)
+	_, p := libraryUp(t, ts)
+	for _, k := range []byte{protocol.ListSearch, protocol.ListSearchTracks, protocol.ListSearchCovers} {
+		if l := p.List(protocol.ListRequest{Kind: k, Rev: 1}); l.Status != protocol.ListNone || l.Kind != k {
+			t.Fatalf("kind %d: %+v", k, l)
+		}
+	}
+}

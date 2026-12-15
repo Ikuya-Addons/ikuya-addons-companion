@@ -50,7 +50,7 @@
    "offset": 40,
    "hex": "12345678020700000028"
   },
-  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678040701020014"],
+  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678070701020014"],
   "covers": {
    "_doc": "MsgList kind 2: the usual 10-byte header, then one byte per row, the pool file number (0 for none). total is the number of rows still being fetched.",
    "rev": 3,
@@ -458,6 +458,272 @@
     0,
     0
    ]
+  }
+ },
+ "search": {
+  "_doc": "Search. Command 0x0E search = [id, op u8, item u16 BE, text str]; ops 1 query (item 0, text may be empty = clear), 2 artist (item = result row, no text), 3 back (item 0, no text); text is valid UTF-8 without bytes below 0x20 or 0x7F, at most maxSearchBytes bytes (the whole command must fit the 64 payload bytes of one strip frame). Command 0x0F search-play = [id, searchRev u8 (not 0), item u16, track u16 (0xFFFF = the row itself), action u8 1 play 2 queue]. State tags 0x19 canSearch (written only when true) and 0x1A searchRev (only when non-zero); stateBoth = the plain state vector plus both, stateCanSearchOnly and stateRevOnly one each; the plain vector reads canSearch false and searchRev 0. Lists: kind 4 search results (index rows, row kinds 1..6), 5 songs of a result row (track rows), 6 cover-file numbers; requests keep the 10-byte form.",
+  "maxSearchBytes": 58,
+  "stateBoth": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 25, 1, 26, 7],
+  "stateCanSearchOnly": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 25, 1],
+  "stateRevOnly": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 26, 255],
+  "searchRev": 7,
+  "commands": [
+   {
+    "name": "query dune",
+    "id": 14,
+    "op": 1,
+    "item": 0,
+    "text": "dune",
+    "hex": "0e010000000464756e65"
+   },
+   {
+    "name": "query clears",
+    "id": 14,
+    "op": 1,
+    "item": 0,
+    "text": "",
+    "hex": "0e0100000000"
+   },
+   {
+    "name": "query 58 bytes",
+    "id": 14,
+    "op": 1,
+    "item": 0,
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "hex": "0e010000003a61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161"
+   },
+   {
+    "name": "query multi-byte 58 bytes",
+    "id": 14,
+    "op": 1,
+    "item": 0,
+    "text": "宇宇宇宇宇宇宇宇宇宇宇宇宇宇宇宇宇宇宇x",
+    "hex": "0e010000003ae5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae87e5ae8778"
+   },
+   {
+    "name": "query accents and a dash",
+    "id": 14,
+    "op": 1,
+    "item": 0,
+    "text": "Beyoncé – Déjà vu",
+    "hex": "0e01000000164265796f6e63c3a920e280932044c3a96ac3a0207675"
+   },
+   {
+    "name": "artist row 0",
+    "id": 14,
+    "op": 2,
+    "item": 0,
+    "text": "",
+    "hex": "0e0200000000"
+   },
+   {
+    "name": "artist row 258",
+    "id": 14,
+    "op": 2,
+    "item": 258,
+    "text": "",
+    "hex": "0e0201020000"
+   },
+   {
+    "name": "artist row 65535",
+    "id": 14,
+    "op": 2,
+    "item": 65535,
+    "text": "",
+    "hex": "0e02ffff0000"
+   },
+   {
+    "name": "back",
+    "id": 14,
+    "op": 3,
+    "item": 0,
+    "text": "",
+    "hex": "0e0300000000"
+   }
+  ],
+  "playCommands": [
+   {
+    "name": "play row 0 from the top",
+    "id": 15,
+    "searchRev": 1,
+    "item": 0,
+    "track": 65535,
+    "action": 1,
+    "hex": "0f010000ffff01"
+   },
+   {
+    "name": "queue row 3, revision 255",
+    "id": 15,
+    "searchRev": 255,
+    "item": 3,
+    "track": 65535,
+    "action": 2,
+    "hex": "0fff0003ffff02"
+   },
+   {
+    "name": "play song 2 of row 258",
+    "id": 15,
+    "searchRev": 7,
+    "item": 258,
+    "track": 2,
+    "action": 1,
+    "hex": "0f070102000201"
+   },
+   {
+    "name": "queue song 65534 of row 65535",
+    "id": 15,
+    "searchRev": 1,
+    "item": 65535,
+    "track": 65534,
+    "action": 2,
+    "hex": "0f01fffffffe02"
+   }
+  ],
+  "commandRejects": [
+   "0e",
+   "0e01",
+   "0e010000",
+   "0e01000000",
+   "0e0100000001",
+   "0e010000000464756e",
+   "0e010000000364756e65",
+   "0e0000000000",
+   "0e0400000000",
+   "0eff00000000",
+   "0e0100010000",
+   "0e010000003b6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161",
+   "0e010000ffff",
+   "0e0100000001c3",
+   "0e0100000002c080",
+   "0e0100000003eda080",
+   "0e0100000002fffe",
+   "0e01000000010a",
+   "0e01000000011f",
+   "0e01000000017f",
+   "0e0100000003610062",
+   "0e020005000161",
+   "0e030000000161",
+   "0e0300010000",
+   "0e010000000000",
+   "0f",
+   "0f01",
+   "0f0100030000",
+   "0f000003ffff01",
+   "0f010003ffff00",
+   "0f010003ffff03",
+   "0f010003ffffff",
+   "0f010003ffff0100",
+   "0f010003ffff"
+  ],
+  "requests": [
+   {
+    "kind": 4,
+    "rev": 7,
+    "item": 0,
+    "offset": 0,
+    "slot": 305419896,
+    "hex": "12345678040700000000"
+   },
+   {
+    "kind": 5,
+    "rev": 7,
+    "item": 3,
+    "offset": 10,
+    "slot": 305419896,
+    "hex": "1234567805070003000a"
+   },
+   {
+    "kind": 6,
+    "rev": 7,
+    "item": 0,
+    "offset": 30,
+    "slot": 305419896,
+    "hex": "1234567806070000001e"
+   }
+  ],
+  "requestRejects": [
+   "12345678070700000000",
+   "12345678ff0700000000"
+  ],
+  "indexAnswer": {
+   "rev": 7,
+   "item": 0,
+   "offset": 0,
+   "total": 5,
+   "rows": [
+    {
+     "kind": 5,
+     "name": "Moonwell Static",
+     "sub": "Deep Anvil",
+     "count": 215,
+     "art": 0
+    },
+    {
+     "kind": 5,
+     "name": "Zażółć ♪",
+     "sub": "Ünïcode Artist",
+     "count": 61,
+     "art": 3
+    },
+    {
+     "kind": 6,
+     "name": "Deep Anvil",
+     "sub": "",
+     "count": 0,
+     "art": 17
+    },
+    {
+     "kind": 4,
+     "name": "Tavern Songs",
+     "sub": "Deep Anvil",
+     "count": 0,
+     "art": 255
+    },
+    {
+     "kind": 3,
+     "name": "Tavern Mix",
+     "sub": "Gnomish Radio",
+     "count": 0,
+     "art": 9
+    }
+   ],
+   "bytes": [4, 0, 7, 0, 0, 0, 0, 0, 5, 5, 5, 0, 15, 77, 111, 111, 110, 119, 101, 108, 108, 32, 83, 116, 97, 116, 105, 99, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 0, 215, 0, 5, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 0, 16, 195, 156, 110, 195, 175, 99, 111, 100, 101, 32, 65, 114, 116, 105, 115, 116, 0, 61, 3, 6, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 0, 0, 0, 0, 17, 4, 0, 12, 84, 97, 118, 101, 114, 110, 32, 83, 111, 110, 103, 115, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 0, 0, 255, 3, 0, 10, 84, 97, 118, 101, 114, 110, 32, 77, 105, 120, 0, 13, 71, 110, 111, 109, 105, 115, 104, 32, 82, 97, 100, 105, 111, 0, 0, 9]
+  },
+  "tracksAnswer": {
+   "rev": 7,
+   "item": 3,
+   "offset": 0,
+   "total": 2,
+   "rows": [
+    {
+     "title": "Darnassus at Dusk",
+     "artist": "Moonwell Static",
+     "durationMs": 215000
+    },
+    {
+     "title": "Zażółć ♪",
+     "artist": "Ünïcode Artist",
+     "durationMs": 61000
+    }
+   ],
+   "bytes": [5, 0, 7, 0, 3, 0, 0, 0, 2, 2, 0, 17, 68, 97, 114, 110, 97, 115, 115, 117, 115, 32, 97, 116, 32, 68, 117, 115, 107, 0, 15, 77, 111, 111, 110, 119, 101, 108, 108, 32, 83, 116, 97, 116, 105, 99, 0, 3, 71, 216, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 0, 16, 195, 156, 110, 195, 175, 99, 111, 100, 101, 32, 65, 114, 116, 105, 115, 116, 0, 0, 238, 72]
+  },
+  "coversAnswer": {
+   "rev": 7,
+   "offset": 30,
+   "total": 1,
+   "covers": [5, 0, 17],
+   "bytes": [6, 0, 7, 0, 0, 0, 30, 0, 1, 3, 5, 0, 17]
+  },
+  "noneAnswer": {
+   "kind": 4,
+   "bytes": [4, 4, 0, 0, 0, 0, 0, 0, 0, 0]
+  },
+  "loadingAnswer": {
+   "kind": 5,
+   "rev": 7,
+   "item": 3,
+   "bytes": [5, 1, 7, 0, 3, 0, 0, 0, 0, 0]
   }
  },
  "queueVolume": {

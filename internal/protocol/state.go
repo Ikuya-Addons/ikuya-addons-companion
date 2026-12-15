@@ -42,6 +42,11 @@ type State struct {
 	// (CmdQueueEdit). Each is written only when true.
 	CanVolume    bool
 	CanQueueEdit bool
+	// CanSearch says the player can search (CmdSearch); SearchRev is the
+	// revision of the current result set, bumped for every new set and never 0
+	// once there is one. Each is written only when true / non-zero.
+	CanSearch bool
+	SearchRev uint8
 }
 
 const stateVersion = 1
@@ -128,6 +133,12 @@ func EncodeState(s State) []byte {
 	}
 	if s.CanQueueEdit {
 		b = append(b, 0x18, 1)
+	}
+	if s.CanSearch {
+		b = append(b, 0x19, 1)
+	}
+	if s.SearchRev != 0 {
+		b = append(b, 0x1A, s.SearchRev)
 	}
 	return b
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 )
 
 // Command ids: the first byte of a MsgCommand payload. Mirrored by
@@ -31,7 +32,35 @@ const (
 	// to u8 (QueueOp, QueueRev, Index and To). Index and To are 0-based
 	// positions below MaxQueueTracks.
 	CmdQueueEdit byte = 0x0D
+	// CmdSearch drives the search: op u8, item u16 BE, text str (SearchOp, Item,
+	// Text).
+	CmdSearch byte = 0x0E
+	// CmdSearchPlay starts or queues a search result: searchRev u8, item u16 BE
+	// (a row of the result set), track u16 BE (PlayFromTop, or a song of the
+	// opened row), action u8 (SearchRev, Item, Track, Action).
+	CmdSearchPlay byte = 0x0F
 )
+
+// The search operations. Query takes item 0 and the text (empty text clears the
+// results); Artist opens the artist at row Item of the current set and takes
+// no text; Back takes neither.
+const (
+	SearchOpQuery  byte = 1
+	SearchOpArtist byte = 2
+	SearchOpBack   byte = 3
+)
+
+// The search-play actions: start the result now, or add it to the queue.
+const (
+	SearchActPlay  byte = 1
+	SearchActQueue byte = 2
+)
+
+// MaxSearchBytes is the longest query text, in bytes. The longest search
+// command (1 id + 1 op + 2 item + 2 length + text) must fit one uplink frame of
+// the pixel strip, which carries 64 payload bytes (72 minus the 7-byte header
+// and the CRC): 6 + 58 = 64.
+const MaxSearchBytes = 58
 
 // The queue-edit operations. Remove and Jump act on Index (To is 0); Move takes
 // the song at Index to position To (Play next is a move to 0); Clear takes
@@ -85,7 +114,8 @@ func parseTrackID(body []byte) (string, []byte, error) {
 // one. Rev, Item and Track are set only for CmdPlayList; TrackID only for
 // CmdPlayTrack and CmdQueueTrack, PositionMs only for CmdPlayTrack. Arg is the
 // level of CmdVolume; QueueOp, QueueRev, Index and To are set only for
-// CmdQueueEdit.
+// CmdQueueEdit. SearchOp, Item and Text are set only for CmdSearch; SearchRev,
+// Item, Track and Action only for CmdSearchPlay.
 type Command struct {
 	ID         byte
 	Arg        uint32
@@ -98,6 +128,10 @@ type Command struct {
 	QueueRev   byte
 	Index      byte
 	To         byte
+	SearchOp   byte
+	Text       string
+	SearchRev  byte
+	Action     byte
 }
 
 // ParseCommand decodes a MsgCommand payload. Layouts: play/pause/next/prev are
@@ -105,7 +139,8 @@ type Command struct {
 // play-list is [id, rev u8, item u16 BE, track u16 BE]; play-track is [id,
 // trackId str, ms u32 BE]; queue-track is [id, trackId str], str being a u16 BE
 // length and the bytes; volume is [id, level u8 0..100]; queue-edit is [id, op
-// u8, queueRev u8, index u8, to u8].
+// u8, queueRev u8, index u8, to u8]; search is [id, op u8, item u16 BE, text
+// str] and search-play [id, searchRev u8, item u16 BE, track u16 BE, action u8].
 // Unknown ids, wrong lengths and out-of-range arguments are errors.
 func ParseCommand(payload []byte) (Command, error) {
 	if len(payload) == 0 {
@@ -127,8 +162,13 @@ func ParseCommand(payload []byte) (Command, error) {
 		}
 		return c, nil
 	}
+	if id == CmdSearch {
+		return parseSearch(body)
+	}
 	want := 0
 	switch id {
+	case CmdSearchPlay:
+		want = 6
 	case CmdVolume:
 		want = 1
 	case CmdQueueEdit:
@@ -148,6 +188,17 @@ func ParseCommand(payload []byte) (Command, error) {
 	}
 	c := Command{ID: id}
 	switch id {
+	case CmdSearchPlay:
+		c.SearchRev = body[0]
+		c.Item = binary.BigEndian.Uint16(body[1:])
+		c.Track = binary.BigEndian.Uint16(body[3:])
+		c.Action = body[5]
+		if c.SearchRev == 0 {
+			return Command{}, errors.New("command search play: revision 0")
+		}
+		if c.Action != SearchActPlay && c.Action != SearchActQueue {
+			return Command{}, fmt.Errorf("command search play: unknown action %d", c.Action)
+		}
 	case CmdVolume:
 		if body[0] > MaxVolume {
 			return Command{}, fmt.Errorf("command volume: level %d out of range", body[0])
@@ -183,6 +234,44 @@ func ParseCommand(payload []byte) (Command, error) {
 	return c, nil
 }
 
+// parseSearch decodes the body of a CmdSearch: op u8, item u16 BE, text str.
+func parseSearch(body []byte) (Command, error) {
+	if len(body) < 5 {
+		return Command{}, fmt.Errorf("command search: %d bytes after the id, want at least 5", len(body))
+	}
+	c := Command{ID: CmdSearch, SearchOp: body[0], Item: binary.BigEndian.Uint16(body[1:])}
+	n := int(body[3])<<8 | int(body[4])
+	if n > MaxSearchBytes || len(body) != 5+n {
+		return Command{}, fmt.Errorf("command search: text of %d bytes, %d present, at most %d", n, len(body)-5, MaxSearchBytes)
+	}
+	c.Text = string(body[5:])
+	if !utf8.ValidString(c.Text) {
+		return Command{}, errors.New("command search: text is not UTF-8")
+	}
+	for i := 0; i < len(c.Text); i++ {
+		if ch := c.Text[i]; ch < 0x20 || ch == 0x7F {
+			return Command{}, errors.New("command search: control character in the text")
+		}
+	}
+	switch c.SearchOp {
+	case SearchOpQuery:
+		if c.Item != 0 {
+			return Command{}, fmt.Errorf("command search: query takes item 0, not %d", c.Item)
+		}
+	case SearchOpArtist:
+		if c.Text != "" {
+			return Command{}, errors.New("command search: artist takes no text")
+		}
+	case SearchOpBack:
+		if c.Text != "" || c.Item != 0 {
+			return Command{}, errors.New("command search: back takes no item and no text")
+		}
+	default:
+		return Command{}, fmt.Errorf("command search: unknown op %d", c.SearchOp)
+	}
+	return c, nil
+}
+
 // validQueueEdit checks the operation and positions of a CmdQueueEdit.
 func validQueueEdit(c Command) error {
 	if c.Index >= MaxQueueTracks || c.To >= MaxQueueTracks {
@@ -211,6 +300,13 @@ func validQueueEdit(c Command) error {
 // command does not carry are ignored.
 func EncodeCommand(c Command) []byte {
 	switch c.ID {
+	case CmdSearch:
+		b := binary.BigEndian.AppendUint16([]byte{c.ID, c.SearchOp}, c.Item)
+		return appendString(b, c.Text, MaxSearchBytes)
+	case CmdSearchPlay:
+		b := binary.BigEndian.AppendUint16([]byte{c.ID, c.SearchRev}, c.Item)
+		b = binary.BigEndian.AppendUint16(b, c.Track)
+		return append(b, c.Action)
 	case CmdQueueEdit:
 		return []byte{c.ID, c.QueueOp, c.QueueRev, c.Index, c.To}
 	case CmdVolume:
