@@ -44,6 +44,7 @@ func TestCommandMapping(t *testing.T) {
 			t.Errorf("%s: %v", c.name, err)
 			continue
 		}
+		r.settle()
 		got := r.api.requests()[before:]
 		var hit *seen
 		for i := range got {
@@ -101,6 +102,7 @@ func TestPCModeNamesThisDevice(t *testing.T) {
 		if err := r.src.Do(c); err != nil {
 			t.Fatal(err)
 		}
+		r.settle()
 		if got := r.last("PUT", "/me/player/play").Query.Get("device_id"); got != "dev-pc" {
 			t.Errorf("command %#x went to device %q", c.ID, got)
 		}
@@ -115,10 +117,13 @@ func TestPCModeWithoutTheDeviceRefuses(t *testing.T) {
 	r.start()
 	r.healthy()
 	for _, c := range []protocol.Command{{ID: protocol.CmdPlay}, {ID: protocol.CmdPlayTrack, TrackID: tid2}, {ID: protocol.CmdQueueTrack, TrackID: tid2}} {
-		if err := r.src.Do(c); !errors.Is(err, media.ErrUnsupported) {
+		// Looking for the device takes the network, so the refusal is not the
+		// answer; the command is dropped by the worker.
+		if err := r.src.Do(c); err != nil {
 			t.Errorf("command %#x: %v", c.ID, err)
 		}
 	}
+	r.settle()
 	if r.count("PUT", "/me/player/play") != 0 || r.count("POST", "/me/player/queue") != 0 {
 		t.Error("a command reached Spotify without this PC's device")
 	}
@@ -173,12 +178,14 @@ func TestPCModeRefusesControlWhileAnotherDevicePlays(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayTrack, TrackID: tid2}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	if got := r.last("PUT", "/me/player/play").Query.Get("device_id"); got != "dev-pc" {
 		t.Errorf("playTrack went to %q", got)
 	}
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdQueueTrack, TrackID: tid2}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	if got := r.last("POST", "/me/player/queue").Query.Get("device_id"); got != "dev-pc" {
 		t.Errorf("queueTrack went to %q", got)
 	}
@@ -200,6 +207,7 @@ func TestPCModeControlCommandsCarryTheDeviceID(t *testing.T) {
 		if err := r.src.Do(c); err != nil {
 			t.Fatalf("command %#x: %v", c.ID, err)
 		}
+		r.settle()
 		p := paths[c.ID]
 		if got := r.last(p[0], p[1]).Query.Get("device_id"); got != "dev-pc" {
 			t.Errorf("command %#x went to device %q", c.ID, got)

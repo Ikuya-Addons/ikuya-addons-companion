@@ -90,6 +90,7 @@ func TestPlayListAndTracks(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: protocol.PlayFromTop}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	got := r.last("PUT", "/me/player/play")
 	if !strings.Contains(got.Body, `"context_uri":"spotify:playlist:`+plID+`"`) {
 		t.Fatalf("play body %s", got.Body)
@@ -97,6 +98,7 @@ func TestPlayListAndTracks(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 2, Track: 3}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	got = r.last("PUT", "/me/player/play")
 	if !strings.Contains(got.Body, "spotify:album:"+alID) || !strings.Contains(got.Body, `"position":3`) {
 		t.Fatalf("play body %s", got.Body)
@@ -168,6 +170,7 @@ func TestLikedSongsComeFirstAndPlay(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: 1}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	if got := r.last("GET", "/me/tracks").Query.Get("offset"); got != "1" {
 		t.Errorf("the songs were read from offset %q", got)
 	}
@@ -206,6 +209,7 @@ func TestAnUnavailableRowKeepsThePositions(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: 2}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	if body := r.last("PUT", "/me/player/play").Body; !strings.Contains(body, `"position":2`) {
 		t.Fatalf("play body %s", body)
 	}
@@ -286,6 +290,7 @@ func TestRecentRowComesFirstAndReadsAndPlays(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: 1}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	body := r.last("PUT", "/me/player/play").Body
 	if !strings.Contains(body, `"uris":["spotify:track:`+tid2+`"]`) || strings.Contains(body, "context_uri") {
 		t.Fatalf("play body %s", body)
@@ -293,6 +298,7 @@ func TestRecentRowComesFirstAndReadsAndPlays(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: protocol.PlayFromTop}); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	body = r.last("PUT", "/me/player/play").Body
 	if !strings.Contains(body, `"uris":["spotify:track:`+tid1+`","spotify:track:`+tid2+`"]`) {
 		t.Fatalf("play body %s", body)

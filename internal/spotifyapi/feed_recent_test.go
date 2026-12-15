@@ -1,13 +1,11 @@
 package spotifyapi
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -53,6 +51,7 @@ func TestRecentRowHasNoCoverAndSurvivesAReorderedHistory(t *testing.T) {
 	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l1.Rev, Item: 0, Track: protocol.PlayFromTop}); err != nil {
 		t.Fatalf("a command from the older revision was refused: %v", err)
 	}
+	r.settle()
 }
 
 func TestATransientFailureKeepsTheRecentRow(t *testing.T) {
@@ -105,18 +104,23 @@ func TestPlayingFromAnUnplayableRecentRowIsRefused(t *testing.T) {
 	r.set("GET /me/player/recently-played", 200, recentOf(local, item(tid1, "A", "X")))
 	r.start()
 	r.healthy()
-	rep, err := r.feed.Ask("playList", map[string]any{"uri": recentURI, "index": 0}, time.Second)
-	if err != nil || !errors.Is(rep.Err, media.ErrUnsupported) {
-		t.Fatalf("reply %+v, err %v", rep, err)
-	}
-	if r.count("PUT", "/me/player/play") != 0 {
-		t.Fatal("a play request was sent")
+	// The refusal of a row that cannot be played needs the list, which takes the
+	// network, so it is not the answer; nothing is sent for such a row.
+	for _, idx := range []int{0, 5} {
+		if rep, err := r.feed.Ask("playList", map[string]any{"uri": recentURI, "index": idx}, time.Second); err != nil || rep.Err != nil {
+			t.Fatalf("row %d: %+v %v", idx, rep, err)
+		}
+		r.settle()
+		if r.count("PUT", "/me/player/play") != 0 {
+			t.Fatalf("a play request was sent for row %d", idx)
+		}
 	}
 	if rep, _ := r.feed.Ask("playList", map[string]any{"uri": recentURI, "index": 1}, time.Second); rep.Err != nil {
 		t.Fatalf("a playable row refused: %v", rep.Err)
 	}
-	if rep, _ := r.feed.Ask("playList", map[string]any{"uri": recentURI, "index": 5}, time.Second); !errors.Is(rep.Err, media.ErrUnsupported) {
-		t.Fatalf("a row past the end: %v", rep.Err)
+	r.settle()
+	if r.count("PUT", "/me/player/play") != 1 {
+		t.Fatal("the playable row was not played")
 	}
 }
 

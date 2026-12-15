@@ -251,6 +251,18 @@ func (s *Source) commanded(c protocol.Command) {
 	s.tick()
 }
 
+// Touch forgets the like, shuffle, repeat and volume a command stood in for and
+// signals a change. A backend calls it when a command it acknowledged early
+// failed, so the next state it pushes shows what the player really has, and the
+// game is told to ask for it even if that state equals the last one pushed.
+func (s *Source) Touch() {
+	s.mu.Lock()
+	s.held, s.heldUntil = protocol.Command{}, time.Time{}
+	s.heldVol, s.heldVolUntil = 0, time.Time{}
+	s.mu.Unlock()
+	s.tick()
+}
+
 func newSource(now func() time.Time, spawn func(func()) bool) *Source {
 	return &Source{now: now, spawn: spawn, changes: make(chan struct{}, 1)}
 }

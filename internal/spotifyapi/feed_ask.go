@@ -23,6 +23,13 @@ func unsupported(what string) error {
 
 // Ask answers one of the Source's requests with a call to the Web API. A
 // refusal is in the reply; an error return means the feed could not try.
+//
+// The asks that act on playback return at once: what can be decided without
+// the network (a bad argument, an unknown command, no sign-in, this PC not
+// being the playing device) is the reply, and the call itself is sent by the
+// feed's worker, in the order the commands were given. When it fails, the
+// state is read again and the game is told to look. The asks that read (tracks,
+// cover, search, artist) wait for the answer.
 func (f *Feed) Ask(name string, arg any, timeout time.Duration) (spicetify.Reply, error) {
 	if !f.o.Linked() {
 		return spicetify.Reply{}, errNotLinked
@@ -44,7 +51,7 @@ func (f *Feed) Ask(name string, arg any, timeout time.Duration) (spicetify.Reply
 	case "search":
 		r = f.askSearch(ctx, arg)
 	case "like":
-		r.Err = f.askLike(ctx, arg)
+		r.Err = f.askLike(arg, timeout)
 	case "queueEdit":
 		r.Err = unsupported("the queue cannot be edited here")
 	case "lyrics":
@@ -52,7 +59,7 @@ func (f *Feed) Ask(name string, arg any, timeout time.Duration) (spicetify.Reply
 	case "artist":
 		r = f.askArtist(ctx, arg)
 	default:
-		r.Err = f.askPlayback(ctx, name, arg)
+		r.Err = f.askPlayback(name, arg, timeout)
 	}
 	if r.Err != nil {
 		f.markFatal(r.Err)
@@ -199,13 +206,7 @@ func (f *Feed) device(ctx context.Context, name string) (string, error) {
 		return "", nil
 	}
 	if controlCommands[name] {
-		f.mu.Lock()
-		here, id := f.onPC, f.pcID
-		f.mu.Unlock()
-		if !here || id == "" {
-			return "", unsupported("Spotify on this PC is not the player that is playing")
-		}
-		return id, nil
+		return f.pcControlDevice()
 	}
 	devs, err := f.o.Client.Devices(ctx)
 	if err != nil {
@@ -218,23 +219,41 @@ func (f *Feed) device(ctx context.Context, name string) (string, error) {
 	return id, nil
 }
 
-func (f *Feed) askPlayback(ctx context.Context, name string, arg any) error {
+// pcControlDevice is this PC's device for a control command, known from the last
+// state read; it is an error unless this PC is the playing device.
+func (f *Feed) pcControlDevice() (string, error) {
+	f.mu.Lock()
+	here, id := f.onPC, f.pcID
+	f.mu.Unlock()
+	if !here || id == "" {
+		return "", unsupported("Spotify on this PC is not the player that is playing")
+	}
+	return id, nil
+}
+
+// askPlayback checks a playback command and hands it to the worker.
+func (f *Feed) askPlayback(name string, arg any, timeout time.Duration) error {
 	call, err := f.playbackCall(name, arg)
 	if err != nil {
 		return err
 	}
-	dev, err := f.device(ctx, name)
-	if err != nil {
-		return err
+	if f.o.Follow() == FollowPC && controlCommands[name] {
+		if _, err := f.pcControlDevice(); err != nil {
+			return err
+		}
 	}
-	if err := call(ctx, dev); err != nil {
-		return err
-	}
-	f.afterCommand()
-	return nil
+	return f.enqueue(name, timeout, func(ctx context.Context) error {
+		dev, err := f.device(ctx, name)
+		if err != nil {
+			return err
+		}
+		return call(ctx, dev)
+	})
 }
 
-func (f *Feed) askLike(ctx context.Context, arg any) error {
+// askLike checks a like and hands it to the worker; the song is the one playing
+// now.
+func (f *Feed) askLike(arg any, timeout time.Duration) error {
 	on, ok := arg.(bool)
 	if !ok {
 		return errors.New("spotify: bad argument to like")
@@ -245,15 +264,16 @@ func (f *Feed) askLike(ctx context.Context, arg any) error {
 	if id == "" {
 		return unsupported("this item cannot be liked")
 	}
-	if err := f.o.Client.Save(ctx, id, on); err != nil {
-		return err
-	}
-	f.mu.Lock()
-	f.likedGen++ // an answer to a question asked before this is out of date
-	f.likedFor, f.liked, f.likedStale = id, on, true
-	f.mu.Unlock()
-	f.afterCommand()
-	return nil
+	return f.enqueue("like", timeout, func(ctx context.Context) error {
+		if err := f.o.Client.Save(ctx, id, on); err != nil {
+			return err
+		}
+		f.mu.Lock()
+		f.likedGen++ // an answer to a question asked before this is out of date
+		f.likedFor, f.liked, f.likedStale = id, on, true
+		f.mu.Unlock()
+		return nil
+	})
 }
 
 // listID splits "spotify:playlist:ID" or "spotify:album:ID".

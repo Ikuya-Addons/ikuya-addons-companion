@@ -54,6 +54,13 @@ type Feed struct {
 
 	changes chan struct{}
 
+	cmdMu      sync.Mutex // guards the next three; never held across a request
+	cmdQ       []*command // commands waiting for the worker, oldest first
+	cmdRunning bool       // the worker is sending one
+	cmdClosed  bool
+	cmdWake    chan struct{} // capacity 1
+	cmdDone    chan struct{} // closed when the worker has stopped
+
 	mu           sync.Mutex // never held across a request
 	healthy      bool
 	signIn       bool
@@ -128,9 +135,12 @@ func startFeed(o FeedOptions, after func(time.Duration) (<-chan time.Time, func(
 		wake:    make(chan struct{}, 1),
 		changes: make(chan struct{}, 1),
 		after:   after,
+		cmdWake: make(chan struct{}, 1),
+		cmdDone: make(chan struct{}),
 	}
 	f.ctx, f.cancel = context.WithCancel(context.Background())
 	go f.loop()
+	go f.commandWorker()
 	return f
 }
 
@@ -233,8 +243,10 @@ func (f *Feed) scheduleState(now time.Time, d time.Duration) {
 // Close stops the polling and waits for it. It is safe to call twice.
 func (f *Feed) Close() {
 	f.once.Do(func() {
+		f.stopCommands()
 		f.cancel()
 		<-f.done
+		<-f.cmdDone
 		if f.detach != nil {
 			f.detach()
 			f.detach = nil

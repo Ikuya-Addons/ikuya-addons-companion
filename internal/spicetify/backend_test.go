@@ -241,3 +241,36 @@ func TestUncomparableBackendDoesNotPanic(t *testing.T) {
 		t.Fatal("push from an uncomparable backend was kept")
 	}
 }
+
+func TestTouchForgetsHeldCommandsAndTicks(t *testing.T) {
+	src := NewSource(time.Now, nil)
+	t.Cleanup(func() { _ = src.Close() })
+	fb := &fakeBackend{}
+	src.Attach(fb)
+	src.PushState(fb, PlayState{Playing: true, Title: "Song", Artist: "A", TrackID: goodID, CanShuffle: true, CanVolume: true, HasVolume: true, Volume: 40})
+	if err := src.Do(protocol.Command{ID: protocol.CmdShuffle, Arg: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Do(protocol.Command{ID: protocol.CmdVolume, Arg: 90}); err != nil {
+		t.Fatal(err)
+	}
+	if st := src.State(time.Now()); !st.Shuffle || st.Volume != 90 {
+		t.Fatalf("the acknowledged commands do not show: %+v", st)
+	}
+	select {
+	case <-src.Changes():
+	default:
+	}
+	src.Touch()
+	select {
+	case <-src.Changes():
+	default:
+		t.Fatal("Touch did not tick")
+	}
+	// The player's own report, equal to the one before the commands, is now
+	// shown as it is.
+	src.PushState(fb, PlayState{Playing: true, Title: "Song", Artist: "A", TrackID: goodID, CanShuffle: true, CanVolume: true, HasVolume: true, Volume: 40})
+	if st := src.State(time.Now()); st.Shuffle || st.Volume != 40 {
+		t.Fatalf("a held command outlived Touch: %+v", st)
+	}
+}

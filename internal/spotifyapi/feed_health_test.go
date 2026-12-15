@@ -1,7 +1,6 @@
 package spotifyapi
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -140,7 +139,7 @@ func TestPremiumNeededIsFlaggedSeparately(t *testing.T) {
 	r.start()
 	r.healthy()
 	r.setRoute("PUT /me/player/pause", route{status: 403, body: `{"error":{"status":403,"message":"x","reason":"PREMIUM_REQUIRED"}}`})
-	if err := r.src.Do(protocol.Command{ID: protocol.CmdPause}); !errors.Is(err, ErrPremium) {
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdPause}); err != nil {
 		t.Fatalf("Do = %v", err)
 	}
 	eventually(t, "the sign-in flag", r.feed.NeedsSignIn)
@@ -236,6 +235,7 @@ func TestACommandDuringAReadIsFollowedByARead(t *testing.T) {
 	if _, err := r.feed.Ask("pause", nil, time.Second); err != nil {
 		t.Fatal(err)
 	}
+	r.settle()
 	gate <- body // the answer may predate the command
 	r.next()
 	r.quiet()
@@ -274,6 +274,7 @@ func TestAStaleLikedAnswerDoesNotOverwriteALike(t *testing.T) {
 	if err != nil || rep.Err != nil {
 		t.Fatalf("like: %v, %v", rep.Err, err)
 	}
+	r.settle()
 	gate <- `[false]` // asked before the like, answered after it
 	r.next()
 	r.quiet()
