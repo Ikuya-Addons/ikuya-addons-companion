@@ -144,6 +144,13 @@ func (a *App) Tick() {
 	}
 }
 
+// trim says a download is over, so its memory can be returned to the system.
+func (a *App) trim() {
+	if a.d.Trim != nil {
+		a.d.Trim()
+	}
+}
+
 func (a *App) startCheck(manual bool) error {
 	return a.begin(func() error {
 		// A known newer release stays visible while the check runs.
@@ -303,6 +310,7 @@ func (a *App) runUpdate(ctx context.Context) {
 	}()
 
 	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
+	a.trim()
 	if err != nil {
 		a.failUpdate(updFailed, err, "", cleanup)
 		return
@@ -412,6 +420,7 @@ func (a *App) runInstallAddon(ctx context.Context) {
 	}
 	defer func() { _ = a.d.RemoveAll(tmp) }()
 	_, zip, err := a.d.Fetch(ctx, rel, tmp, func(int64, int64) {})
+	a.trim()
 	if err != nil {
 		fail(err)
 		return

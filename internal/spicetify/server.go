@@ -55,6 +55,10 @@ type Options struct {
 	CoverDir string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Trim is called, from any goroutine and without a lock held, when a burst
+	// of cover work has ended and its memory could be returned to the system.
+	// It must not block. Nil for none.
+	Trim func()
 }
 
 // Status is a snapshot for the companion window.
@@ -133,6 +137,7 @@ func Start(o Options) (*Server, error) {
 	}
 	s.src = newSource(o.Now, s.spawn)
 	s.src.logf = o.Log
+	s.src.trim = o.Trim
 	if d := newDiskCovers(o.CoverDir, o.Now, o.Log); d != nil {
 		s.src.disk = d
 		s.spawn(d.Prune)

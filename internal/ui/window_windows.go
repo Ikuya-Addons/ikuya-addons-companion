@@ -186,6 +186,10 @@ var (
 	quietLog  sync.Once
 )
 
+// OnClosed is called, when set before the first Open, on the window's thread
+// once a window has been torn down. It must not block.
+var OnClosed func()
+
 // IsOpen reports whether the window is showing.
 func IsOpen() bool { return isOpen.Load() }
 
@@ -319,6 +323,18 @@ func (w *window) run(dir string) {
 	defer func() {
 		isOpen.Store(false)
 		current.CompareAndSwap(w, nil)
+		// Let go of the closed window, so its queues and the model adapter
+		// are garbage. When Open holds the lock it is waiting for this very
+		// window to end and clears it itself.
+		if host.mu.TryLock() {
+			if host.w == w {
+				host.w = nil
+			}
+			host.mu.Unlock()
+		}
+		if f := OnClosed; f != nil {
+			f()
+		}
 	}()
 
 	// One COM apartment brackets both creation and teardown: the controller is

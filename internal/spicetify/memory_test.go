@@ -47,7 +47,7 @@ func liveHeap() int64 {
 // loadedSource returns a source whose library of n covered playlists has been
 // read from the cover folder, with the heap in use before that and the most
 // it reached while the covers were being prepared.
-func loadedSource(t testing.TB, n int) (src *Source, items []libItem, base, peak int64) {
+func loadedSource(t testing.TB, n int, trim func()) (src *Source, items []libItem, base, peak int64) {
 	t.Helper()
 	dir := t.TempDir()
 	items = memCovers(t, dir, n)
@@ -55,6 +55,7 @@ func loadedSource(t testing.TB, n int) (src *Source, items []libItem, base, peak
 
 	src = newSource(time.Now, func(f func()) bool { go f(); return true })
 	src.disk = newDiskCovers(dir, time.Now, nil)
+	src.trim = trim
 	sess := newSession(nil, hello{})
 	src.attach(sess)
 	src.applyState(sess, stateData{})
@@ -101,7 +102,7 @@ func loadedSource(t testing.TB, n int) (src *Source, items []libItem, base, peak
 // a change can be compared; the limit only catches a large regression (the
 // covers were once kept at four times the size, 21 MiB, and every sheet too).
 func TestCoverCacheMemory(t *testing.T) {
-	src, items, base, peak := loadedSource(t, 300)
+	src, items, base, peak := loadedSource(t, 300, nil)
 	loaded := liveHeap() - base
 	for off := 0; off < len(items); off += protocol.MaxCoverRows {
 		if a := src.Covers(coversReq(1, uint16(off))); a.Pending != 0 {
@@ -121,7 +122,7 @@ func TestCoverCacheMemory(t *testing.T) {
 // build every sheet it names stays far under a millisecond, and one the cache
 // holds costs only the lookups.
 func BenchmarkCoversAnswer(b *testing.B) {
-	src, _, _, _ := loadedSource(b, 300)
+	src, _, _, _ := loadedSource(b, 300, nil)
 	for _, c := range []struct {
 		name string
 		cold bool
@@ -141,4 +142,19 @@ func BenchmarkCoversAnswer(b *testing.B) {
 			}
 		})
 	}
+}
+
+// The memory a burst of cover work used is asked to be returned once the
+// whole library has been prepared, not before.
+func TestCoverLoadAsksForMemoryToBeReturned(t *testing.T) {
+	var asked atomic.Int32
+	src, _, _, _ := loadedSource(t, 40, func() { asked.Add(1) })
+	deadline := time.Now().Add(5 * time.Second)
+	for asked.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if asked.Load() != 1 {
+		t.Fatalf("asked %d times, want once for one library", asked.Load())
+	}
+	runtime.KeepAlive(src)
 }

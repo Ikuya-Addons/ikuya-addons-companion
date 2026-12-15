@@ -268,6 +268,7 @@ func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) 
 	}
 	close(jobs)
 	wg.Wait()
+	s.trimMemory() // the covers of a whole library were just decoded
 }
 
 // List answers a library request from what is kept; it never waits for the

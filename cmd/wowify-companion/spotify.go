@@ -23,6 +23,7 @@ type spotifyLink struct {
 	logf  func(string, ...any)
 	ports []int
 	start func(spicetify.Options) (*spicetify.Server, error)
+	trim  func() // see spicetify.Options.Trim; set before Start
 
 	mu  sync.Mutex
 	srv *spicetify.Server
@@ -55,6 +56,7 @@ func (l *spotifyLink) Start() error {
 		Log:      l.serverLog,
 		Now:      time.Now,
 		CoverDir: coverDir(),
+		Trim:     l.trim,
 	})
 	if err != nil {
 		return err

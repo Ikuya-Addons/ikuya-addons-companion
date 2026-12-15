@@ -325,11 +325,15 @@ func (s *Source) fetchCover(sess *session, uri, ck string) {
 			s.covers.fetching[uri] = true
 			ck = s.coverKeyOf(uri)
 		}
+		idle := uri == "" && len(s.covers.fetching) == 0
 		s.mu.Unlock()
 		if current && cover != nil {
 			disk.store(doneURI, doneCK, raw)
 		}
 		if uri == "" {
+			if idle {
+				s.trimMemory() // the last fetch of a burst is done
+			}
 			return
 		}
 	}

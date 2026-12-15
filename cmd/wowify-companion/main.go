@@ -22,6 +22,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/memtune"
 	"github.com/wowify/wowify/companion/internal/tray"
 	"github.com/wowify/wowify/companion/internal/ui"
 	"github.com/wowify/wowify/companion/internal/update"
@@ -37,7 +38,10 @@ const (
 	firstRunDelay  = 300 * time.Millisecond // lets the tray icon appear first
 )
 
-func main() { os.Exit(run()) }
+func main() {
+	memtune.Apply() // first, before anything allocates much
+	os.Exit(run())
+}
 
 func run() int {
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -108,7 +112,12 @@ func run() int {
 	if *trace {
 		traceLog = logger
 	}
+	// After a burst (covers prepared, a download, the window closed) the freed
+	// memory goes back to the system; see memtune.
+	trim := memtune.NewReleaser().Request
+	ui.OnClosed = trim
 	spot := newSpotifyLink(store, logger)
+	spot.trim = trim
 	host := newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, traceLog, logger) }, logger)
 
 	// 6. the window and what drives it
@@ -175,6 +184,7 @@ func run() int {
 		RemoveAll: os.RemoveAll,
 		Log:       logger,
 		Spotify:   spot,
+		Trim:      trim,
 	})
 	op.model = appModel{a}
 	// After app.New, which starts the Spotify link when it was left on, so the
@@ -184,6 +194,9 @@ func run() int {
 	tickStop := make(chan struct{})
 	tickDone := make(chan struct{})
 	go tickLoop(a, logger, tickStop, tickDone)
+	if *trace {
+		go memtune.LogEvery(time.Minute, logger, tickStop)
+	}
 
 	// The old program is often still exiting, so its file may be locked at
 	// first: try again for a few seconds.

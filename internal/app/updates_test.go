@@ -666,3 +666,25 @@ func TestUpdateAvailable(t *testing.T) {
 		t.Error("not available after a lookup found a newer release")
 	}
 }
+
+// Memory is asked to be returned as soon as the download is over, whether it
+// worked or not, and before anything is installed.
+func TestUpdateAsksForMemoryToBeReturnedAfterTheDownload(t *testing.T) {
+	for _, fetchErr := range []error{nil, errors.New("checksum does not match")} {
+		f := newFake()
+		f.fetchErr = fetchErr
+		d := f.deps(t, config.Config{})
+		d.Trim = func() { f.rec("Trim") }
+		a := New(d)
+		_ = a.Do("checkUpdate", nil)
+		a.wait()
+		f.mu.Lock()
+		f.calls = nil
+		f.mu.Unlock()
+		_ = a.Do("startUpdate", nil)
+		a.wait()
+		if got := f.order(); !strings.HasPrefix(got, "Writable,Fetch,Trim") {
+			t.Errorf("fetch error %v: order %s", fetchErr, got)
+		}
+	}
+}

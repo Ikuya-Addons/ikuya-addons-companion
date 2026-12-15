@@ -59,6 +59,9 @@ type Deps struct {
 	Log       func(string, ...any)
 	// Spotify is the optional Spicetify link. Nil means the feature is absent.
 	Spotify SpotifyLink
+	// Trim is called when a download has finished and its memory could be
+	// returned to the system. It must not block. Nil for none.
+	Trim func()
 }
 
 // Toast is the one short message the window may show at a time. Action, when

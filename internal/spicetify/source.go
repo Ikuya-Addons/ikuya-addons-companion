@@ -172,6 +172,15 @@ type Source struct {
 	lib    library     // the browsable library, see library.go
 	covers coverCache  // playlist covers, see covers.go
 	disk   *diskCovers // prepared covers kept between runs; nil for none
+	trim   func()      // asked for when a burst of cover work ends; nil for none. Set before use
+}
+
+// trimMemory tells the owner a burst of cover work has ended, so freed memory
+// can go back to the system. It takes no lock and returns at once.
+func (s *Source) trimMemory() {
+	if s.trim != nil {
+		s.trim()
+	}
 }
 
 // commandHold is how long an acknowledged like, shuffle or repeat overrides
