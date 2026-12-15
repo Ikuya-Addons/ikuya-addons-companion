@@ -44,7 +44,7 @@
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
         removeCommands: ['spicetify config extensions wowify.js-', 'spicetify apply'],
         cli: { state: 'installed', version: '2.46.7', latest: '2.46.7', external: false, step: '', error: '', lines: [],
-          canRemoveFolders: true, marketplace: false } },
+          canRemoveFolders: true, marketplace: false, registered: true } },
       toolsMark: false,
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
         notifications: true, spicetifyAutoUpdate: false },
@@ -68,6 +68,7 @@
         s.spotify.cli.lines = ['error  Spotify version 1.2.99 is not supported by this Spicetify', 'warning  backup is out of date', 'Run "spicetify restore backup apply" to continue.'];
         break;
       case 'cli-update': s.page = 'tools'; s.spotify.cli.state = 'updateAvailable'; s.spotify.cli.version = '2.46.1'; s.toolsMark = true; break;
+      case 'cli-unregistered': s.page = 'tools'; s.spotify.cli.registered = false; break;
       case 'cli-needsapply': s.page = 'tools'; s.spotify.cli.state = 'needsApply'; s.toolsMark = true; break;
       case 'cli-installed': s.page = 'tools'; break;
       case 'cli-nospotify': s.page = 'tools'; s.spotify.cli.state = 'noSpotify'; s.spotify.cli.version = ''; s.spotify.cli.latest = ''; break;
@@ -210,6 +211,7 @@
     if (action === 'cliUpdate') { c.state = 'installed'; c.version = c.latest; }
     if (action === 'cliApply' || action === 'cliRetry') { c.state = 'installed'; c.error = ''; c.lines = []; }
     if (action === 'cliMarketplace') { c.marketplace = true; }
+    if (action === 'cliRegister') { c.registered = true; }
     if (action === 'cliRemove') { c.state = 'notInstalled'; c.version = ''; c.marketplace = false; c.external = false; c.lines = c.canRemoveFolders ? [] : ['Left in place: C:\\Users\\player\\AppData\\Local\\spicetify']; }
     if (action.indexOf('cli') === 0) { s.toolsMark = c.state === 'needsApply' || (c.state === 'updateAvailable' && !s.settings.spicetifyAutoUpdate && !c.external); }
   }
@@ -492,7 +494,11 @@
     // they are still to be run.
     var cmds = null;
     var lead = '';
-    if (sp.installed && state !== 'connected') {
+    // The companion adds the extension itself wherever it can run Spicetify (Tools,
+    // or the Install button here); the commands are for a build that cannot.
+    var cli = cliOf(s);
+    var canRun = cli.state !== '';
+    if (sp.installed && state !== 'connected' && !canRun) {
       cmds = sp.commands;
       lead = 'Then run these two commands and restart Spotify:';
     } else if (removedAsked && !sp.installed) {
@@ -502,12 +508,14 @@
     show($('spot-cmds'), !!cmds);
     setText($('spot-cmds-lead'), lead);
     renderCommands($('spot-cmds-list'), cmds || []);
-    show($('spot-tools'), state === 'notFound');
+    show($('spot-tools'), state === 'notFound' || (cli.state === 'notInstalled' && !!sp.installed));
 
     var canInstall = sp.found && (state === 'notInstalled' || outdated);
     var btn = $('spot-install');
     show(btn, canInstall);
     setText(btn, sp.installed ? 'Update' : 'Install extension');
+    // With Spicetify in reach the button runs the same job as Tools, which also registers and applies.
+    btn.setAttribute('data-job', cliPresent(cli.state) && cli.registered === false ? 'register' : '');
     show($('spot-remove'), !!sp.installed);
     show($('spot-forget'), state === 'waiting' || state === 'connected');
   }
@@ -572,16 +580,19 @@
 
   var cliAsk = '';          // 'install' or 'remove' while the page is asking first
 
+  function cliPresent(st) { return st === 'installed' || st === 'updateAvailable' || st === 'needsApply'; }
+
   function cliOf(s) {
     var c = s.spotify && s.spotify.cli;
-    return c || { state: '', version: '', latest: '', external: false, step: '', error: '', lines: [], canRemoveFolders: false, marketplace: false };
+    return c || { state: '', version: '', latest: '', external: false, step: '', error: '', lines: [], canRemoveFolders: false, marketplace: false, registered: false };
   }
 
   function renderTools(s) {
     $('set-cli-auto').checked = !!s.settings.spicetifyAutoUpdate;
     var c = cliOf(s), sp = s.spotify || {};
     var st = c.state;
-    var present = st === 'installed' || st === 'updateAvailable' || st === 'needsApply';
+    var present = cliPresent(st);
+    var unregistered = present && c.registered === false;
     // An answer the player was asked for no longer applies once the state moved.
     if ((cliAsk === 'install' && st !== 'notInstalled') || (cliAsk === 'remove' && !present)) { cliAsk = ''; }
 
@@ -596,11 +607,18 @@
         if (c.version) { sub.push('You have Spicetify ' + c.version + '.'); }
         break;
       case 'updateAvailable':
+        if (unregistered) { break; }
         line = c.latest && c.version ? 'Spicetify ' + c.latest + ' is available (you have ' + c.version + ').' : 'A newer Spicetify is available.';
         if (c.external) { sub.push('Update it with the tool you installed it with.'); }
         break;
       case 'installed': line = c.version ? 'Spicetify ' + c.version + ' is installed.' : 'Spicetify is installed.'; break;
       default: line = 'Looking for Spicetify.';
+    }
+    if (unregistered) {
+      line = c.version ? 'Spicetify ' + c.version + ' is installed, without the WoWify extension.' : 'Spicetify is installed, without the WoWify extension.';
+      sub = [];
+      if (st === 'updateAvailable' && c.latest) { sub.push('Spicetify ' + c.latest + ' is available.'); }
+      if (st === 'updateAvailable' && c.external) { sub.push('Update it with the tool you installed it with.'); }
     }
     if (present && c.marketplace) { sub.push('Marketplace is installed.'); }
     setText($('cli-line'), line);
@@ -633,13 +651,17 @@
     var primary = $('cli-primary');
     var act = '', label = '';
     if (st === 'notInstalled') { act = 'install'; label = 'Install Spicetify'; }
+    else if (unregistered) { act = 'register'; label = 'Add the WoWify extension'; }
     else if (st === 'needsApply') { act = 'apply'; label = 'Apply again'; }
     else if (st === 'updateAvailable' && !c.external) { act = 'update'; label = 'Update'; }
     else if (st === 'failed') { act = 'retry'; label = 'Try again'; }
     show(primary, act !== '');
     primary.setAttribute('data-act', act);
     setText(primary, label);
-    show($('cli-marketplace'), (st === 'installed' || st === 'updateAvailable') && !c.marketplace);
+    var marketOffered = (st === 'installed' || st === 'updateAvailable') && !c.marketplace;
+    show($('cli-marketplace'), marketOffered);
+    // These four restart Spotify; the player is told before the click.
+    show($('cli-restarts'), !cliAsk && (act === 'apply' || act === 'update' || act === 'register' || marketOffered));
     show($('cli-remove'), present);
     show($('cli-acts'), !cliAsk);
     // One click, one job: nothing more is sent until the next state arrives.
@@ -653,7 +675,7 @@
   }
 
   function renderRemoveTerms(c) {
-    var items = ['Spotify is put back as it was.', 'Spotify restarts.'];
+    var items = [c.canRemoveFolders ? 'Spotify is put back as it was.' : 'The WoWify extension is taken out of Spotify.', 'Spotify restarts.'];
     if (c.canRemoveFolders) {
       items.push('Spicetify and its folders are deleted, including any themes and extensions in them.');
     } else if (c.external) {
@@ -709,6 +731,7 @@
       var act = $('cli-primary').getAttribute('data-act');
       if (act === 'install') { openCliAsk('install'); }
       else if (act === 'apply') { cliJob('cliApply'); }
+      else if (act === 'register') { cliJob('cliRegister'); }
       else if (act === 'update') { cliJob('cliUpdate'); }
       else if (act === 'retry') { cliJob('cliRetry'); }
     });
@@ -1167,7 +1190,9 @@
     });
     $('direct-reopen').addEventListener('click', function () { send('directReopen'); });
     $('set-direct-auto').addEventListener('change', function (e) { send('setSpotifyDirectAutoReopen', e.target.checked); });
-    $('spot-install').addEventListener('click', function () { send('installExtension'); });
+    $('spot-install').addEventListener('click', function () {
+      if ($('spot-install').getAttribute('data-job') === 'register') { cliJob('cliRegister'); } else { send('installExtension'); }
+    });
     $('spot-remove').addEventListener('click', function () { send('removeExtension'); });
     $('spot-forget').addEventListener('click', function () { send('forgetExtension'); });
 
