@@ -43,7 +43,17 @@ func (ts *testServer) logged() []string {
 
 func startTest(t *testing.T) *testServer {
 	t.Helper()
+	return startTestWith(t, nil)
+}
+
+// startTestWith is startTest with the server reading now instead of the fake
+// clock, when now is not nil.
+func startTestWith(t *testing.T, now func() time.Time) *testServer {
+	t.Helper()
 	ts := &testServer{t: t, clk: newFakeClock()}
+	if now == nil {
+		now = ts.clk.Now
+	}
 	srv, err := Start(Options{
 		Ports:     []int{0},
 		TokenHash: ts.tokenHash,
@@ -62,7 +72,7 @@ func startTest(t *testing.T) *testServer {
 			ts.logs = append(ts.logs, fmt.Sprintf(f, a...))
 			ts.mu.Unlock()
 		},
-		Now: ts.clk.Now,
+		Now: now,
 	})
 	if err != nil {
 		t.Fatal(err)
