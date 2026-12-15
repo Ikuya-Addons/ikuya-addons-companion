@@ -199,3 +199,16 @@ func decodeStrip(pixels []color.RGBA) (msgType byte, payload []byte, err error) 
 	m, err := DecodeStripMessage(pixels)
 	return m.Type, m.Payload, err
 }
+
+// An idle strip is nearly every frame, so decoding it allocates nothing.
+func TestDecodeStripIdleAllocatesNothing(t *testing.T) {
+	px := make([]color.RGBA, StripCells)
+	px[3] = color.RGBA{R: idleNoise, G: 1}
+	if n := testing.AllocsPerRun(100, func() {
+		if _, err := DecodeStripMessage(px); !errors.Is(err, ErrIdle) {
+			t.Fatalf("got %v", err)
+		}
+	}); n != 0 {
+		t.Fatalf("%v allocations for an idle strip", n)
+	}
+}

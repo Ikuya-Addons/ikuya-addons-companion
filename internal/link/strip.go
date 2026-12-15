@@ -51,10 +51,11 @@ func DecodeStripMessage(pixels []color.RGBA) (StripMessage, error) {
 	if len(pixels) != StripCells {
 		return StripMessage{}, fmt.Errorf("link: strip has %d cells, want %d", len(pixels), StripCells)
 	}
-	b := stripBytes(pixels)
+	// An idle strip, nearly all of the time, is told apart before any bytes
+	// are built, so the common case allocates nothing.
 	idle := true
-	for _, v := range b {
-		if v > idleNoise {
+	for _, c := range pixels {
+		if c.R > idleNoise || c.G > idleNoise || c.B > idleNoise {
 			idle = false
 			break
 		}
@@ -62,6 +63,7 @@ func DecodeStripMessage(pixels []color.RGBA) (StripMessage, error) {
 	if idle {
 		return StripMessage{}, ErrIdle
 	}
+	b := stripBytes(pixels)
 	h, err := protocol.DecodeHeader(b)
 	if err != nil {
 		return StripMessage{}, err

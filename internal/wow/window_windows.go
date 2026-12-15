@@ -97,26 +97,30 @@ var (
 	enumResults []Window
 	enumOnce    sync.Once
 	enumCB      uintptr
+
+	// Scratch the callback fills for each window, so it allocates nothing per
+	// window. Only enumProc uses them, and only while enumMu is held.
+	enumBuf   [64]uint16
+	enumRect  rect
+	enumPoint point
 )
 
 // enumProc is the single EnumWindows callback. It always returns 1 (continue)
 // and recovers from any panic, since a panic cannot unwind through Win32.
 func enumProc(hwnd uintptr, _ uintptr) (ret uintptr) {
 	defer func() { _ = recover(); ret = 1 }()
-	if v, _, _ := procIsWindowVisible.Call(hwnd); v == 0 {
+	if v, _, _ := syscall.SyscallN(procIsWindowVisible.Addr(), hwnd); v == 0 {
 		return 1
 	}
-	var buf [64]uint16
-	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	buf, rc, pt := &enumBuf, &enumRect, &enumPoint
+	n, _, _ := syscall.SyscallN(procGetWindowTextW.Addr(), hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
 	if int(n) != len(windowTitle16) || !slices.Equal(buf[:n], windowTitle16) {
 		return 1
 	}
-	var rc rect
-	if ok, _, _ := procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); ok == 0 {
+	if ok, _, _ := syscall.SyscallN(procGetClientRect.Addr(), hwnd, uintptr(unsafe.Pointer(rc))); ok == 0 {
 		return 1
 	}
-	var pt point
-	if ok, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&pt))); ok == 0 {
+	if ok, _, _ := syscall.SyscallN(procClientToScreen.Addr(), hwnd, uintptr(unsafe.Pointer(pt))); ok == 0 {
 		return 1
 	}
 	// An empty client rect (a minimised window) is kept, marked Minimized.

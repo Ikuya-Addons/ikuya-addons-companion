@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -15,6 +14,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/wowify/wowify/companion/internal/link"
 	"github.com/wowify/wowify/companion/internal/wow"
 )
 
@@ -130,8 +130,13 @@ type gdiCapturer struct {
 
 	covered coveredCache
 
-	buf [StripWidth * StripHeight * 4]byte
-	img *image.RGBA
+	// Reused by every capture, which the one goroutine that calls it never
+	// overlaps: the DIB header and pixel buffer GetDIBits fills, the image
+	// they are converted into, and the cells handed back.
+	bmi   bitmapInfo
+	buf   [StripWidth * StripHeight * 4]byte
+	img   *image.RGBA
+	cells [link.StripCells]color.RGBA
 }
 
 // coveredInterval is the least time between two PrintWindow reads of a covered
@@ -148,17 +153,18 @@ type coveredCache struct {
 	cells []color.RGBA
 }
 
-// get returns a copy of the remembered cells if they are for hwnd and younger
+// get copies the remembered cells into dst if they are for hwnd and younger
 // than coveredInterval.
-func (cc *coveredCache) get(hwnd uintptr, now time.Time) ([]color.RGBA, bool) {
+func (cc *coveredCache) get(dst []color.RGBA, hwnd uintptr, now time.Time) ([]color.RGBA, bool) {
 	if cc.cells == nil || cc.hwnd != hwnd || now.Sub(cc.at) >= coveredInterval {
 		return nil, false
 	}
-	return slices.Clone(cc.cells), true
+	return dst[:copy(dst, cc.cells)], true
 }
 
 func (cc *coveredCache) put(hwnd uintptr, now time.Time, cells []color.RGBA) {
-	cc.hwnd, cc.at, cc.cells = hwnd, now, slices.Clone(cells)
+	cc.hwnd, cc.at = hwnd, now
+	cc.cells = append(cc.cells[:0], cells...)
 }
 
 func (cc *coveredCache) clear() { *cc = coveredCache{} }
@@ -174,6 +180,8 @@ func New(method string) (Capturer, error) {
 		return nil, fmt.Errorf("capture: unknown method %q (want %q or %q)", method, MethodScreen, MethodPrintWindow)
 	}
 	c := &gdiCapturer{method: method, img: image.NewRGBA(image.Rect(0, 0, StripWidth, StripHeight))}
+	c.bmi = bitmapInfo{Header: bitmapInfoHeader{Width: StripWidth, Height: StripHeight, Planes: 1, BitCount: 32}}
+	c.bmi.Header.Size = uint32(unsafe.Sizeof(c.bmi.Header))
 	if err := c.initStrip(); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -248,7 +256,9 @@ func (c *gdiCapturer) freeWindowBitmap() {
 }
 
 // Capture implements Capturer. It returns an error and no pixels if any step
-// fails. Black pixels from a successful capture are returned as-is.
+// fails. Black pixels from a successful capture are returned as-is. The cells
+// are the capturer's own and are overwritten by the next Capture: a caller
+// that keeps them copies them.
 func (c *gdiCapturer) Capture(w wow.Window) ([]color.RGBA, error) {
 	if c.closed {
 		return nil, errors.New("capture: closed")
@@ -289,7 +299,7 @@ func (c *gdiCapturer) finish(blitErr error) ([]color.RGBA, error) {
 	if err := c.readStrip(); err != nil {
 		return nil, err
 	}
-	return Cells(c.img)
+	return cellsInto(c.cells[:], c.img)
 }
 
 // captureCovered reads a strip that is not on screen, with PrintWindow, no more
@@ -297,7 +307,7 @@ func (c *gdiCapturer) finish(blitErr error) ([]color.RGBA, error) {
 // acts on a frame once, so a repeated frame does nothing.
 func (c *gdiCapturer) captureCovered(hwnd uintptr) ([]color.RGBA, error) {
 	now := time.Now()
-	if cells, ok := c.covered.get(hwnd, now); ok {
+	if cells, ok := c.covered.get(c.cells[:], hwnd, now); ok {
 		return cells, nil
 	}
 	cells, err := c.finish(c.blitPrintWindow(hwnd))
@@ -324,23 +334,25 @@ func topWindowAt(x, y int) uintptr {
 	// WindowFromPoint takes a POINT by value: two 32-bit fields in one
 	// 64-bit argument.
 	pt := uintptr(uint32(int32(x))) | uintptr(uint32(int32(y)))<<32
-	h, _, _ := procWindowFromPoint.Call(pt)
+	h, _, _ := syscall.SyscallN(procWindowFromPoint.Addr(), pt)
 	if h == 0 {
 		return 0
 	}
-	root, _, _ := procGetAncestor.Call(h, gaRoot)
+	root, _, _ := syscall.SyscallN(procGetAncestor.Addr(), h, gaRoot)
 	return root
 }
 
 // blitScreen copies only the strip rectangle from the screen DC.
 func (c *gdiCapturer) blitScreen(strip image.Rectangle) error {
-	hdc, _, _ := procGetDC.Call(0)
+	hdc, _, _ := syscall.SyscallN(procGetDC.Addr(), 0)
 	if hdc == 0 {
 		return errors.New("capture: GetDC(0) failed")
 	}
-	defer procReleaseDC.Call(0, hdc)
-	r, _, _ := procBitBlt.Call(c.stripDC, 0, 0, StripWidth, StripHeight,
+	// SyscallN rather than Call throughout the per-capture path: Call's
+	// variadic slice is allocated on the heap, SyscallN's is not.
+	r, _, _ := syscall.SyscallN(procBitBlt.Addr(), c.stripDC, 0, 0, StripWidth, StripHeight,
 		hdc, uintptr(int32(strip.Min.X)), uintptr(int32(strip.Min.Y)), srcCopy)
+	syscall.SyscallN(procReleaseDC.Addr(), 0, hdc)
 	if r == 0 {
 		return errors.New("capture: BitBlt(screen) failed")
 	}
@@ -369,7 +381,7 @@ func (c *gdiCapturer) blitPrintWindow(hwnd uintptr) error {
 	if r, _, _ := procPrintWindow.Call(hwnd, c.winDC, pwRenderFullContent|pwClientOnly); r == 0 {
 		return errors.New("capture: PrintWindow failed")
 	}
-	r, _, _ := procBitBlt.Call(c.stripDC, 0, 0, StripWidth, StripHeight,
+	r, _, _ := syscall.SyscallN(procBitBlt.Addr(), c.stripDC, 0, 0, StripWidth, StripHeight,
 		c.winDC, uintptr(int32(src.Min.X)), uintptr(int32(src.Min.Y)), srcCopy)
 	if r == 0 {
 		return errors.New("capture: BitBlt(strip) failed")
@@ -408,14 +420,12 @@ func (c *gdiCapturer) ensureWindowBitmap(w, h int) error {
 // reselected afterwards (also when GetDIBits fails). The DIB is requested
 // bottom-up (positive height), the GDI default, and converted explicitly.
 func (c *gdiCapturer) readStrip() error {
-	if r, _, _ := procSelectObject.Call(c.stripDC, c.stripOld); r == 0 {
+	if r, _, _ := syscall.SyscallN(procSelectObject.Addr(), c.stripDC, c.stripOld); r == 0 {
 		return errors.New("capture: SelectObject(deselect) failed")
 	}
-	bmi := bitmapInfo{Header: bitmapInfoHeader{Width: StripWidth, Height: StripHeight, Planes: 1, BitCount: 32}}
-	bmi.Header.Size = uint32(unsafe.Sizeof(bmi.Header))
-	lines, _, _ := procGetDIBits.Call(c.stripDC, c.stripBmp, 0, StripHeight,
-		uintptr(unsafe.Pointer(&c.buf[0])), uintptr(unsafe.Pointer(&bmi)), 0)
-	if r, _, _ := procSelectObject.Call(c.stripDC, c.stripBmp); r == 0 {
+	lines, _, _ := syscall.SyscallN(procGetDIBits.Addr(), c.stripDC, c.stripBmp, 0, StripHeight,
+		uintptr(unsafe.Pointer(&c.buf[0])), uintptr(unsafe.Pointer(&c.bmi)), 0)
+	if r, _, _ := syscall.SyscallN(procSelectObject.Addr(), c.stripDC, c.stripBmp); r == 0 {
 		// The strip DC no longer holds our bitmap; make later calls fail
 		// loudly instead of blitting into the wrong surface.
 		procDeleteObject.Call(c.stripBmp)

@@ -41,10 +41,14 @@ func (f *fakeCapture) Capture(w wow.Window) ([]color.RGBA, error) {
 	}
 	px, ok := f.frames[w.HWND]
 	if !ok {
-		return make([]color.RGBA, link.StripCells), nil // black strip: idle
+		return blackStrip[:], nil // black strip: idle
 	}
 	return px, nil
 }
+
+// blackStrip is what an idle strip reads as; shared, so the fake allocates
+// nothing and the benchmarks measure the engine.
+var blackStrip [link.StripCells]color.RGBA
 
 func (f *fakeCapture) total() int {
 	n := 0

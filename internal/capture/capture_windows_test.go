@@ -78,30 +78,31 @@ func TestEnablePerMonitorDPIIdempotent(t *testing.T) {
 
 func TestCoveredCache(t *testing.T) {
 	var cc coveredCache
+	dst := make([]color.RGBA, 4)
 	t0 := time.Unix(1000, 0)
-	if _, ok := cc.get(1, t0); ok {
+	if _, ok := cc.get(dst, 1, t0); ok {
 		t.Fatal("empty cache answered")
 	}
 	cells := []color.RGBA{{R: 1}, {G: 2}}
 	cc.put(1, t0, cells)
 	cells[0].R = 9 // the cache keeps its own copy
 
-	got, ok := cc.get(1, t0.Add(coveredInterval-time.Millisecond))
+	got, ok := cc.get(dst, 1, t0.Add(coveredInterval-time.Millisecond))
 	if !ok || len(got) != 2 || got[0].R != 1 {
 		t.Fatalf("fresh read: %v, %v", got, ok)
 	}
-	got[1].G = 9 // and hands out copies
-	if again, _ := cc.get(1, t0); again[1].G != 2 {
+	got[1].G = 9 // and copies into the caller's own slice
+	if again, _ := cc.get(dst, 1, t0); again[1].G != 2 {
 		t.Fatal("a caller's change reached the cache")
 	}
-	if _, ok := cc.get(2, t0); ok {
+	if _, ok := cc.get(dst, 2, t0); ok {
 		t.Fatal("answered for another window")
 	}
-	if _, ok := cc.get(1, t0.Add(coveredInterval)); ok {
+	if _, ok := cc.get(dst, 1, t0.Add(coveredInterval)); ok {
 		t.Fatal("answered after the interval")
 	}
 	cc.clear()
-	if _, ok := cc.get(1, t0); ok {
+	if _, ok := cc.get(dst, 1, t0); ok {
 		t.Fatal("answered after clear")
 	}
 }
@@ -109,5 +110,27 @@ func TestCoveredCache(t *testing.T) {
 func TestStripOnScreenWithoutWindow(t *testing.T) {
 	if !stripOnScreen(wow.Window{Strip: image.Rect(0, 0, StripWidth, StripHeight)}) {
 		t.Fatal("a rectangle with no window must be read from the screen")
+	}
+}
+
+// BenchmarkCaptureDecode is what the engine does every 50 ms while linked:
+// grab the strip from the screen and decode it.
+func BenchmarkCaptureDecode(b *testing.B) {
+	c, err := New(MethodScreen)
+	if err != nil {
+		b.Skipf("no interactive desktop: %v", err)
+	}
+	defer c.(io.Closer).Close()
+	w := wow.Window{Strip: image.Rect(0, 0, StripWidth, StripHeight)}
+	if _, err := c.Capture(w); err != nil {
+		b.Skipf("screen not capturable here: %v", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		px, err := c.Capture(w)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = link.DecodeStripMessage(px)
 	}
 }

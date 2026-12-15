@@ -56,6 +56,15 @@ func Cells(img *image.RGBA) ([]color.RGBA, error) {
 		return nil, fmt.Errorf("capture: image is %dx%d, want %dx%d", b.Dx(), b.Dy(), StripWidth, StripHeight)
 	}
 	out := make([]color.RGBA, link.StripCells)
+	return cellsInto(out, img)
+}
+
+// cellsInto is Cells writing into out, which must hold link.StripCells.
+func cellsInto(out []color.RGBA, img *image.RGBA) ([]color.RGBA, error) {
+	b := img.Bounds()
+	if b.Dx() != StripWidth || b.Dy() != StripHeight {
+		return nil, fmt.Errorf("capture: image is %dx%d, want %dx%d", b.Dx(), b.Dy(), StripWidth, StripHeight)
+	}
 	for i := range out {
 		out[i] = img.RGBAAt(b.Min.X+i*CellSize+sampleX, b.Min.Y+sampleY)
 	}
