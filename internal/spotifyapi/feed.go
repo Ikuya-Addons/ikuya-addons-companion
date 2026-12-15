@@ -28,6 +28,8 @@ const (
 	warmupInterval  = time.Second      // reads until the feed is healthy
 	retryInterval   = 2 * time.Second  // reads after a failed one
 	afterCommand    = 300 * time.Millisecond
+	confirmCommand  = 1200 * time.Millisecond // the second read after a command
+	maxConfirms     = 16
 	nudgeRecheck    = 700 * time.Millisecond
 	libraryInterval = 5 * time.Minute
 	libraryRetry    = time.Minute
@@ -58,6 +60,7 @@ type Feed struct {
 	premium     bool
 	fatalNew    bool
 	stateDue    time.Time
+	confirms    []time.Time // reads still owed to commands, beyond stateDue
 	resumeReq   bool
 	onPC        bool   // the last state read showed this PC as the playing device
 	pcID        string // that device's id
@@ -81,6 +84,7 @@ type Feed struct {
 	// Only the polling goroutine touches the rest.
 	wasLinked    bool
 	fails, goods int
+	firstFail    time.Time // when the run of failed reads began
 	lastGood     time.Time
 	blockCounted time.Time
 	detach       func()
@@ -144,7 +148,8 @@ func (f *Feed) Nudge() {
 }
 
 // Healthy reports whether the player can be trusted: off after three failed
-// reads in a row or ten seconds of failing, on again after two good ones.
+// reads in a row, or two when the first is ten seconds old, on again after two
+// good ones.
 func (f *Feed) Healthy() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -205,12 +210,18 @@ func (f *Feed) applyResume() {
 }
 
 // scheduleState plans the next state read d from now, unless a command or a
-// nudge asked for an earlier one while the read ran.
+// nudge asked for an earlier one while the read ran. A read a command is
+// still owed comes before a later one.
 func (f *Feed) scheduleState(now time.Time, d time.Duration) {
 	due := now.Add(d)
 	f.mu.Lock()
 	if f.stateDue.Before(due) {
 		due = f.stateDue
+	}
+	for _, c := range f.confirms {
+		if c.After(now) && c.Before(due) {
+			due = c
+		}
 	}
 	f.stateDue = due
 	f.mu.Unlock()
@@ -284,11 +295,10 @@ func (f *Feed) round() time.Duration {
 		f.staleCheck(now)
 		d := until.Sub(now)
 		if f.Healthy() && f.fails > 0 {
-			d = min(d, f.lastGood.Add(failWindow).Sub(now))
+			d = min(d, f.firstFail.Add(failWindow).Sub(now))
 		}
 		return d
 	}
-	f.staleCheck(now)
 	f.mu.Lock()
 	stateDue, extrasDue, libDue := f.stateDue, f.extrasDue, f.libDue
 	f.mu.Unlock()
@@ -315,8 +325,8 @@ func (f *Feed) untilNext() time.Duration {
 	if until := f.o.Client.Blocked(); !until.IsZero() && next.Before(until) {
 		next = until // nothing is asked of Spotify before then
 	}
-	if f.healthy && f.fails > 0 {
-		next = minTime(next, f.lastGood.Add(failWindow))
+	if until := f.o.Client.Blocked(); !until.IsZero() && f.healthy && f.fails > 0 {
+		next = minTime(next, f.firstFail.Add(failWindow))
 	}
 	f.mu.Unlock()
 	return next.Sub(f.o.Now())
@@ -338,20 +348,30 @@ func (f *Feed) unlink() {
 	}
 	f.wasLinked = false
 	f.fails, f.goods = 0, 0
+	f.mu.Lock()
+	f.confirms = nil
+	f.mu.Unlock()
 	f.setHealthy(false)
 }
 
-// staleCheck turns the feed unhealthy once reads have been failing for too long.
+// staleCheck turns the feed unhealthy when Spotify's pause has kept reads
+// from being made for too long since the first failed one.
 func (f *Feed) staleCheck(now time.Time) {
-	if f.fails > 0 && now.Sub(f.lastGood) >= failWindow {
+	if f.fails > 0 && now.Sub(f.firstFail) >= failWindow {
 		f.setHealthy(false)
 	}
 }
 
+// readFailed counts a failed read. Three in a row, or two of which the first
+// is at least ten seconds old, make the feed unhealthy; one alone, however
+// long after the last good read, does not.
 func (f *Feed) readFailed(now time.Time) {
+	if f.fails == 0 {
+		f.firstFail = now
+	}
 	f.fails++
 	f.goods = 0
-	if f.fails >= failLimit || now.Sub(f.lastGood) >= failWindow {
+	if f.fails >= failLimit || (f.fails >= 2 && now.Sub(f.firstFail) >= failWindow) {
 		f.setHealthy(false)
 	}
 }

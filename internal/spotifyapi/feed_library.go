@@ -3,6 +3,7 @@ package spotifyapi
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,10 @@ import (
 
 // maxLibraryRows is how many rows the Source keeps of the library.
 const maxLibraryRows = 300
+
+// recentURI is the address of the Recent row: the songs played last. It stands
+// for no Spotify page; the feed answers for it itself.
+const recentURI = "spotify:collection:recently-played"
 
 // maxKnownImages bounds the address-to-picture memory of a search.
 const maxKnownImages = 200
@@ -64,9 +69,14 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 		}
 		rows = append(rows, r)
 	}
-	// The extension's list also opens with the most recently played rows; the
-	// Web API gives them only with a permission this app does not ask for, so
-	// there is no Recent row here.
+	// Like the extension's list, this one opens with what was played last.
+	recent, recentPic, err := f.recentRow()
+	if err != nil {
+		return nil, nil, err
+	}
+	if recent.URI != "" {
+		add(recent, recentPic)
+	}
 	liked, err := f.likedRow()
 	if err != nil {
 		return nil, nil, err
@@ -154,11 +164,33 @@ func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 	for _, t := range r.Tracks {
 		add(spicetify.Row{Kind: protocol.RowSong, Name: t.Name, Sub: firstArtist(t.Artists), URI: t.URI}, pickImage(t.Album.Images, 64))
 	}
+	for _, a := range r.Artists {
+		add(spicetify.Row{Kind: protocol.RowArtist, Name: a.Name, URI: a.URI}, pickImage(a.Images, 64))
+	}
 	for _, a := range r.Albums {
 		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, 64))
 	}
 	for _, p := range r.Playlists {
 		add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, 64))
+	}
+	f.mu.Lock()
+	f.findImages = imgs
+	f.mu.Unlock()
+	return rows
+}
+
+// albumRows maps an artist's albums to the rows the game shows and remembers
+// their pictures, as searchRows does for a search.
+func (f *Feed) albumRows(albums []Album) []spicetify.Row {
+	imgs := map[string]string{}
+	rows := make([]spicetify.Row, 0, len(albums))
+	for _, a := range albums {
+		row := spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
+		if pic := pickImage(a.Images, 64); pic != "" && len(imgs) < maxKnownImages {
+			row.Art, row.CoverKey = true, coverKey(pic)
+			imgs[row.URI] = pic
+		}
+		rows = append(rows, row)
 	}
 	f.mu.Lock()
 	f.findImages = imgs
@@ -174,6 +206,25 @@ func (f *Feed) imageOf(uri string) string {
 		return u
 	}
 	return f.findImages[uri]
+}
+
+// recentRow is the Recent row, with the picture of the song played last. Its
+// URI is empty when nothing was played, and also when Spotify refuses the
+// list, as it does for a sign-in made before the permission was asked for:
+// the rest of the library is still offered then.
+func (f *Feed) recentRow() (spicetify.Row, string, error) {
+	tracks, err := f.o.Client.RecentlyPlayed(f.ctx)
+	if err != nil {
+		if f.ctx.Err() != nil || errors.Is(err, ErrRateLimited) || errors.Is(err, ErrSignInNeeded) || errors.Is(err, ErrPremium) {
+			return spicetify.Row{}, "", err
+		}
+		return spicetify.Row{}, "", nil
+	}
+	if len(tracks) == 0 {
+		return spicetify.Row{}, "", nil
+	}
+	return spicetify.Row{Kind: protocol.RowRecent, Name: "Recently played", Count: len(tracks), URI: recentURI},
+		pickImage(tracks[0].Album.Images, 64), nil
 }
 
 // likedRow is the Liked Songs row, in the extension's address form

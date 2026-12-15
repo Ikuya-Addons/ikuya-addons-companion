@@ -2,6 +2,7 @@ package spotifyapi
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,7 +73,7 @@ func TestQueueEditIsUnsupported(t *testing.T) {
 		}
 	}
 	// The feed itself answers the same, for names the Source never sends here.
-	for _, name := range []string{"queueEdit", "lyrics", "artist", "nonsense"} {
+	for _, name := range []string{"queueEdit", "lyrics", "nonsense"} {
 		rep, err := r.feed.Ask(name, nil, time.Second)
 		if err != nil || !errors.Is(rep.Err, media.ErrUnsupported) {
 			t.Errorf("%s: reply %+v, err %v", name, rep, err)
@@ -205,4 +206,64 @@ func TestPCModeControlCommandsCarryTheDeviceID(t *testing.T) {
 		}
 	}
 	r.quiet()
+}
+
+// readsAt fires waits one by one and returns the offsets from t0 at which the
+// playback was read, until n reads have been seen.
+func (r *rig) readsAt(t0 time.Time, n int) []time.Duration {
+	r.t.Helper()
+	var at []time.Duration
+	last := r.count("GET", "/me/player")
+	for range 40 {
+		if len(at) == n {
+			return at
+		}
+		r.fire()
+		if c := r.count("GET", "/me/player"); c > last {
+			last = c
+			at = append(at, r.clk.now().Sub(t0))
+		}
+	}
+	r.t.Fatalf("reads at %v, wanted %d", at, n)
+	return at
+}
+
+func TestACommandIsConfirmedByASecondRead(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowPC})
+	r.play(item(tid1, "S", "A"))
+	r.set("GET /me/player/devices", 200, `{"devices":[`+pcDevice(true, true)+`]}`)
+	r.start()
+	r.healthy()
+	t0 := r.clk.now()
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdNext}); err != nil {
+		t.Fatal(err)
+	}
+	r.quiet()
+	got := r.readsAt(t0, 2)
+	if got[0] != 300*time.Millisecond || got[1] != 1200*time.Millisecond {
+		t.Fatalf("reads at %v, want 300ms and 1.2s", got)
+	}
+}
+
+func TestASecondCommandKeepsBothOfItsReads(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowPC})
+	r.play(item(tid1, "S", "A"))
+	r.set("GET /me/player/devices", 200, `{"devices":[`+pcDevice(true, true)+`]}`)
+	r.start()
+	r.healthy()
+	t0 := r.clk.now()
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdNext}); err != nil {
+		t.Fatal(err)
+	}
+	r.quiet()
+	r.clk.advance(100 * time.Millisecond)
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdPrev}); err != nil {
+		t.Fatal(err)
+	}
+	r.quiet()
+	got := r.readsAt(t0, 4)
+	want := []time.Duration{300 * time.Millisecond, 400 * time.Millisecond, 1200 * time.Millisecond, 1300 * time.Millisecond}
+	if !slices.Equal(got, want) {
+		t.Fatalf("reads at %v, want %v", got, want)
+	}
 }

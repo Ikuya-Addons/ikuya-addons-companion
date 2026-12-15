@@ -50,7 +50,7 @@ func (f *Feed) Ask(name string, arg any, timeout time.Duration) (spicetify.Reply
 	case "lyrics":
 		r.Err = unsupported("Spotify gives no lyrics here")
 	case "artist":
-		r.Err = unsupported("artists cannot be browsed here")
+		r = f.askArtist(ctx, arg)
 	default:
 		r.Err = f.askPlayback(ctx, name, arg)
 	}
@@ -144,6 +144,9 @@ func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string)
 		if f.isLikedURI(uri) {
 			return func(ctx context.Context, dev string) error { return f.playLiked(ctx, dev, idx) }, nil
 		}
+		if uri == recentURI {
+			return func(ctx context.Context, dev string) error { return f.playRecent(ctx, dev, idx) }, nil
+		}
 		return func(ctx context.Context, dev string) error { return c.PlayContext(ctx, dev, uri, idx) }, nil
 	}
 	return nil, unsupported("unknown command " + name)
@@ -164,6 +167,25 @@ func (f *Feed) playLiked(ctx context.Context, dev string, idx int) error {
 		if id := trackIDOf(&pg.Items[i]); id != "" {
 			ids = append(ids, id)
 		}
+	}
+	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
+}
+
+// playRecent plays the recently played songs from the chosen row to the end
+// of the list (at most 50 songs).
+func (f *Feed) playRecent(ctx context.Context, dev string, idx int) error {
+	tracks, err := f.o.Client.RecentlyPlayed(ctx)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	for i := min(max(idx, 0), len(tracks)); i < len(tracks); i++ {
+		if id := trackIDOf(&tracks[i]); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return unsupported("this song cannot be played")
 	}
 	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
 }
@@ -256,6 +278,9 @@ func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 	off, _ := intOf(m["offset"])
 	var pg Page[Track]
 	var err error
+	if uri == recentURI {
+		return f.askRecentTracks(ctx, off)
+	}
 	if f.isLikedURI(uri) {
 		pg, err = f.o.Client.SavedTracks(ctx, off)
 	} else {
@@ -285,6 +310,37 @@ func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 	return spicetify.Reply{Tracks: out}
 }
 
+// askRecentTracks answers for the Recent row: the list is one page, whose
+// total is its length.
+func (f *Feed) askRecentTracks(ctx context.Context, off int) spicetify.Reply {
+	tracks, err := f.o.Client.RecentlyPlayed(ctx)
+	if err != nil {
+		return spicetify.Reply{Err: err}
+	}
+	off = min(max(off, 0), len(tracks))
+	out := &spicetify.TrackPage{Total: len(tracks), Offset: off}
+	for i := range tracks[off:min(len(tracks), off+protocol.MaxListRows)] {
+		t := &tracks[off+i]
+		out.Rows = append(out.Rows, spicetify.TrackRow{Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(t)})
+	}
+	return spicetify.Reply{Tracks: out}
+}
+
+// askArtist answers the Source's "artist" ask with the artist's albums. The
+// artist's top songs are not offered: the service refuses that call (HTTP 403)
+// for an app of this kind, so the answer is albums only, one page of ten.
+func (f *Feed) askArtist(ctx context.Context, arg any) spicetify.Reply {
+	id, ok := strings.CutPrefix(strOf(argMap(arg), "uri"), "spotify:artist:")
+	if !ok || !validID(id) {
+		return spicetify.Reply{Err: errors.New("spotify: bad argument to artist")}
+	}
+	pg, err := f.o.Client.ArtistAlbums(ctx, id, 0)
+	if err != nil {
+		return spicetify.Reply{Err: err}
+	}
+	return spicetify.Reply{Rows: f.albumRows(pg.Items)}
+}
+
 func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
 	pic := f.imageOf(strOf(argMap(arg), "uri"))
 	if pic == "" {
@@ -299,7 +355,7 @@ func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
 
 func (f *Feed) askSearch(ctx context.Context, arg any) spicetify.Reply {
 	q := strings.TrimSpace(strOf(argMap(arg), "query"))
-	res, err := f.o.Client.Search(ctx, q, []string{"track", "album", "playlist"}, 0)
+	res, err := f.o.Client.Search(ctx, q, []string{"track", "artist", "album", "playlist"}, 0)
 	if err != nil {
 		return spicetify.Reply{Err: err}
 	}

@@ -49,6 +49,7 @@ var Scopes = []string{
 	"playlist-read-collaborative",
 	"user-library-read",
 	"user-library-modify",
+	"user-read-recently-played",
 }
 
 var (

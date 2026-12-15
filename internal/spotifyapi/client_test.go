@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -321,7 +322,7 @@ func TestSearchLimitIsTen(t *testing.T) {
 	if len(r.Playlists) != 1 || r.Playlists[0].TrackCount != 12 || r.Playlists[0].Name != "P" {
 		t.Fatalf("playlists (null skipped) = %+v", r.Playlists)
 	}
-	if _, err := c.Search(bg, "x", []string{"artist"}, 0); err == nil {
+	if _, err := c.Search(bg, "x", []string{"show"}, 0); err == nil {
 		t.Fatal("unknown kind accepted")
 	}
 	if _, err := c.Search(bg, " ", []string{"track"}, 0); err == nil {
@@ -638,5 +639,72 @@ func TestSavedTracksDecode(t *testing.T) {
 	}
 	if r := api.requests()[0]; r.Method != "GET" || r.Path != "/me/tracks" || r.Query.Get("limit") != "50" || r.Query.Get("offset") != "50" {
 		t.Fatalf("request %+v", r)
+	}
+}
+
+func TestRecentlyPlayedKeepsEachTrackOnceInOrder(t *testing.T) {
+	api := newFakeAPI(t)
+	row := func(id, name string) string {
+		return `{"track":{"id":"` + id + `","name":"` + name + `","uri":"spotify:track:` + id + `","duration_ms":1000,"artists":[{"name":"A"}]},"played_at":"x","context":null}`
+	}
+	api.answer(200, `{"items":[`+row(tid1, "One")+`,`+row(tid2, "Two")+`,`+row(tid1, "One again")+`,{"track":null}]}`)
+	c, _, _ := newTestClient(t, api)
+	tracks, err := c.RecentlyPlayed(bg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := api.requests()[0]
+	if q.Method != "GET" || q.Path != "/me/player/recently-played" || q.Query.Get("limit") != "50" {
+		t.Fatalf("request %+v", q)
+	}
+	if len(tracks) != 2 || tracks[0].Name != "One" || tracks[1].Name != "Two" {
+		t.Fatalf("tracks = %+v", tracks)
+	}
+}
+
+func TestScopesIncludeRecentlyPlayed(t *testing.T) {
+	if !slices.Contains(Scopes, "user-read-recently-played") {
+		t.Fatalf("scopes = %v", Scopes)
+	}
+}
+
+func TestSearchDecodesArtists(t *testing.T) {
+	api := newFakeAPI(t)
+	api.answer(200, `{"artists":{"items":[null,{"id":"`+tid1+`","name":"Daft Punk","uri":"spotify:artist:`+tid1+`","images":[{"url":"u","width":64,"height":64}]}]}}`)
+	c, _, _ := newTestClient(t, api)
+	r, err := c.Search(bg, "daft", []string{"artist"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := api.requests()[0].Query.Get("type"); got != "artist" {
+		t.Fatalf("type = %q", got)
+	}
+	if len(r.Artists) != 1 || r.Artists[0].Name != "Daft Punk" || r.Artists[0].URI != "spotify:artist:"+tid1 || r.Artists[0].Images[0].URL != "u" {
+		t.Fatalf("artists = %+v", r.Artists)
+	}
+}
+
+func TestArtistAlbums(t *testing.T) {
+	api := newFakeAPI(t)
+	api.answer(200, `{"total":23,"next":"https://api.spotify.com/x","items":[null,{"id":"`+tid2+`","name":"Discovery","uri":"spotify:album:`+tid2+`","total_tracks":14,"artists":[{"name":"Daft Punk"}],"images":[{"url":"u"}]}]}`)
+	c, _, _ := newTestClient(t, api)
+	pg, err := c.ArtistAlbums(bg, tid1, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := api.requests()[0]
+	if q.Path != "/artists/"+tid1+"/albums" || q.Query.Get("limit") != "10" || q.Query.Get("offset") != "10" {
+		t.Fatalf("request %+v", q)
+	}
+	if pg.Total != 23 || !pg.HasMore || len(pg.Items) != 1 || pg.Items[0].Name != "Discovery" || pg.Items[0].TotalTracks != 14 {
+		t.Fatalf("page = %+v", pg)
+	}
+	for _, bad := range []string{"", "short", tid1 + "x", "../me/player/play12345", "spotify:artist:" + tid1} {
+		if _, err := c.ArtistAlbums(bg, bad, 0); err == nil {
+			t.Errorf("artist id %q accepted", bad)
+		}
+	}
+	if n := len(api.requests()); n != 1 {
+		t.Fatalf("%d requests, a bad id reached Spotify", n)
 	}
 }

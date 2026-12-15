@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
@@ -127,7 +128,7 @@ func TestSearch(t *testing.T) {
 		t.Fatalf("results: %+v", l.Index)
 	}
 	q := r.last("GET", "/search").Query
-	if q.Get("q") != "found" || q.Get("type") != "track,album,playlist" || q.Get("limit") != "10" {
+	if q.Get("q") != "found" || q.Get("type") != "track,artist,album,playlist" || q.Get("limit") != "10" {
 		t.Fatalf("search query %v", q)
 	}
 	r.quiet()
@@ -153,7 +154,7 @@ func TestLikedSongsComeFirstAndPlay(t *testing.T) {
 	}
 	for _, row := range l.Index {
 		if row.Kind == protocol.RowRecent {
-			t.Fatal("a Recent row without the permission for it")
+			t.Fatal("a Recent row with nothing played")
 		}
 	}
 	var tr protocol.List
@@ -251,6 +252,136 @@ func TestSearchAsksSpotifyForAtMostTenRows(t *testing.T) {
 	q := r.last("GET", "/search").Query
 	if q.Get("limit") != "10" || q.Get("offset") != "0" {
 		t.Fatalf("search query %v", q)
+	}
+	r.quiet()
+}
+
+// recent gives the rig two songs played, one of them twice.
+func (r *rig) recent() {
+	row := func(it map[string]any) map[string]any { return map[string]any{"track": it, "played_at": "x"} }
+	r.set("GET /me/player/recently-played", 200, mustJSON(map[string]any{"items": []any{
+		row(item(tid1, "Latest", "X")), row(item(tid2, "Earlier", "Y")), row(item(tid1, "Latest", "X")),
+	}}))
+}
+
+func TestRecentRowComesFirstAndReadsAndPlays(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.library()
+	r.liked()
+	r.recent()
+	r.start()
+	r.healthy()
+	l := r.index()
+	if len(l.Index) != 5 || l.Index[0].Kind != protocol.RowRecent || l.Index[0].Count != 2 || l.Index[1].Kind != protocol.RowLiked {
+		t.Fatalf("index: %+v", l.Index)
+	}
+	var tr protocol.List
+	eventually(t, "the recent songs", func() bool {
+		tr = r.src.List(protocol.ListRequest{Kind: protocol.ListTracks, Rev: l.Rev, Item: 0})
+		return tr.Status == protocol.ListOK
+	})
+	if tr.Total != 2 || len(tr.Tracks) != 2 || tr.Tracks[0].Title != "Latest" || tr.Tracks[1].Title != "Earlier" {
+		t.Fatalf("tracks: %+v", tr)
+	}
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: 1}); err != nil {
+		t.Fatal(err)
+	}
+	body := r.last("PUT", "/me/player/play").Body
+	if !strings.Contains(body, `"uris":["spotify:track:`+tid2+`"]`) || strings.Contains(body, "context_uri") {
+		t.Fatalf("play body %s", body)
+	}
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdPlayList, Rev: l.Rev, Item: 0, Track: protocol.PlayFromTop}); err != nil {
+		t.Fatal(err)
+	}
+	body = r.last("PUT", "/me/player/play").Body
+	if !strings.Contains(body, `"uris":["spotify:track:`+tid1+`","spotify:track:`+tid2+`"]`) {
+		t.Fatalf("play body %s", body)
+	}
+	r.quiet()
+}
+
+func TestTheLibraryLoadsWhenRecentIsRefused(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.library()
+	r.set("GET /me/player/recently-played", 403, `{"error":{"status":403,"message":"Insufficient client scope"}}`)
+	r.start()
+	r.healthy()
+	l := r.index()
+	if len(l.Index) != 3 || l.Index[0].Kind != protocol.RowPlaylist {
+		t.Fatalf("index: %+v", l.Index)
+	}
+	r.quiet()
+}
+
+const artID = "4tZwfgrHOc3mvqYlEYSvVi"
+
+func TestSearchOffersArtistsAndTheArtistAskReturnsAlbums(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.set("GET /search", 200, strings.ReplaceAll(`{
+		"tracks":{"items":[`+mustJSON(item(tid1, "Found Song", "Singer"))+`]},
+		"artists":{"items":[{"id":"`+artID+`","name":"Singer","uri":"spotify:artist:`+artID+`","images":[{"url":"IMGBASE/img/artist.png","width":320}]}]}}`, "IMGBASE", r.api.srv.URL))
+	r.set("GET /artists/"+artID+"/albums", 200, strings.ReplaceAll(`{"total":2,"next":null,"items":[
+		{"id":"`+alID+`","name":"First LP","uri":"spotify:album:`+alID+`","total_tracks":9,"artists":[{"name":"Singer"}],"images":[{"url":"IMGBASE/img/lp1.png"}]},
+		{"id":"`+tid2+`","name":"Second LP","uri":"spotify:album:`+tid2+`","total_tracks":11,"artists":[{"name":"Singer"}],"images":[]}]}`, "IMGBASE", r.api.srv.URL))
+	r.start()
+	r.healthy()
+	searchList := func() protocol.List {
+		var l protocol.List
+		eventually(r.t, "the results", func() bool {
+			l = r.src.List(protocol.ListRequest{Kind: protocol.ListSearch})
+			if l.Status == protocol.ListStale {
+				l = r.src.List(protocol.ListRequest{Kind: protocol.ListSearch, Rev: l.Rev})
+			}
+			return l.Status == protocol.ListOK
+		})
+		return l
+	}
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpQuery, Text: "singer"}); err != nil {
+		t.Fatal(err)
+	}
+	l := searchList()
+	if len(l.Index) != 2 || l.Index[0].Kind != protocol.RowSong || l.Index[1].Kind != protocol.RowArtist || l.Index[1].Name != "Singer" {
+		t.Fatalf("results: %+v", l.Index)
+	}
+	if !strings.Contains(r.last("GET", "/search").Query.Get("type"), "artist") {
+		t.Fatal("the search did not ask for artists")
+	}
+	if err := r.src.Do(protocol.Command{ID: protocol.CmdSearch, SearchOp: protocol.SearchOpArtist, Item: 1}); err != nil {
+		t.Fatal(err)
+	}
+	var al protocol.List
+	eventually(t, "the artist's albums", func() bool {
+		al = r.src.List(protocol.ListRequest{Kind: protocol.ListSearch})
+		if al.Status == protocol.ListStale {
+			al = r.src.List(protocol.ListRequest{Kind: protocol.ListSearch, Rev: al.Rev})
+		}
+		return al.Status == protocol.ListOK && len(al.Index) == 2
+	})
+	if al.Index[0].Kind != protocol.RowAlbum || al.Index[0].Name != "First LP" || al.Index[0].Sub != "Singer" || al.Index[1].Name != "Second LP" {
+		t.Fatalf("albums: %+v", al.Index)
+	}
+	q := r.last("GET", "/artists/"+artID+"/albums").Query
+	if q.Get("limit") != "10" || q.Get("offset") != "0" {
+		t.Fatalf("albums query %v", q)
+	}
+	eventually(t, "the album cover", func() bool { return r.count("GET", "/img/lp1.png") == 1 })
+	r.quiet()
+}
+
+func TestABadArtistAddressIsRefusedWithoutARequest(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.start()
+	r.healthy()
+	for _, uri := range []string{"", "spotify:artist:short", "spotify:album:" + artID, "spotify:artist:" + artID + "/../x", "https://x"} {
+		rep, err := r.feed.Ask("artist", map[string]any{"uri": uri}, time.Second)
+		if err != nil || rep.Err == nil {
+			t.Errorf("uri %q: reply %+v, err %v", uri, rep, err)
+		}
+	}
+	for _, q := range r.api.requests() {
+		if strings.HasPrefix(q.Path, "/artists") {
+			t.Fatalf("a request went to %s", q.Path)
+		}
 	}
 	r.quiet()
 }

@@ -15,6 +15,14 @@ type Artist struct {
 	Name string `json:"name"`
 }
 
+// ArtistHit is an artist found by a search.
+type ArtistHit struct {
+	ID     string  `json:"id"`
+	Name   string  `json:"name"`
+	URI    string  `json:"uri"`
+	Images []Image `json:"images"`
+}
+
 // Album is an album, as an album row or as a track's album.
 type Album struct {
 	ID          string   `json:"id"`
@@ -103,6 +111,7 @@ type Page[T any] struct {
 // kind was not asked for.
 type SearchResults struct {
 	Tracks    []Track
+	Artists   []ArtistHit
 	Albums    []Album
 	Playlists []Playlist
 }

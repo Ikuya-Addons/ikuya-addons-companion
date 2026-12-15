@@ -281,3 +281,60 @@ func TestAStaleLikedAnswerDoesNotOverwriteALike(t *testing.T) {
 		t.Fatal("an older answer overwrote the like")
 	}
 }
+
+// pausedPC gives a PC-mode rig whose player is paused here, so reads come
+// every 30 s, and brings the feed to health.
+func pausedPC(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t, rigOpts{follow: FollowPC})
+	r.set("GET /me/player", 200, r.playback(pcDevice(true, true), false, item(tid1, "S", "A"), "track"))
+	r.start()
+	r.healthy()
+	return r
+}
+
+func TestOneFailureAfterAThirtySecondGapStaysHealthy(t *testing.T) {
+	r := pausedPC(t)
+	r.set("GET /me/player", 500, "")
+	r.untilRead()
+	if !r.feed.Healthy() || !r.src.Connected() {
+		t.Fatal("one failed read after a long gap made the feed unhealthy")
+	}
+	if r.cur.d != retryInterval {
+		t.Fatalf("the next read is in %v, want %v", r.cur.d, retryInterval)
+	}
+	r.set("GET /me/player", 200, r.playback(pcDevice(true, true), false, item(tid1, "S", "A"), "track"))
+	r.untilRead()
+	if !r.feed.Healthy() {
+		t.Fatal("unhealthy after the read came back")
+	}
+}
+
+func TestTwoFailuresTenSecondsApartAreUnhealthy(t *testing.T) {
+	r := pausedPC(t)
+	r.set("GET /me/player", 500, "")
+	r.untilRead()
+	if !r.feed.Healthy() {
+		t.Fatal("unhealthy after one failure")
+	}
+	r.clk.advance(failWindow)
+	r.cur.ch <- r.clk.now()
+	r.next()
+	if r.feed.Healthy() || r.src.Connected() {
+		t.Fatal("still healthy with two failures ten seconds apart")
+	}
+}
+
+func TestTwoQuickFailuresStayHealthyThreeDoNot(t *testing.T) {
+	r := pausedPC(t)
+	r.set("GET /me/player", 500, "")
+	r.untilRead()
+	r.untilRead()
+	if !r.feed.Healthy() {
+		t.Fatal("unhealthy after two quick failures")
+	}
+	r.untilRead()
+	if r.feed.Healthy() {
+		t.Fatal("healthy after three quick failures")
+	}
+}

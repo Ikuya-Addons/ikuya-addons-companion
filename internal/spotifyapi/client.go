@@ -474,7 +474,75 @@ func (c *Client) AlbumTracks(ctx context.Context, id string, offset int) (Page[T
 	return Page[Track]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
 }
 
-// Search looks up q. kinds are "track", "album" and "playlist". The call asks
+// recentLimit is the most the recently-played call accepts.
+const recentLimit = 50
+
+// RecentlyPlayed lists the tracks the player played last, the latest first. A
+// track played more than once is listed once, where it was played last.
+func (c *Client) RecentlyPlayed(ctx context.Context) ([]Track, error) {
+	var r struct {
+		Items []struct {
+			Track *Track `json:"track"`
+		} `json:"items"`
+	}
+	q := url.Values{"limit": {strconv.Itoa(recentLimit)}}
+	if _, err := c.do(ctx, "reading the recently played songs", http.MethodGet, "/me/player/recently-played", q, nil, &r); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(r.Items))
+	out := make([]Track, 0, len(r.Items))
+	for _, it := range r.Items {
+		t := it.Track
+		if t == nil {
+			continue
+		}
+		key := t.URI
+		if key == "" {
+			key = t.ID
+		}
+		if key != "" {
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+		}
+		out = append(out, *t)
+	}
+	return out, nil
+}
+
+// artistAlbumsLimit is how many albums one call for an artist's albums asks for.
+const artistAlbumsLimit = 10
+
+// ArtistAlbums lists an artist's albums, one page of ten from offset.
+func (c *Client) ArtistAlbums(ctx context.Context, artistID string, offset int) (Page[Album], error) {
+	if !validID(artistID) {
+		return Page[Album]{}, errors.New("the artist id is not valid")
+	}
+	q := url.Values{
+		"limit":  {strconv.Itoa(artistAlbumsLimit)},
+		"offset": {strconv.Itoa(clampOffset(offset))},
+	}
+	var pg rawPaging
+	if _, err := c.do(ctx, "listing an artist's albums", http.MethodGet, "/artists/"+artistID+"/albums", q, nil, &pg); err != nil {
+		return Page[Album]{}, err
+	}
+	var rows []*Album
+	if len(pg.Items) > 0 {
+		if err := json.Unmarshal(pg.Items, &rows); err != nil {
+			return Page[Album]{}, errors.New("listing an artist's albums: Spotify's answer could not be read")
+		}
+	}
+	items := make([]Album, 0, len(rows))
+	for _, a := range rows {
+		if a != nil {
+			items = append(items, *a)
+		}
+	}
+	return Page[Album]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
+}
+
+// Search looks up q. kinds are "track", "artist", "album" and "playlist". The call asks
 // for ten results of each kind: Spotify refuses more.
 func (c *Client) Search(ctx context.Context, q string, kinds []string, offset int) (SearchResults, error) {
 	if strings.TrimSpace(q) == "" {
@@ -484,7 +552,7 @@ func (c *Client) Search(ctx context.Context, q string, kinds []string, offset in
 		return SearchResults{}, errors.New("searching: no kind of result asked for")
 	}
 	for _, k := range kinds {
-		if k != "track" && k != "album" && k != "playlist" {
+		if k != "track" && k != "artist" && k != "album" && k != "playlist" {
 			return SearchResults{}, errors.New("searching: unknown kind of result")
 		}
 	}
@@ -498,6 +566,9 @@ func (c *Client) Search(ctx context.Context, q string, kinds []string, offset in
 		Tracks *struct {
 			Items []*Track `json:"items"`
 		} `json:"tracks"`
+		Artists *struct {
+			Items []*ArtistHit `json:"items"`
+		} `json:"artists"`
 		Albums *struct {
 			Items []*Album `json:"items"`
 		} `json:"albums"`
@@ -513,6 +584,13 @@ func (c *Client) Search(ctx context.Context, q string, kinds []string, offset in
 		for _, t := range r.Tracks.Items {
 			if t != nil {
 				out.Tracks = append(out.Tracks, *t)
+			}
+		}
+	}
+	if r.Artists != nil {
+		for _, a := range r.Artists.Items {
+			if a != nil {
+				out.Artists = append(out.Artists, *a)
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package spotifyapi
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ func (f *Feed) readState(now time.Time) {
 	// due time starts far off so that what they set can be told from it.
 	f.mu.Lock()
 	f.stateDue = now.Add(24 * time.Hour)
+	f.confirms = slices.DeleteFunc(f.confirms, func(c time.Time) bool { return !c.After(now) })
 	f.mu.Unlock()
 	pb, err := f.o.Client.Playback(f.ctx)
 	if err != nil {
@@ -237,10 +239,17 @@ func (f *Feed) readExtras(now time.Time) {
 	f.mu.Unlock()
 }
 
-// afterCommand schedules a state read just after a command.
+// afterCommand schedules two state reads for a command: one just after it,
+// and one a second later, because Spotify can still show the old state at the
+// first. Each command keeps both reads whatever other commands are pending.
 func (f *Feed) afterCommand() {
+	now := f.o.Now()
 	f.mu.Lock()
-	f.stateDue = minTime(f.stateDue, f.o.Now().Add(afterCommand))
+	f.stateDue = minTime(f.stateDue, now.Add(afterCommand))
+	f.confirms = append(f.confirms, now.Add(afterCommand), now.Add(confirmCommand))
+	if n := len(f.confirms) - maxConfirms; n > 0 {
+		f.confirms = f.confirms[n:]
+	}
 	f.mu.Unlock()
 	f.poke()
 }
