@@ -1450,6 +1450,9 @@
     // ---- Connection state ----
     let ws = null;
     let connected = false;
+    // Set when the companion's own copy has started in this page: this copy
+    // then lets go of its socket and stays quiet.
+    let yielded = false;
     let pendingCode = "";
     let retryTimer = null;
     let delay = 0;
@@ -1466,6 +1469,7 @@
 
     // Keeps the mark in Spotify's top bar in step with the connection.
     function syncBadge() {
+      if (yielded) return; // the mark is the other copy's now
       try { placeBadge(document, connected, "WoWify companion connected"); } catch (e) { /* the bar is Spotify's to change */ }
     }
 
@@ -1947,9 +1951,6 @@
     }
 
     // ---- Socket ----
-    // Set when the companion's own copy has started in this page: this copy
-    // then lets go of its socket and stays quiet.
-    let yielded = false;
     if (!bridge) {
       window.addEventListener("wowify:yield", function () {
         yielded = true;
@@ -2029,6 +2030,9 @@
           } else if (kind === "code") {
             pendingCode = "";
           }
+          // Nothing closes the companion's own line for us: close it here, so
+          // a fresh one is opened and says hello again.
+          if (bridge) sock.close();
         } else if (m.type === "cmd" && connected) {
           onCommand(m);
         }

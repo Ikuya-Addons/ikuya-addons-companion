@@ -45,7 +45,13 @@
   const MAX_SEND_BYTES = 256 * 1024;
   const MAX_SCRIPTS = 200;
   // The saved queries wowify.js asks for by name; no other is read or offered.
-  const QUERY_NAMES = ["searchDesktop", "searchModalResults", "queryArtistOverview", "decorateContextTracks"];
+  const QUERY_NAMES = [
+    "searchDesktop", "searchModalResults", "queryArtistOverview", "decorateContextTracks",
+    "queryAlbumTracks", "getAlbum",
+  ];
+  // The only services wowify.js is given. Everything else Spotify has stays
+  // out of its reach, the one that holds the login above all.
+  const PLATFORM_SERVICES = ["PlayerAPI", "LibraryAPI", "RootlistAPI", "PlaylistAPI"];
   const SEARCH_QUERIES = ["searchDesktop", "searchModalResults"];
   const SCAN_AGAIN_MS = [15000, 60000];
 
@@ -263,7 +269,8 @@
       if (ev && typeof ev.addListener === "function") ev.addListener("update", onUpdate);
     } catch (e) { /* wowify.js also resends on a timer */ }
 
-    const Platform = Object.assign({}, svc, { version: env.version });
+    const Platform = { version: env.version, username: typeof env.username === "string" ? env.username : "" };
+    for (const name of PLATFORM_SERVICES) if (svc[name]) Platform[name] = svc[name];
 
     const host = {
       Platform: Platform,
@@ -354,7 +361,7 @@
   const exported = {
     looksLikePlatform, findPlatform, fiberRoot, readServices, allowedUrl, versionOf, missing,
     scriptUrls, findDefinitions, readDefinitions,
-    buildHost, createBridge, MAX_FIBERS, MAX_SEND_BYTES, MAX_SCRIPTS, QUERY_NAMES,
+    buildHost, createBridge, MAX_FIBERS, MAX_SEND_BYTES, MAX_SCRIPTS, QUERY_NAMES, PLATFORM_SERVICES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = exported;
   if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -398,6 +405,7 @@
       fetch: function (url, init) { return window.fetch(url, init); },
       storage: window.localStorage,
       version: versionOf(platform, navigator.userAgent),
+      username: userOf(platform),
       appPlatform: (data && typeof data.app_platform === "string" && data.app_platform) || "Win32_x86_64",
       token: function () {
         try {
@@ -412,6 +420,15 @@
     return true;
   }
 
+  // userOf reads the signed-in user's name, which names their Liked Songs.
+  function userOf(platform) {
+    try {
+      if (typeof platform.username === "string" && platform.username) return platform.username;
+      const u = platform.initialUser;
+      return u && typeof u.username === "string" ? u.username : "";
+    } catch (e) { return ""; }
+  }
+
   const startedAt = Date.now();
   (function wait() {
     let ok = false;
@@ -422,6 +439,11 @@
       try { window.dispatchEvent(new Event("wowify:host")); } catch (e) { /* it polls too */ }
       return;
     }
-    if (Date.now() - startedAt < FIND_FOR_MS) setTimeout(wait, FIND_EVERY_MS);
+    if (Date.now() - startedAt < FIND_FOR_MS) { setTimeout(wait, FIND_EVERY_MS); return; }
+    // Spotify's services were not found (signed out, or a build this adapter
+    // does not know). Step aside, so a copy of wowify.js that Spicetify loaded
+    // stops waiting for this one and starts by itself.
+    window.__wowifyAdapter = false;
+    try { window.dispatchEvent(new Event("wowify:host")); } catch (e) { /* nothing is waiting */ }
   })();
 })();

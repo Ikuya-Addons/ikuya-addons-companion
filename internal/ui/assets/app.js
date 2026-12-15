@@ -60,6 +60,7 @@
     switch (name) {
       case 'direct-off': break;
       case 'direct-starting': s.direct.state = 'starting'; break;
+      case 'direct-signin': s.direct.state = 'starting'; s.direct.error = 'Sign in to Spotify to finish connecting.'; break;
       case 'direct-connected': s.direct.state = 'connected'; break;
       case 'direct-reopen': s.direct.state = 'needsReopen'; s.sub = 'Linked. Using the Windows media session'; break;
       case 'direct-failed': s.direct.state = 'failed'; s.direct.error = 'Spotify did not answer. Try again.'; break;
@@ -416,7 +417,10 @@
 
     var line = '';
     if (on && !directAsk) {
-      line = (d.state === 'failed' || d.state === 'unsupported') && d.error ? d.error : (directLines[d.state] || '');
+      // The companion's own sentence wins where it has one: why it failed, or
+      // what it is waiting for while Spotify starts.
+      var own = d.state === 'failed' || d.state === 'unsupported' || d.state === 'starting';
+      line = own && d.error ? d.error : (directLines[d.state] || '');
     }
     setText($('direct-line'), line);
     var act = $('direct-reopen');
