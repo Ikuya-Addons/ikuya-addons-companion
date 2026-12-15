@@ -72,14 +72,14 @@ type Layer struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	closed  bool
-	counter uint8    // the last revision handed out
-	curKey  string   // key of the current track while a source is available
-	curRev  uint8    // 0 while none is
-	cur     *entry   // nil while none is
-	cache   []*entry // most recently used first
-	who     who      // the current track, for a fetch
+	mu     sync.Mutex
+	closed bool
+	curKey string   // key of the current track while a source is available
+	seen   seen     // what curKey was made from, to tell a change without making a key
+	curRev uint8    // 0 while none is
+	cur    *entry   // nil while none is
+	cache  []*entry // most recently used first
+	who    who      // the current track, for a fetch
 }
 
 // Wrap returns inner with lyrics. Close closes inner.
@@ -98,6 +98,27 @@ func Wrap(inner media.Player, o Options) *Layer {
 	}
 	l.ctx, l.cancel = context.WithCancel(context.Background())
 	return l
+}
+
+// lastRev is the last revision handed out by any layer. It outlives a layer, so
+// a player that is opened again never reuses a number for another track.
+var (
+	revMu   sync.Mutex
+	lastRev uint8
+)
+
+// nextRev returns the next revision, 1..255, never 0.
+func nextRev() uint8 {
+	revMu.Lock()
+	defer revMu.Unlock()
+	lastRev = lastRev%255 + 1
+	return lastRev
+}
+
+// seen is what the current track's key was made from.
+type seen struct {
+	spot, online                  bool
+	trackID, title, artist, album string
 }
 
 // identity names the track a state describes: its Spotify id, else its text.
@@ -121,14 +142,20 @@ func (l *Layer) refresh(now time.Time) (protocol.State, uint8) {
 		l.cur, l.curKey, l.curRev = nil, "", 0
 		return st, 0
 	}
+	// This runs on every state read: the usual case, nothing changed, is told
+	// from the parts and makes no key.
+	got := seen{spot: spot, online: online, trackID: st.TrackID}
+	if st.TrackID == "" {
+		got.title, got.artist, got.album = st.Title, st.Artist, st.Album
+	}
+	if l.cur != nil && got == l.seen {
+		return st, l.curRev
+	}
 	// The sources in use are part of the key: a track whose lyrics were looked
 	// for with one set of sources is looked for again when the set changes.
 	key := strconv.FormatBool(spot) + strconv.FormatBool(online) + identity(st)
-	if key == l.curKey && l.cur != nil {
-		return st, l.curRev
-	}
-	l.counter = l.counter%255 + 1
-	l.curKey, l.curRev = key, l.counter
+	l.seen = got
+	l.curKey, l.curRev = key, nextRev()
 	l.cur = l.lookup(key)
 	l.who = who{
 		trackID: st.TrackID, title: st.Title, artist: st.Artist, album: st.Album,
@@ -228,7 +255,9 @@ func (l *Layer) run(e *entry, w who) {
 		lines, err = l.attempt("spotify", func() ([]protocol.LyricLine, error) { return l.askSpotify(w.trackID) })
 		failed = failed || (lines == nil && errFailed(err))
 	}
-	if lines == nil && w.online && l.ctx.Err() == nil {
+	// The setting is read again here: it may have been turned off while the
+	// extension was being asked, and nothing goes to the site once it is off.
+	if lines == nil && w.online && l.o.Online() && l.ctx.Err() == nil {
 		var err error
 		lines, err = l.attempt("lrclib", func() ([]protocol.LyricLine, error) {
 			return l.web.Lookup(l.ctx, Query{

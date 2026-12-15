@@ -129,6 +129,10 @@ type rig struct {
 
 func newRig(t *testing.T, inner func(*fakePlayer) media.Player) *rig {
 	t.Helper()
+	// Revisions are numbered across layers; each test starts the count afresh.
+	revMu.Lock()
+	lastRev = 0
+	revMu.Unlock()
 	r := &rig{t: t, p: newPlayer(), web: &fakeWeb{reply: found("la")}, now: time.Unix(1000, 0)}
 	r.p.set(func(s *protocol.State) { s.Title, s.Artist, s.Album, s.DurationMs = "Song", "Band", "LP", 215400 })
 	r.l = Wrap(inner(r.p), Options{
@@ -229,6 +233,40 @@ func TestRevisionRules(t *testing.T) {
 	r.setOnline(true)
 	if got := r.rev(); got != 5 {
 		t.Fatalf("back on: %d", got)
+	}
+}
+
+func TestOnlineTurnedOffWhileSpotifyIsAskedSendsNothingToTheSite(t *testing.T) {
+	r, sp := spotRig(t)
+	r.setOnline(true)
+	release := make(chan struct{})
+	sp.reply = func(string) ([]protocol.LyricLine, error) {
+		<-release
+		return nil, media.ErrNoLyrics
+	}
+	rev := r.rev()
+	r.ask(rev, 0)
+	r.setOnline(false)
+	close(release)
+	r.l.wg.Wait()
+	r.web.mu.Lock()
+	asked := len(r.web.queries)
+	r.web.mu.Unlock()
+	if asked != 0 {
+		t.Fatalf("the site was asked %d times after online lyrics was turned off", asked)
+	}
+}
+
+func TestALayerOpenedAgainDoesNotReuseARevision(t *testing.T) {
+	a := plainRig(t)
+	a.setOnline(true)
+	first := a.rev()
+	b := Wrap(newPlayer(), Options{Online: func() bool { return true }, Web: &fakeWeb{}})
+	t.Cleanup(func() { _ = b.Close() })
+	p := b.inner.(*fakePlayer)
+	p.set(func(s *protocol.State) { s.Title = "Other" })
+	if got := b.State(time.Unix(1000, 0)).LyricsRev; got == 0 || got == first {
+		t.Fatalf("second layer's revision %d, first layer's %d", got, first)
 	}
 }
 
