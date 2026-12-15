@@ -356,8 +356,13 @@ func TestListenerIsLoopbackOnly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	_, _ = Login(ctx, Endpoints{Accounts: "http://127.0.0.1:1"}, testClientID, func(string) error { return nil })
-	if got := <-addrs; got != "127.0.0.1:47620" {
-		t.Fatalf("listener address = %s, want 127.0.0.1:47620", got)
+	select {
+	case got := <-addrs:
+		if got != "127.0.0.1:47620" {
+			t.Fatalf("listener address = %s, want 127.0.0.1:47620", got)
+		}
+	default:
+		t.Skip("the port was taken between the check and the login")
 	}
 }
 

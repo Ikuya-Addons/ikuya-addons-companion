@@ -110,7 +110,7 @@ func randomString(n int) (string, error) {
 // the consent page address to open, waits for Spotify to send the browser back
 // and exchanges the code for tokens. The listener is closed before Login
 // returns, whatever the outcome. ctx and a five minute limit both bound the
-// wait.
+// wait. open must start the browser and return; it must not wait for it.
 func Login(ctx context.Context, ep Endpoints, clientID string, open func(url string) error) (Tokens, error) {
 	if !ValidClientID(clientID) {
 		return Tokens{}, ErrBadClient
@@ -134,7 +134,12 @@ func Login(ctx context.Context, ep Endpoints, clientID string, open func(url str
 	listening(ln.Addr())
 
 	cb := &callback{state: state, result: make(chan callbackResult, 1)}
-	srv := &http.Server{Handler: cb, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{
+		Handler:           cb,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       10 * time.Second,
+	}
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
@@ -180,8 +185,15 @@ func Login(ctx context.Context, ep Endpoints, clientID string, open func(url str
 	if res.err != nil {
 		return Tokens{}, res.err
 	}
-	return exchangeCode(ctx, ep, clientID, res.code, verifier)
+	// The exchange gets its own time: an approval given in the last second of
+	// the wait is still an approval.
+	ectx, ecancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeWindow)
+	defer ecancel()
+	return exchangeCode(ectx, ep, clientID, res.code, verifier)
 }
+
+// exchangeWindow bounds the code exchange that follows an approval.
+const exchangeWindow = 15 * time.Second
 
 type callbackResult struct {
 	code string
