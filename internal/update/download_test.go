@@ -3,8 +3,10 @@ package update
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,8 +33,16 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// testKey signs the checksums the test server hands out; otherKey is a
+// stranger's.
+var (
+	testKey  = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	otherKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+)
+
 type dlServer struct {
 	checksums string
+	signature string // served as checksums.txt.sig; empty: testKey's signature of checksums
 	mu        sync.Mutex
 	requests  []*http.Request
 	slow      chan struct{}
@@ -46,6 +56,12 @@ func (d *dlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/dl/checksums.txt":
 		w.Write([]byte(d.checksums))
+	case "/dl/checksums.txt.sig":
+		sig := d.signature
+		if sig == "" {
+			sig = Sign(testKey, []byte(d.checksums))
+		}
+		w.Write([]byte(sig))
 	case "/dl/" + exeName:
 		w.Header().Set("Content-Length", strconv.Itoa(len(exeBody)))
 		w.Write(exeBody)
@@ -71,9 +87,10 @@ func goodChecksums() string {
 
 func release(c *Client) Release {
 	return Release{Version: "0.2.0", Assets: map[string]string{
-		exeName:         c.BaseURL + "/dl/" + exeName,
-		zipName:         c.BaseURL + "/dl/" + zipName,
-		"checksums.txt": c.BaseURL + "/dl/checksums.txt",
+		exeName:             c.BaseURL + "/dl/" + exeName,
+		zipName:             c.BaseURL + "/dl/" + zipName,
+		"checksums.txt":     c.BaseURL + "/dl/checksums.txt",
+		"checksums.txt.sig": c.BaseURL + "/dl/checksums.txt.sig",
 	}}
 }
 
@@ -147,7 +164,7 @@ func TestFetchChecksumMismatchRemovesFiles(t *testing.T) {
 }
 
 func TestFetchMissingAsset(t *testing.T) {
-	for _, drop := range []string{exeName, zipName, "checksums.txt"} {
+	for _, drop := range []string{exeName, zipName, "checksums.txt", "checksums.txt.sig"} {
 		c := setup(t, &dlServer{checksums: goodChecksums()})
 		r := release(c)
 		delete(r.Assets, drop)
@@ -510,5 +527,68 @@ func TestCheckAssetURLBindsRepo(t *testing.T) {
 	Repo = ""
 	if err := checkAssetURL(base + "a.exe"); err == nil {
 		t.Error("empty Repo must refuse every URL")
+	}
+}
+
+func TestFetchRefusesChecksumsNotSignedByTheKey(t *testing.T) {
+	sums := goodChecksums()
+	for name, sig := range map[string]string{
+		"a stranger's key":      Sign(otherKey, []byte(sums)),
+		"other checksums":       Sign(testKey, []byte(sums+"x")),
+		"not a signature":       "hello" + "\n",
+		"a signature cut short": Sign(testKey, []byte(sums))[:40],
+	} {
+		d := &dlServer{checksums: sums, signature: sig}
+		c := setup(t, d)
+		dir := t.TempDir()
+		_, _, err := c.Fetch(context.Background(), release(c), dir, nil)
+		if !errors.Is(err, ErrBadSignature) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		emptyDir(t, dir)
+		for _, r := range d.requests {
+			if strings.HasSuffix(r.URL.Path, exeName) || strings.HasSuffix(r.URL.Path, zipName) {
+				t.Errorf("%s: %s was downloaded before the signature held", name, r.URL.Path)
+			}
+		}
+	}
+}
+
+func TestFetchNeedsASigningKey(t *testing.T) {
+	d := &dlServer{checksums: goodChecksums()}
+	c := setup(t, d)
+	SigningKey = ""
+	if _, _, err := c.Fetch(context.Background(), release(c), t.TempDir(), nil); !errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("no key: err = %v", err)
+	}
+	if len(d.requests) != 0 {
+		t.Errorf("%d requests were made without a key", len(d.requests))
+	}
+	SigningKey = "not a key"
+	if _, _, err := c.Fetch(context.Background(), release(c), t.TempDir(), nil); !errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("bad key: err = %v", err)
+	}
+}
+
+func TestSignAndVerifyRoundTrip(t *testing.T) {
+	private, err := GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	priv, err := ParsePrivateKey(" " + private + "\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(goodChecksums())
+	if err := Verify(PublicKeyText(priv), data, Sign(priv, data)); err != nil {
+		t.Fatalf("own signature: %v", err)
+	}
+	if err := Verify(PublicKeyText(testKey), data, Sign(priv, data)); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("another key: %v", err)
+	}
+	for _, bad := range []string{"", "abc", strings.Repeat("A", 100)} {
+		if _, err := ParsePrivateKey(bad); err == nil {
+			t.Errorf("ParsePrivateKey(%q) accepted", bad)
+		}
 	}
 }

@@ -23,11 +23,11 @@ func fixture(t *testing.T, name string) []byte {
 func setup(t *testing.T, h http.Handler) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
-	oldRepo, oldInsecure := Repo, allowInsecure
-	Repo, allowInsecure = "example/wowify", true
+	oldRepo, oldInsecure, oldKey := Repo, allowInsecure, SigningKey
+	Repo, allowInsecure, SigningKey = "example/wowify", true, PublicKeyText(testKey)
 	t.Cleanup(func() {
 		srv.Close()
-		Repo, allowInsecure = oldRepo, oldInsecure
+		Repo, allowInsecure, SigningKey = oldRepo, oldInsecure, oldKey
 	})
 	return &Client{BaseURL: srv.URL}
 }

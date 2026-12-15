@@ -123,25 +123,31 @@ func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
 	return resp, nil
 }
 
-// Fetch downloads checksums.txt, the companion executable and the addon
-// archive for r into dir (which must exist), verifies both SHA-256 digests,
-// and returns the final paths. On any error every file it created is removed.
+// Fetch downloads checksums.txt and its signature, the companion executable
+// and the addon archive for r into dir (which must exist). The checksums are
+// used only once their signature by SigningKey holds; both files' SHA-256
+// digests are then checked against them. It returns the final paths. On any
+// error every file it created is removed.
 func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (exePath, zipPath string, err error) {
 	zipName, zipURL, zipOK := r.AddonAsset()
 	exeURL, exeOK := r.CompanionAsset()
-	sumsURL := r.Assets[checksumsAsset]
+	sumsURL, sigURL := r.Assets[checksumsAsset], r.Assets[signatureAsset]
 	switch {
+	case SigningKey == "":
+		return "", "", ErrNoSigningKey
 	case !exeOK:
 		return "", "", fmt.Errorf("the release has no %s", companionAsset)
 	case !zipOK:
 		return "", "", fmt.Errorf("the release has no %s", zipName)
 	case sumsURL == "":
 		return "", "", fmt.Errorf("the release has no %s", checksumsAsset)
+	case sigURL == "":
+		return "", "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
 	if err := safeName(zipName); err != nil {
 		return "", "", err
 	}
-	for _, u := range []string{exeURL, zipURL, sumsURL} {
+	for _, u := range []string{exeURL, zipURL, sumsURL, sigURL} {
 		if err := checkAssetURL(u); err != nil {
 			return "", "", err
 		}
@@ -160,7 +166,7 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 		}
 	}()
 
-	sums, err := c.fetchChecksums(ctx, sumsURL)
+	sums, err := c.fetchChecksums(ctx, sumsURL, sigURL)
 	if err != nil {
 		return "", "", err
 	}
@@ -194,20 +200,38 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	return exeFinal, zipFinal, nil
 }
 
-func (c *Client) fetchChecksums(ctx context.Context, url string) (map[string]string, error) {
+// fetchChecksums downloads checksums.txt and its signature and returns the
+// checksums, once the signature is found to be SigningKey's.
+func (c *Client) fetchChecksums(ctx context.Context, url, sigURL string) (map[string]string, error) {
+	data, err := c.fetchSmall(ctx, url, checksumsAsset, maxChecksumsText)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := c.fetchSmall(ctx, sigURL, signatureAsset, maxSignatureText)
+	if err != nil {
+		return nil, err
+	}
+	if err := Verify(SigningKey, data, string(sig)); err != nil {
+		return nil, err
+	}
+	return ParseChecksums(string(data))
+}
+
+// fetchSmall downloads a text asset of at most limit bytes.
+func (c *Client) fetchSmall(ctx context.Context, url, name string, limit int) ([]byte, error) {
 	resp, err := c.get(ctx, url)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumsText+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("downloading %s: %w", name, err)
 	}
-	if len(data) > maxChecksumsText {
-		return nil, errors.New("checksums.txt is larger than expected")
+	if len(data) > limit {
+		return nil, fmt.Errorf("%s is larger than expected", name)
 	}
-	return ParseChecksums(string(data))
+	return data, nil
 }
 
 // download streams url into path, checking size and digest. The caller removes
