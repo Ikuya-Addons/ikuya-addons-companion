@@ -229,7 +229,7 @@ func TestInstallCLISequence(t *testing.T) {
 	if ver != "2.0.0" || !fresh {
 		t.Fatalf("version %q fresh %v", ver, fresh)
 	}
-	r.wantEvents("Run:", "writeext", "Run:config extensions wowify.js", "Run:config extensions", "RunToEnd:backup apply")
+	r.wantEvents("Run:", "Run:path userdata", "writeext", "Run:config extensions wowify.js", "Run:config extensions", "RunToEnd:backup apply")
 	if read(t, r.exe()) != "EXE-NEW" {
 		t.Fatal("the program was not unpacked")
 	}
@@ -261,7 +261,7 @@ func TestInstallCLIWithMarketplace(t *testing.T) {
 	if _, _, err := InstallCLI(context.Background(), r.opts(), true); err != nil {
 		t.Fatal(err)
 	}
-	r.wantEvents("Run:", "writeext", "Run:config extensions wowify.js", "Run:config extensions",
+	r.wantEvents("Run:", "Run:path userdata", "writeext", "Run:config extensions wowify.js", "Run:config extensions",
 		"Run:path userdata",
 		"Run:config custom_apps spicetify-marketplace-",
 		"Run:config custom_apps marketplace",
@@ -292,10 +292,10 @@ func TestInstallCLIFailures(t *testing.T) {
 	}{
 		{"bare run exits non-zero", func(r *rig) { r.fail[""] = "first\nboom\n" }, StepSetup, []string{"first", "boom"}, 1},
 		{"bare run cannot start", func(r *rig) { r.startErr[""] = errors.New("C:\\secret\\place: not found") }, StepSetup, nil, 1},
-		{"extension file", func(r *rig) { r.extErr = errors.New("no folder") }, StepSetup, nil, 1},
-		{"config extensions", func(r *rig) { r.fail["config extensions wowify.js"] = "bad\n" }, StepSetup, []string{"bad"}, 2},
-		{"not registered afterwards", func(r *rig) { r.registered = "\x1b[33mwarning\x1b[0m refused\n" }, StepSetup, []string{"warning refused"}, 3},
-		{"backup apply", func(r *rig) { r.fail["backup apply"] = "no spotify\n"; r.fail["restore backup apply"] = "still no\n" }, StepApply, []string{"still no"}, 5},
+		{"extension file", func(r *rig) { r.extErr = errors.New("no folder") }, StepSetup, nil, 2},
+		{"config extensions", func(r *rig) { r.fail["config extensions wowify.js"] = "bad\n" }, StepSetup, []string{"bad"}, 3},
+		{"not registered afterwards", func(r *rig) { r.registered = "\x1b[33mwarning\x1b[0m refused\n" }, StepSetup, []string{"warning refused"}, 4},
+		{"backup apply", func(r *rig) { r.fail["backup apply"] = "no spotify\n"; r.fail["restore backup apply"] = "still no\n" }, StepApply, []string{"still no"}, 6},
 		{"download", func(r *rig) { r.badDigest = true }, StepDownload, nil, 0},
 		{"unpack", func(r *rig) { r.cliZip = []byte("not a zip") }, StepUnpack, nil, 0},
 	}
@@ -977,5 +977,69 @@ func TestUpdateRefusesAFolderThatIsNotTheOfficialOne(t *testing.T) {
 	}
 	if _, err := os.Stat(other); err == nil {
 		t.Fatal("unpacked into a folder that is not the official one")
+	}
+}
+
+func TestInstallCLICreatesTheExtensionsFolder(t *testing.T) {
+	r := newRig(t)
+	ext := filepath.Join(r.ud, "Extensions")
+	if _, err := os.Stat(ext); err == nil {
+		t.Fatal("setup: the folder is already there")
+	}
+	o := r.opts()
+	seen := false
+	o.WriteExtension = func() error {
+		fi, err := os.Stat(ext)
+		seen = err == nil && fi.IsDir()
+		return nil
+	}
+	if _, _, err := InstallCLI(context.Background(), o, false); err != nil {
+		t.Fatal(err)
+	}
+	if !seen {
+		t.Error("the Extensions folder did not exist when the extension was written")
+	}
+}
+
+func TestRegisterExtension(t *testing.T) {
+	for _, in := range []func(r *rig) Install{
+		func(r *rig) Install { return r.managed() },
+		func(r *rig) Install {
+			return Install{Kind: External, Exe: filepath.Join(r.local, "bin", "spicetify.exe"), Dir: filepath.Join(r.local, "bin")}
+		},
+	} {
+		r := newRig(t)
+		if err := RegisterExtension(context.Background(), r.opts(), in(r)); err != nil {
+			t.Fatal(err)
+		}
+		r.wantEvents("Run:path userdata", "writeext", "Run:config extensions wowify.js", "Run:config extensions", "RunToEnd:backup apply")
+		if _, err := os.Stat(filepath.Join(r.ud, "Extensions")); err != nil {
+			t.Error("the Extensions folder was not created")
+		}
+	}
+}
+
+func TestRegisterExtensionFailures(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(r *rig)
+		step  Step
+	}{
+		{"extension file", func(r *rig) { r.extErr = errors.New("no") }, StepSetup},
+		{"not registered afterwards", func(r *rig) { r.registered = "warning\n" }, StepSetup},
+		{"apply", func(r *rig) { r.fail["backup apply"] = "x\n"; r.fail["restore backup apply"] = "y\n" }, StepApply},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			c.setup(r)
+			je := asJobError(t, RegisterExtension(context.Background(), r.opts(), r.managed()))
+			if je.Step != c.step {
+				t.Fatalf("step %q, want %q", je.Step, c.step)
+			}
+		})
+	}
+	if err := RegisterExtension(context.Background(), newRig(t).opts(), Install{}); err == nil {
+		t.Error("registered into nothing")
 	}
 }

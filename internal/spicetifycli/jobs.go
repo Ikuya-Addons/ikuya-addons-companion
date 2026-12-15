@@ -264,23 +264,8 @@ func InstallCLI(ctx context.Context, o Options, marketplace bool) (version strin
 	if _, err := j.run(ctx, StepSetup, exe); err != nil {
 		return version, fresh, err
 	}
-	if o.WriteExtension == nil {
-		return version, fresh, stepErr(StepSetup, errors.New("no way to write the extension"))
-	}
-	if err := o.WriteExtension(); err != nil {
-		return version, fresh, stepErr(StepSetup, err)
-	}
-	if _, err := j.run(ctx, StepSetup, exe, "config", "extensions", extensionName); err != nil {
+	if err := j.registerExtension(ctx, exe); err != nil {
 		return version, fresh, err
-	}
-	// A refused config key still exits 0, so read the setting back.
-	out, err := j.run(ctx, StepSetup, exe, "config", "extensions")
-	if err != nil {
-		return version, fresh, err
-	}
-	if !listsExtension(out) {
-		return version, fresh, &JobError{Step: StepSetup, Lines: LastLines(out, errorLines),
-			Err: errors.New("the extension was not registered")}
 	}
 	if marketplace {
 		if err := j.installMarketplace(ctx, in); err != nil {
@@ -288,6 +273,51 @@ func InstallCLI(ctx context.Context, o Options, marketplace bool) (version strin
 		}
 	}
 	return version, fresh, j.apply(ctx, exe)
+}
+
+// registerExtension writes the WoWify extension into Spicetify's Extensions
+// folder (creating the folder when it is missing) and registers it. A refused
+// config key still exits 0, so the setting is read back.
+func (j *job) registerExtension(ctx context.Context, exe string) error {
+	j.enter(StepSetup)
+	if j.o.WriteExtension == nil {
+		return stepErr(StepSetup, errors.New("no way to write the extension"))
+	}
+	ud := j.userData(ctx, exe)
+	if ud == "" {
+		return stepErr(StepSetup, errors.New("Spicetify's user data folder is not known"))
+	}
+	if err := os.MkdirAll(filepath.Join(ud, "Extensions"), 0o755); err != nil {
+		return stepErr(StepSetup, err)
+	}
+	if err := j.o.WriteExtension(); err != nil {
+		return stepErr(StepSetup, err)
+	}
+	if _, err := j.run(ctx, StepSetup, exe, "config", "extensions", extensionName); err != nil {
+		return err
+	}
+	out, err := j.run(ctx, StepSetup, exe, "config", "extensions")
+	if err != nil {
+		return err
+	}
+	if !listsExtension(out) {
+		return &JobError{Step: StepSetup, Lines: LastLines(out, errorLines),
+			Err: errors.New("the extension was not registered")}
+	}
+	return nil
+}
+
+// RegisterExtension adds the WoWify extension to a Spicetify that is already
+// there, managed or external, and applies.
+func RegisterExtension(ctx context.Context, o Options, in Install) error {
+	j := newJob(o)
+	if in.Kind == None || in.Exe == "" {
+		return stepErr(StepSetup, errors.New("Spicetify was not found"))
+	}
+	if err := j.registerExtension(ctx, in.Exe); err != nil {
+		return err
+	}
+	return j.apply(ctx, in.Exe)
 }
 
 // UpdateCLI downloads the newest Spicetify over a managed install and

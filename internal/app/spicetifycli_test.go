@@ -36,6 +36,7 @@ type fakeCLI struct {
 	deleteArg      bool
 	notifiesAtJob  int
 	lastCtx        context.Context
+	fp             string        // what Fingerprint says; a test changes it to show the disk changed
 	locateReached  chan struct{} // when set, Locate tells it and waits for locateGate
 	locateGate     chan struct{}
 	notifies       func() int
@@ -67,6 +68,12 @@ func (c *fakeCLI) Locate() (string, string) {
 	defer c.mu.Unlock()
 	return c.kind, c.version
 }
+func (c *fakeCLI) Fingerprint() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fp
+}
+func (c *fakeCLI) Register(_ context.Context, p func(string)) error { return c.job("Register", p) }
 func (c *fakeCLI) SpotifyInstalled() bool {
 	c.rec("SpotifyInstalled")
 	c.mu.Lock()
@@ -156,6 +163,12 @@ type cliRig struct {
 // known to be paused and the Spotify app runs.
 func newCLIRig(t *testing.T, cfg config.Config, c *fakeCLI) *cliRig {
 	t.Helper()
+	return newCLIRigWith(t, cfg, c, nil)
+}
+
+// newCLIRigWith is newCLIRig with a chance to change the dependencies first.
+func newCLIRigWith(t *testing.T, cfg config.Config, c *fakeCLI, mod func(*Deps)) *cliRig {
+	t.Helper()
 	r := &cliRig{f: newFake(), c: c, link: &fakeLink{present: true, current: true, found: true}, known: true, running: true}
 	r.f.latest.Version = "1.0.0" // the companion itself is current: only Spicetify's notices are in play
 	c.notifies = func() int { r.f.mu.Lock(); defer r.f.mu.Unlock(); return len(r.f.notifies) }
@@ -164,6 +177,9 @@ func newCLIRig(t *testing.T, cfg config.Config, c *fakeCLI) *cliRig {
 	d.Spotify = r.link
 	d.PlayingKnown = func() (bool, bool) { r.mu.Lock(); defer r.mu.Unlock(); return r.playing, r.known }
 	d.SpotifyAppRunning = func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.running }
+	if mod != nil {
+		mod(&d)
+	}
 	r.a = New(d)
 	r.store = d.Store
 	r.a.Refresh()
@@ -1022,7 +1038,7 @@ func TestCLILatestFailureKeepsTheLastAnswerAndWaitsAnHour(t *testing.T) {
 	}
 }
 
-func TestCLIDiskIsNotReadByTheSnapshotAndIsThrottled(t *testing.T) {
+func TestCLIDiskIsNotReadByTheSnapshotAndSpicetifyIsRunOnlyWhenSomethingChanged(t *testing.T) {
 	c := managed()
 	r := newCLIRig(t, config.Config{}, c)
 	before := len(c.calls)
@@ -1032,22 +1048,58 @@ func TestCLIDiskIsNotReadByTheSnapshotAndIsThrottled(t *testing.T) {
 	if len(c.calls) != before {
 		t.Errorf("the snapshot ran %v", c.calls[before:])
 	}
-	r.a.Refresh()
-	r.advance(10 * time.Second)
-	r.a.Refresh()
-	if c.count("Locate") != 1 {
-		t.Errorf("read %d times within 30 s", c.count("Locate"))
+	// Nothing changes and no page is shown: an hour of ticks and refreshes
+	// never runs Spicetify again.
+	for range 60 {
+		r.advance(time.Minute)
+		r.a.Tick()
+		r.a.wait()
+		r.a.Refresh()
 	}
-	r.advance(25 * time.Second)
+	if c.count("Locate") != 1 || c.count("Registered") != 1 {
+		t.Errorf("Spicetify was run without a reason: %d Locate, %d Registered", c.count("Locate"), c.count("Registered"))
+	}
+	// The disk changes: it is read at the next refresh.
+	c.mu.Lock()
+	c.fp = "changed"
+	c.version = "2.46.9"
+	c.mu.Unlock()
+	r.a.Refresh()
+	if c.count("Locate") != 2 || r.cli().Version != "2.46.9" {
+		t.Errorf("a change was not noticed: %d reads, version %q", c.count("Locate"), r.cli().Version)
+	}
 	r.a.Refresh()
 	if c.count("Locate") != 2 {
-		t.Errorf("read %d times after 35 s", c.count("Locate"))
+		t.Error("read again without a change")
 	}
 	// A job's end reads at once.
 	_ = r.do("cliApply", nil)
 	r.a.wait()
 	if c.count("Locate") != 3 {
 		t.Errorf("not read after a job: %d", c.count("Locate"))
+	}
+}
+
+func TestCLIPageShownReadsAtMostOncePerMinute(t *testing.T) {
+	c := managed()
+	r := newCLIRig(t, config.Config{}, c)
+	_ = r.do("showPage", "tools")
+	r.a.wait()
+	if c.count("Locate") != 1 {
+		t.Fatalf("read %d times within a minute of the last read", c.count("Locate"))
+	}
+	r.advance(time.Minute)
+	_ = r.do("showPage", "settings")
+	r.a.wait()
+	if c.count("Locate") != 2 {
+		t.Errorf("not read after a minute: %d", c.count("Locate"))
+	}
+	_ = r.do("showPage", "updates")
+	r.advance(time.Hour)
+	r.a.wait()
+	r.a.Refresh()
+	if c.count("Locate") != 2 {
+		t.Errorf("the updates page read it: %d", c.count("Locate"))
 	}
 }
 
@@ -1071,7 +1123,7 @@ func TestCLISnapshotShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"state":"installed","version":"2.46.1","latest":"","external":false,"step":"","error":"","lines":[],"canRemoveFolders":false,"marketplace":false}`
+	want := `{"state":"installed","version":"2.46.1","latest":"","external":false,"step":"","error":"","lines":[],"canRemoveFolders":false,"marketplace":false,"registered":true}`
 	if string(b) != want {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}
@@ -1346,5 +1398,189 @@ func TestCLICloseBeforeAnyJobStillEndsTheContext(t *testing.T) {
 	}
 	if c.count("Apply") != 0 {
 		t.Error("Apply ran after Close")
+	}
+}
+
+func TestCLILatestIsAskedOnlyOfThoseItConcerns(t *testing.T) {
+	c := &fakeCLI{spotify: true, latest: "2.46.7"} // no Spicetify
+	r := newCLIRig(t, config.Config{}, c)
+	r.f.latest.Version = "2.0.0"
+	_ = r.do("checkUpdate", nil) // the daily release check
+	r.a.wait()
+	for range 3 {
+		r.advance(2 * time.Hour)
+		_ = r.do("showPage", "settings")
+		r.tick()
+	}
+	if c.count("Latest") != 0 {
+		t.Fatalf("asked %d times although no Spicetify is installed and Tools was never shown", c.count("Latest"))
+	}
+	_ = r.do("showPage", "tools")
+	r.a.wait()
+	if c.count("Latest") != 1 {
+		t.Errorf("not asked when Tools was shown: %d", c.count("Latest"))
+	}
+}
+
+func TestCLIRegisterAddsTheExtensionToAnInstalledSpicetify(t *testing.T) {
+	for _, kind := range []string{"managed", "external"} {
+		c := &fakeCLI{kind: kind, version: "2.46.1", spotify: true, registered: false}
+		c.gate, c.atGate = make(chan struct{}), make(chan struct{}, 1)
+		r := newCLIRig(t, config.Config{SpicetifySeenConnected: true}, c)
+		if v := r.cli(); v.State != "installed" || v.Registered {
+			t.Fatalf("%s before: %+v", kind, v)
+		}
+		if err := r.do("cliRegister", nil); err != nil {
+			t.Fatal(err)
+		}
+		<-c.atGate
+		c.mu.Lock()
+		c.registered = true // what the job did
+		c.mu.Unlock()
+		close(c.gate)
+		r.a.wait()
+		if v := r.cli(); v.State != "installed" || !v.Registered {
+			t.Errorf("%s after: %+v", kind, v)
+		}
+		if c.count("Register") != 1 || r.store.Get().SpicetifySeenConnected {
+			t.Errorf("%s: calls %v, seen-connected %v", kind, c.calls, r.store.Get().SpicetifySeenConnected)
+		}
+	}
+	none := newCLIRig(t, config.Config{}, &fakeCLI{spotify: true})
+	if err := none.do("cliRegister", nil); err == nil {
+		t.Error("registered into nothing")
+	}
+}
+
+func TestCLITryAgainIsDecidedFromWhatIsOnDiskNow(t *testing.T) {
+	fail := func(step spicetifycli.Step) error {
+		return &spicetifycli.JobError{Step: step, Err: errors.New("x")}
+	}
+	cases := []struct {
+		name  string
+		start *fakeCLI
+		first string // the job that fails
+		arg   any
+		step  spicetifycli.Step
+		after func(c *fakeCLI) // the disk after the failure
+		want  string           // the job Try again runs ("" for none)
+	}{
+		{"install failed before anything was unpacked", &fakeCLI{spotify: true}, "cliInstall", map[string]bool{"marketplace": true}, spicetifycli.StepDownload,
+			func(c *fakeCLI) {}, "Install"},
+		{"install failed after unpacking, not registered", &fakeCLI{spotify: true}, "cliInstall", nil, spicetifycli.StepSetup,
+			func(c *fakeCLI) { c.kind, c.version, c.registered, c.fp = "managed", "2.46.7", false, "a" }, "Register"},
+		{"install failed at apply", &fakeCLI{spotify: true}, "cliInstall", nil, spicetifycli.StepApply,
+			func(c *fakeCLI) { c.kind, c.version, c.registered, c.fp = "managed", "2.46.7", true, "a" }, "Apply"},
+		{"install failed at Marketplace", &fakeCLI{spotify: true}, "cliInstall", map[string]bool{"marketplace": true}, spicetifycli.StepMarketplace,
+			func(c *fakeCLI) { c.kind, c.version, c.registered, c.fp = "managed", "2.46.7", true, "a" }, "Marketplace"},
+		{"update failed at apply, nothing newer left", managed(), "cliUpdate", nil, spicetifycli.StepApply,
+			func(c *fakeCLI) { c.version, c.fp = "2.46.7", "a" }, "Apply"},
+		{"update failed at download", managed(), "cliUpdate", nil, spicetifycli.StepDownload,
+			func(c *fakeCLI) {}, "Update"},
+		{"apply failed", managed(), "cliApply", nil, spicetifycli.StepApply, func(c *fakeCLI) {}, "Apply"},
+		{"Marketplace failed", managed(), "cliMarketplace", nil, spicetifycli.StepMarketplace, func(c *fakeCLI) {}, "Marketplace"},
+		{"register failed", &fakeCLI{kind: "external", version: "2.46.1", spotify: true}, "cliRegister", nil, spicetifycli.StepSetup,
+			func(c *fakeCLI) {}, "Register"},
+		{"remove failed", managed(), "cliRemove", nil, spicetifycli.StepRestore, func(c *fakeCLI) {}, "Remove"},
+		{"remove failed but the program is gone", managed(), "cliRemove", nil, spicetifycli.StepDelete,
+			func(c *fakeCLI) { c.kind, c.version, c.registered, c.fp = "", "", false, "a" }, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.start
+			r := newCLIRig(t, config.Config{}, c)
+			r.learnLatest(t, "2.46.7")
+			c.mu.Lock()
+			c.err = fail(tc.step)
+			c.mu.Unlock()
+			if err := r.do(tc.first, tc.arg); err != nil {
+				t.Fatal(err)
+			}
+			r.a.wait()
+			c.mu.Lock()
+			c.err = nil
+			tc.after(c)
+			c.calls = nil
+			c.mu.Unlock()
+			r.a.Refresh()
+			if r.state() != "failed" {
+				t.Fatalf("state %q after the failure", r.state())
+			}
+			if err := r.do("cliRetry", nil); err != nil {
+				t.Fatalf("Try again was refused: %v", err)
+			}
+			r.a.wait()
+			var ran []string
+			for _, call := range c.calls {
+				if call != "Locate" && call != "Registered" && call != "SpotifyInstalled" && call != "Latest" {
+					ran = append(ran, call)
+				}
+			}
+			if tc.want == "" {
+				if len(ran) != 0 || r.state() == "failed" {
+					t.Errorf("ran %v, state %q", ran, r.state())
+				}
+				return
+			}
+			if len(ran) != 1 || ran[0] != tc.want {
+				t.Errorf("ran %v, want %s", ran, tc.want)
+			}
+			if tc.want == "Install" && !c.marketplaceArg {
+				t.Error("the Marketplace choice was lost")
+			}
+		})
+	}
+}
+
+func TestCLIAFreshInstallThatFailedLaterIsStillRemembered(t *testing.T) {
+	c := &fakeCLI{spotify: true, fresh: true, err: &spicetifycli.JobError{Step: spicetifycli.StepApply, Err: errors.New("x")}}
+	r := newCLIRig(t, config.Config{}, c)
+	c.mu.Lock()
+	c.kind, c.version, c.registered = "managed", "2.46.7", true // it was unpacked
+	c.mu.Unlock()
+	_ = r.do("cliInstall", nil)
+	r.a.wait()
+	if !r.store.Get().SpicetifyByWoWify {
+		t.Error("a folder WoWify made was not remembered")
+	}
+	// Nothing was unpacked: nothing to remember.
+	c2 := &fakeCLI{spotify: true, fresh: true, err: &spicetifycli.JobError{Step: spicetifycli.StepDownload, Err: errors.New("x")}}
+	r2 := newCLIRig(t, config.Config{}, c2)
+	_ = r2.do("cliInstall", nil)
+	r2.a.wait()
+	if r2.store.Get().SpicetifyByWoWify {
+		t.Error("remembered an install that never happened")
+	}
+}
+
+func TestCLIDirectConnectionStaysOutOfAJobsWay(t *testing.T) {
+	c := managed()
+	c.gate, c.atGate = make(chan struct{}), make(chan struct{}, 1)
+	var link *fakeDirect
+	r := newCLIRigWith(t, config.Config{SpotifyDirect: true}, c, func(d *Deps) {
+		link = &fakeDirect{state: "needsReopen", stray: true}
+		d.Direct = link
+		d.Playing = func() bool { return false }
+	})
+	r.advance(time.Minute)
+	if err := r.do("cliApply", nil); err != nil {
+		t.Fatal(err)
+	}
+	<-c.atGate
+	r.a.Tick() // starts nothing, so there is nothing to wait for
+	if link.count("Stray") != 0 || link.count("Open") != 0 {
+		t.Fatalf("the direct connection acted during a job: %v", link.calls)
+	}
+	close(c.gate)
+	r.a.wait()
+	r.advance(59 * time.Second)
+	r.tick()
+	if link.count("Open") != 0 {
+		t.Fatalf("reopened %d s after the job", 59)
+	}
+	r.advance(2 * time.Second)
+	r.tick()
+	if link.count("Open") != 1 {
+		t.Errorf("did not reopen after the quiet time: %v", link.calls)
 	}
 }

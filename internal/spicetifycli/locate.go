@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -48,7 +47,7 @@ func OfficialDir() (string, bool) {
 
 // Locate finds Spicetify: the official folder first, then PATH.
 func Locate() Install {
-	return locateIn(os.Getenv("LOCALAPPDATA"), exec.LookPath)
+	return locateIn(os.Getenv("LOCALAPPDATA"), os.Getenv("PATH"))
 }
 
 func isFile(p string) bool {
@@ -56,20 +55,33 @@ func isFile(p string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-func locateIn(localAppData string, lookPath func(string) (string, error)) Install {
+func locateIn(localAppData, pathEnv string) Install {
 	if localAppData != "" {
 		dir := filepath.Join(localAppData, "spicetify")
 		if exe := filepath.Join(dir, exeName); isFile(exe) {
 			return Install{Kind: Managed, Exe: exe, Dir: dir}
 		}
 	}
-	if p, err := lookPath("spicetify"); err == nil && p != "" && !errors.Is(err, exec.ErrDot) {
-		if abs, aerr := filepath.Abs(p); aerr == nil {
-			p = abs
-		}
+	if p := findOnPath(pathEnv); p != "" {
 		return Install{Kind: External, Exe: p, Dir: filepath.Dir(p)}
 	}
 	return Install{}
+}
+
+// findOnPath looks for a regular file named exactly spicetify.exe in the
+// absolute folders of a PATH-style list. Nothing else is taken for Spicetify:
+// not a .cmd or .bat shim, which would be run through a shell, and not a
+// relative folder, which would depend on the working directory.
+func findOnPath(pathEnv string) string {
+	for _, dir := range filepath.SplitList(pathEnv) {
+		if dir = strings.Trim(dir, `"`); dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		if p := filepath.Join(dir, exeName); isFile(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)

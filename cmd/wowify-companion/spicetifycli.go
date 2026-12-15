@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/app"
@@ -89,6 +91,42 @@ func (c *spicetifyCLI) Registered() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), readWait)
 	defer cancel()
 	return spicetifycli.Registered(ctx, c.runner, in.Exe)
+}
+
+// Fingerprint looks only at the disk, never runs a program: which Spicetify
+// is found, its program's size and time, Spicetify's configuration file, the
+// WoWify extension file and whether a Spotify is installed. It changes when
+// Spicetify is installed, updated, removed or reconfigured by another tool.
+func (c *spicetifyCLI) Fingerprint() string {
+	in := spicetifycli.Locate()
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%s|", in.Kind, in.Exe)
+	stat := func(p string) {
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%d@%d|", fi.Size(), fi.ModTime().UnixNano())
+		} else {
+			b.WriteString("-|")
+		}
+	}
+	if in.Kind != spicetifycli.None {
+		stat(in.Exe)
+	}
+	root := os.Getenv("SPICETIFY_CONFIG")
+	if root == "" {
+		root = filepath.Join(os.Getenv("APPDATA"), "spicetify")
+	}
+	stat(filepath.Join(root, "config-xpui.ini"))
+	stat(filepath.Join(root, "Extensions", "wowify.js"))
+	fmt.Fprintf(&b, "%v", spicetifycli.SpotifyInstalled())
+	return b.String()
+}
+
+func (c *spicetifyCLI) Register(ctx context.Context, progress func(string)) error {
+	in, err := c.located()
+	if err != nil {
+		return err
+	}
+	return spicetifycli.RegisterExtension(ctx, c.options(progress), in)
 }
 
 func (c *spicetifyCLI) Latest(ctx context.Context) (string, error) {

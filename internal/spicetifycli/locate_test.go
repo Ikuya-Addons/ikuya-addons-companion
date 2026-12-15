@@ -1,7 +1,6 @@
 package spicetifycli
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,13 +17,13 @@ func touch(t *testing.T, p string) {
 }
 
 func TestLocateIn(t *testing.T) {
-	missing := func(string) (string, error) { return "", errors.New("not found") }
-
 	t.Run("managed", func(t *testing.T) {
 		local := t.TempDir()
 		exe := filepath.Join(local, "spicetify", "spicetify.exe")
 		touch(t, exe)
-		got := locateIn(local, func(string) (string, error) { return `C:\elsewhere\spicetify.exe`, nil })
+		other := t.TempDir()
+		touch(t, filepath.Join(other, "spicetify.exe"))
+		got := locateIn(local, other)
 		want := Install{Kind: Managed, Exe: exe, Dir: filepath.Join(local, "spicetify")}
 		if got != want {
 			t.Fatalf("got %+v, want %+v", got, want)
@@ -32,16 +31,42 @@ func TestLocateIn(t *testing.T) {
 	})
 	t.Run("external", func(t *testing.T) {
 		local := t.TempDir()
-		path := filepath.Join(t.TempDir(), "bin", "spicetify.exe")
+		bin := filepath.Join(t.TempDir(), "bin")
+		path := filepath.Join(bin, "spicetify.exe")
 		touch(t, path)
-		got := locateIn(local, func(string) (string, error) { return path, nil })
-		want := Install{Kind: External, Exe: path, Dir: filepath.Dir(path)}
+		got := locateIn(local, filepath.Join(t.TempDir(), "nothing")+string(os.PathListSeparator)+bin)
+		want := Install{Kind: External, Exe: path, Dir: bin}
 		if got != want {
 			t.Fatalf("got %+v, want %+v", got, want)
 		}
 	})
+	t.Run("a shim earlier on the path is not Spicetify", func(t *testing.T) {
+		local := t.TempDir()
+		shims, bin := t.TempDir(), t.TempDir()
+		for _, n := range []string{"spicetify.cmd", "spicetify.bat", "spicetify.com", "spicetify.exe.txt", "spicetify"} {
+			touch(t, filepath.Join(shims, n))
+		}
+		touch(t, filepath.Join(bin, "spicetify.exe"))
+		got := locateIn(local, shims+string(os.PathListSeparator)+bin)
+		if got.Kind != External || got.Exe != filepath.Join(bin, "spicetify.exe") {
+			t.Fatalf("got %+v", got)
+		}
+		if got := locateIn(local, shims); got.Kind != None {
+			t.Fatalf("a shim alone was taken for Spicetify: %+v", got)
+		}
+	})
+	t.Run("relative folders and folders named spicetify.exe are skipped", func(t *testing.T) {
+		local := t.TempDir()
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "spicetify.exe"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := locateIn(local, "."+string(os.PathListSeparator)+"bin"+string(os.PathListSeparator)+dir); got.Kind != None {
+			t.Fatalf("got %+v", got)
+		}
+	})
 	t.Run("none", func(t *testing.T) {
-		if got := locateIn(t.TempDir(), missing); got != (Install{Kind: None}) {
+		if got := locateIn(t.TempDir(), ""); got != (Install{Kind: None}) {
 			t.Fatalf("got %+v", got)
 		}
 	})
@@ -50,12 +75,12 @@ func TestLocateIn(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(local, "spicetify", "spicetify.exe"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got := locateIn(local, missing); got.Kind != None {
+		if got := locateIn(local, ""); got.Kind != None {
 			t.Fatalf("got %+v", got)
 		}
 	})
 	t.Run("empty local app data", func(t *testing.T) {
-		if got := locateIn("", missing); got.Kind != None {
+		if got := locateIn("", ""); got.Kind != None {
 			t.Fatalf("got %+v", got)
 		}
 	})

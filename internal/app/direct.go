@@ -243,7 +243,9 @@ func (a *App) directTickLocked(now time.Time, cfg config.Config, state string) (
 	if a.d.Direct == nil || !cfg.SpotifyDirect {
 		return false, false
 	}
-	if cfg.DirectAutoReopen() && a.directOpening == 0 && !a.directChecking &&
+	// While Spicetify is being changed, and for a while after, it restarts Spotify
+	// by itself: the reopening waits.
+	if cfg.DirectAutoReopen() && a.directOpening == 0 && !a.directChecking && !a.cliQuietLocked(now) &&
 		!now.Before(a.directCheckAt) && !now.Before(a.directRetryAt) {
 		a.directChecking = true
 		a.directCheckAt = now.Add(directCheckEvery)
@@ -261,7 +263,10 @@ func (a *App) checkDirect() {
 		a.mu.Unlock()
 	}()
 	l := a.d.Direct
-	if !l.Stray() {
+	a.mu.Lock()
+	quiet := a.cliQuietLocked(a.d.Now())
+	a.mu.Unlock()
+	if quiet || !l.Stray() {
 		return
 	}
 	if a.d.Playing != nil && a.d.Playing() {
@@ -274,4 +279,10 @@ func (a *App) checkDirect() {
 	a.directOpening++
 	a.mu.Unlock()
 	a.openNow()
+}
+
+// cliQuietLocked reports whether a Spicetify job runs or has just ended; the
+// direct connection does not act on Spotify then. mu is held.
+func (a *App) cliQuietLocked(now time.Time) bool {
+	return a.cli.job || now.Before(a.cli.quietUntil)
 }

@@ -311,17 +311,17 @@ func (a *App) refreshWith(cli bool) {
 		present, current = l.Installed()
 	}
 	now := a.d.Now()
-	var kind, ver string
-	var haveApp, reg, read, running bool
+	var rd cliRead
+	var running bool
 	if cli && a.d.CLI != nil {
-		kind, ver, haveApp, reg, read = a.readCLI(now)
+		rd = a.readCLI(now)
 		running = a.d.SpotifyAppRunning != nil && a.d.SpotifyAppRunning()
 	}
 	a.mu.Lock()
-	if read {
+	if rd.read {
 		c := &a.cli
-		c.known, c.forceRead, c.readAt = true, false, now
-		c.kind, c.version, c.spotifyApp, c.registered = kind, ver, haveApp, reg
+		c.known, c.forceRead, c.pageRead, c.readAt, c.fp = true, false, false, now, rd.fp
+		c.kind, c.version, c.spotifyApp, c.registered = rd.kind, rd.version, rd.spotifyApp, rd.registered
 	}
 	if cli && a.d.CLI != nil {
 		a.cli.spotRunning = running
@@ -565,7 +565,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return err
 	case "setSpicetify", "installExtension", "removeExtension", "forgetExtension":
 		return a.doSpotify(action, arg)
-	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRetry":
+	case "cliInstall", "cliUpdate", "cliApply", "cliMarketplace", "cliRemove", "cliRegister", "cliRetry":
 		return a.doCLI(action, arg)
 	case "setNotifications":
 		return a.setNotifications(arg)
@@ -601,8 +601,14 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		a.page = p
 		a.upd.needsConfirm = false
 		a.mu.Unlock()
-		if p == "settings" || p == "tools" {
-			a.cliCheckLatest() // the pages that show what Spicetify has
+		if (p == "settings" || p == "tools") && a.d.CLI != nil {
+			// The pages that show what Spicetify has: look at it again, but not more
+			// than once a minute, and ask for its newest release.
+			a.mu.Lock()
+			a.cli.pageRead = true
+			a.mu.Unlock()
+			a.spawn(a.refresh)
+			a.cliCheckLatest(p == "tools")
 		}
 		return nil
 	case "openLog":
