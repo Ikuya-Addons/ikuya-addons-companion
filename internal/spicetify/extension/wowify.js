@@ -4,12 +4,12 @@
 // companion app can read the Windows media session, which works without this
 // file. This extension adds what Windows does not expose: liking the current
 // track, listing the upcoming queue and editing it, setting Spotify's volume,
-// and browsing and starting your playlists and albums.
+// browsing and starting your playlists and albums, and searching Spotify.
 //
 // What it does
 //   - Connects to the WoWify companion on this PC, only to ws://127.0.0.1:<port>
-//     (ports 47611 to 47615). Its only other network request is reading
-//     playlist covers, below.
+//     (ports 47611 to 47615). Its only other network requests are reading
+//     playlist covers and searching Spotify, below.
 //   - Sends the current track (title, artist, album), play state, position,
 //     shuffle, repeat, whether it is liked, and the next 20 queued tracks
 //     (title, artist, length), and the address of the playing track and of
@@ -20,12 +20,22 @@
 //   - Reads playlist cover pictures from Spotify's own image servers (hosts
 //     ending in .scdn.co or .spotifycdn.com) and nowhere else, only for
 //     playlists it has listed, and shrinks them to 128 x 128 pixels.
+//   - Searches Spotify only when you search from the game: the text you typed
+//     there is looked up through Spotify's own search (Spotify's client asking
+//     Spotify, as it does for your library), and the matching songs, artists,
+//     albums and playlists (names, first artist or owner, song length, and
+//     their Spotify addresses) are sent back, at most 25 rows. The same goes for
+//     opening an artist: their top songs and albums. The text is used for that
+//     one request and kept nowhere. Covers of the results are read like
+//     playlist covers, from Spotify's image servers only.
 //   - Sends Spotify's volume (0 to 100) and the address of each upcoming
 //     queued song, so the game can show the volume and name a song to edit.
-//   - Runs exactly fifteen commands the companion can ask for: play, pause,
+//   - Runs exactly seventeen commands the companion can ask for: play, pause,
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
-//     of a listed playlist or album), playList (start a listed playlist
-//     or album), cover (a listed playlist's picture), playTrack (start one
+//     of a playlist or album the game was shown), playList (start such a
+//     playlist or album), cover (the picture of a listed playlist or of a
+//     search result), search (look up what you typed in the game), artist
+//     (an artist's top songs and albums), playTrack (start one
 //     track by address, then seek into it; answered at once, finished in the
 //     background), queueTrack (add one track to the queue), setVolume (set
 //     Spotify's volume) and queueEdit (remove, play now, move or clear queued
@@ -106,6 +116,7 @@
         queueTrack: !!c.queueTrack,
         volume: false,
         queueEdit: !!c.queueEdit,
+        search: !!c.search,
       },
     };
     // The volume is offered only together with a level: a state that says
@@ -561,12 +572,23 @@
     return typeof v === "number" && Number.isInteger(v) ? v : NaN;
   }
 
+  // The address of an album or a playlist as Spotify writes it: 22 letters or
+  // digits after the kind. Search results are opened and played by such an
+  // address, so it is accepted for tracks and playList without being in the
+  // library.
+  function listUri(v) {
+    return typeof v === "string" && /^spotify:(album|playlist):[A-Za-z0-9]{22}$/.test(v) ? v : "";
+  }
+
   // Checks a tracks/playList argument against the last library that was sent.
+  // The library's own addresses (Liked Songs included) are accepted as they
+  // are listed; otherwise only a well-formed album or playlist address is, and
+  // never for a cover.
   // Returns {ok:true, uri, offset, limit, index} or {ok:false, error}.
   function validateListArg(name, arg, libraryItems) {
     if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
     const known = (libraryItems || []).some(function (it) { return it.uri === arg.uri; });
-    if (!known) return { ok: false, error: "unknown list" };
+    if (!known && !(name !== "cover" && listUri(arg.uri))) return { ok: false, error: "unknown list" };
     if (name === "cover") {
       const item = (libraryItems || []).find(function (it) { return it.uri === arg.uri; });
       if (!item.art) return { ok: false, error: "no cover" };
@@ -581,6 +603,273 @@
     const index = wholeArg(arg.index, -1);
     if (Number.isNaN(index)) return { ok: false, error: "bad argument" };
     return { ok: true, uri: arg.uri, index: index >= 0 ? index : -1 };
+  }
+
+  // ---- Search helpers ----
+  // Nothing here runs unless the companion sends a search or artist request
+  // (the user searched from the game). The Spotify answer shapes are not
+  // verified against a live client, so every reader is tolerant: a field
+  // that is missing is left out, a row without an address or a name is
+  // skipped, and both the GraphQL and the Web API shape are read.
+
+  const SEARCH_QUERY_BYTES = 58; // the longest query that fits one link frame
+  // The sections of a search, in order, with how many rows each may have.
+  const SEARCH_CAPS = [["song", 10], ["artist", 5], ["album", 5], ["playlist", 5]];
+  const ARTIST_CAPS = [["song", 10], ["album", 10]];
+  const MAX_SEARCH_ITEMS = 60;
+  const MAX_SEARCH_BYTES = 60000;
+  const KEEP_SEARCH_COVERS = 2; // the companion keeps the current result set and the one before
+  const ENTITY_TYPE = { song: "track", artist: "artist", album: "album", playlist: "playlist" };
+
+  // The address of a result of this kind (song, artist, album, playlist) when
+  // it is one: "spotify:<type>:" and 22 ASCII letters or digits. Else "".
+  function entityUri(kind, v) {
+    const type = ENTITY_TYPE[kind];
+    if (!type || typeof v !== "string") return "";
+    const prefix = "spotify:" + type + ":";
+    return v.indexOf(prefix) === 0 && /^[A-Za-z0-9]{22}$/.test(v.slice(prefix.length)) ? v : "";
+  }
+
+  // The object that holds a result's fields. GraphQL wraps them as
+  // {item: {data}} (songs) or {data} (the rest); the Web API does not wrap.
+  function entityData(e) {
+    if (!e || typeof e !== "object") return null;
+    const inner = e.item && typeof e.item === "object" ? e.item : e;
+    const d = inner.data && typeof inner.data === "object" ? inner.data : inner;
+    return d && typeof d === "object" ? d : null;
+  }
+
+  // The picture to use from a list of {url, width, height}: the smallest one at
+  // least COVER_SIZE wide, else the widest, else the first that has an address.
+  function bestSource(list) {
+    if (!Array.isArray(list)) return null;
+    const usable = list.filter(function (s) { return s && typeof s.url === "string" && s.url !== ""; });
+    if (usable.length === 0) return null;
+    const sized = usable.filter(function (s) { return ms(s.width) > 0; });
+    const wide = sized.filter(function (s) { return ms(s.width) >= COVER_SIZE; })
+      .sort(function (a, b) { return ms(a.width) - ms(b.width); });
+    if (wide.length) return wide[0];
+    if (sized.length) return sized.sort(function (a, b) { return ms(b.width) - ms(a.width); })[0];
+    return usable.find(function (s) { return s.label === "standard"; }) || usable[0];
+  }
+
+  // The https address of a result's picture, from whichever field it has:
+  // images [{url}] (Web API), images.items[].sources, coverArt.sources,
+  // visuals.avatarImage.sources (GraphQL), or the album a song belongs to.
+  // Null when there is none on an allowed image host.
+  function resultCover(d) {
+    const lists = [];
+    const add = function (v) {
+      if (Array.isArray(v)) lists.push(v);
+      else if (v && Array.isArray(v.sources)) lists.push(v.sources);
+    };
+    add(d.images);
+    if (d.images && Array.isArray(d.images.items)) d.images.items.forEach(add);
+    add(d.coverArt);
+    add(d.visuals && d.visuals.avatarImage);
+    const album = d.albumOfTrack || d.album;
+    if (album && typeof album === "object") {
+      add(album.coverArt);
+      add(album.images);
+    }
+    for (const l of lists) {
+      const s = bestSource(l);
+      const u = s ? imageUrl(s.url) : null;
+      if (u) return u;
+    }
+    return null;
+  }
+
+  function personName(p) {
+    return p ? text(p.name || p.display_name || (p.profile && p.profile.name)) : "";
+  }
+
+  // A song's length in whole seconds.
+  function seconds(d) {
+    const dur = d.duration;
+    let v;
+    if (dur && typeof dur === "object") v = dur.totalMilliseconds !== undefined ? dur.totalMilliseconds : dur.milliseconds;
+    else v = d.duration_ms !== undefined ? d.duration_ms : d.durationMs;
+    return Math.round(ms(v) / 1000);
+  }
+
+  // One raw result of this kind to {kind, name, sub, count, uri, cover?}, or
+  // null when it has no usable address or name. fallbackArtist stands in
+  // when a song or an album names no artist (an artist's own page).
+  function readResult(kind, raw, fallbackArtist) {
+    const d = entityData(raw);
+    if (!d) return null;
+    const uri = entityUri(kind, d.uri);
+    const name = text(kind === "artist" ? (d.profile && d.profile.name) || d.name : d.name);
+    if (!uri || !name) return null;
+    const r = { kind: kind, name: name, sub: "", count: 0, uri: uri };
+    if (kind === "song") {
+      r.sub = firstArtist(d) || text(fallbackArtist);
+      r.count = seconds(d);
+    } else if (kind === "album") {
+      r.sub = firstArtist(d) || text(fallbackArtist);
+    } else if (kind === "playlist") {
+      r.sub = personName(d.ownerV2 && d.ownerV2.data) || personName(d.owner);
+    }
+    const cover = resultCover(d);
+    if (cover) r.cover = cover;
+    return r;
+  }
+
+  // The results of a search as {song, artist, album, playlist}: each a list of
+  // raw rows or null when the answer has no such section; null when it has
+  // none at all. GraphQL: data.searchV2 {tracksV2, artists, albumsV2,
+  // playlists}, each {items}. Web API: {tracks, artists, albums, playlists},
+  // each {items}.
+  function searchSections(resp) {
+    if (!resp || typeof resp !== "object") return null;
+    const root = (resp.data && resp.data.searchV2) || resp.searchV2 || resp.data || resp;
+    if (!root || typeof root !== "object") return null;
+    const rows = function (keys) {
+      for (const k of keys) {
+        const b = root[k];
+        if (b && Array.isArray(b.items)) return b.items;
+        if (Array.isArray(b)) return b;
+      }
+      return null;
+    };
+    const s = { song: rows(["tracksV2", "tracks"]), artist: rows(["artists"]), album: rows(["albumsV2", "albums"]), playlist: rows(["playlists"]) };
+    return s.song || s.artist || s.album || s.playlist ? s : null;
+  }
+
+  // The wire items and the cover addresses of a set of sections, in the order
+  // of caps. Rows are clipped like the library's; a row that cannot be read is
+  // skipped (positions are only ever the ones sent). The covers {uri: address}
+  // are for the extension alone: only art and ck go to the companion.
+  // Returns {items, covers}.
+  function assembleSearch(sections, caps, fallbackArtist) {
+    const all = [];
+    const seen = {};
+    for (const pair of caps) {
+      const kind = pair[0];
+      let n = 0;
+      for (const raw of (sections && sections[kind]) || []) {
+        if (n >= pair[1]) break;
+        const r = readResult(kind, raw, fallbackArtist);
+        if (!r || seen[r.uri]) continue;
+        seen[r.uri] = true;
+        all.push(r);
+        n++;
+      }
+    }
+    const items = [];
+    let size = byteLen(JSON.stringify({ type: "search", id: Number.MAX_SAFE_INTEGER, items: [] }));
+    for (const it of all) {
+      if (items.length >= MAX_SEARCH_ITEMS) break;
+      const clipped = {
+        kind: it.kind,
+        name: clipBytes(it.name, NAME_BYTES),
+        sub: clipBytes(it.sub, SUB_BYTES),
+        count: ms(it.count),
+        uri: it.uri,
+      };
+      if (it.cover) {
+        clipped.art = true;
+        clipped.ck = coverKey(it.cover);
+      }
+      const add = byteLen(JSON.stringify(clipped)) + (items.length ? 1 : 0);
+      if (size + add >= MAX_SEARCH_BYTES) break;
+      size += add;
+      items.push(clipped);
+    }
+    return { items: items, covers: coverMap(all, items) };
+  }
+
+  // A search answer of either shape to {items, covers}; null when it has no
+  // recognisable section.
+  function parseSearchResponse(resp) {
+    const sections = searchSections(resp);
+    return sections ? assembleSearch(sections, SEARCH_CAPS, "") : null;
+  }
+
+  // An artist's page as {song, album, name}: GraphQL data.artistUnion
+  // {profile.name, discography {topTracks.items[].track, popularReleasesAlbums.items,
+  // albums.items[].releases.items}}; or the Web API pair merged by the caller
+  // into {tracks: [...], albums: {items}}. Null when neither is there.
+  function artistSections(resp) {
+    if (!resp || typeof resp !== "object") return null;
+    const u = (resp.data && resp.data.artistUnion) || resp.artistUnion;
+    if (u && typeof u === "object") {
+      const disc = u.discography && typeof u.discography === "object" ? u.discography : {};
+      const itemsOf = function (b) { return b && Array.isArray(b.items) ? b.items : []; };
+      const songs = itemsOf(disc.topTracks).map(function (e) { return e && e.track ? e.track : e; });
+      const albums = itemsOf(disc.popularReleasesAlbums);
+      for (const g of itemsOf(disc.albums)) {
+        const rel = g && g.releases && Array.isArray(g.releases.items) ? g.releases.items[0] : g;
+        albums.push(rel);
+      }
+      return { song: songs, album: albums, name: personName(u.profile) };
+    }
+    const tracks = Array.isArray(resp.tracks) ? resp.tracks : resp.tracks && Array.isArray(resp.tracks.items) ? resp.tracks.items : null;
+    const albums = resp.albums && Array.isArray(resp.albums.items) ? resp.albums.items : Array.isArray(resp.albums) ? resp.albums : null;
+    if (!tracks && !albums) return null;
+    return { song: tracks || [], album: albums || [], name: text(resp.name) };
+  }
+
+  // An artist's page answer to {items, covers}: top songs then albums.
+  function parseArtistResponse(resp) {
+    const sections = artistSections(resp);
+    return sections ? assembleSearch(sections, ARTIST_CAPS, sections.name) : null;
+  }
+
+  // Checks a search or artist argument. search: {query}, clipped to what the
+  // link carries, never empty. artist: {uri} of an artist.
+  function validateSearchArg(name, arg) {
+    if (!arg || typeof arg !== "object") return { ok: false, error: "bad argument" };
+    if (name === "artist") {
+      return entityUri("artist", arg.uri) ? { ok: true, uri: arg.uri } : { ok: false, error: "bad argument" };
+    }
+    if (typeof arg.query !== "string") return { ok: false, error: "bad argument" };
+    const q = clipBytes(arg.query, SEARCH_QUERY_BYTES).trim();
+    return q ? { ok: true, query: q } : { ok: false, error: "bad argument" };
+  }
+
+  // The picture address for a cover request: a library row that has one, else
+  // a result of the last searches (covers is a list of {uri: address}, newest
+  // first). {ok:true, address} or {ok:false, error}.
+  function coverFor(arg, libraryItems, libCovers, searchCovers) {
+    if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
+    const own = Object.prototype.hasOwnProperty;
+    const item = (libraryItems || []).find(function (it) { return it.uri === arg.uri; });
+    if (item && item.art && libCovers && own.call(libCovers, arg.uri)) return { ok: true, address: libCovers[arg.uri] };
+    for (const map of searchCovers || []) {
+      if (map && own.call(map, arg.uri)) return { ok: true, address: map[arg.uri] };
+    }
+    return { ok: false, error: item ? "no cover" : "unknown list" };
+  }
+
+  // The cover maps kept for the companion's current and previous result sets.
+  function rememberSearchCovers(list, map) {
+    return [map].concat(list || []).slice(0, KEEP_SEARCH_COVERS);
+  }
+
+  // Search generations: only the newest request gets an answer with rows.
+  function createLatest() {
+    let gen = 0;
+    return {
+      start: function () { return ++gen; },
+      isCurrent: function (g) { return g === gen; },
+    };
+  }
+
+  // Runs work() as the newest request of latest. When a newer one began
+  // meanwhile, the result (or failure) is replaced by the error "superseded".
+  async function runLatest(latest, work) {
+    const mine = latest.start();
+    let result;
+    try {
+      result = await work();
+    } catch (e) {
+      if (!latest.isCurrent(mine)) throw new Error("superseded");
+      throw e;
+    }
+    if (!latest.isCurrent(mine)) throw new Error("superseded");
+    return result;
   }
 
   const MAX_POSITION_MS = 24 * 60 * 60 * 1000;
@@ -824,7 +1113,9 @@
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
-    MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES,
+    entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse,
+    artistSections, parseArtistResponse, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
+    MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
   if (typeof Spicetify === "undefined") return;
@@ -856,6 +1147,7 @@
       // Player.setVolume(x) sets it from 0..1.
       volume: typeof Player.getVolume === "function" && typeof Player.setVolume === "function",
       queueEdit: false, // set below, once the queue editor exists
+      search: false, // refreshed by searchAvailable() before each state is sent
     };
 
     function guarded(cap, fn, fallback) {
@@ -916,6 +1208,7 @@
 
     function sendState() {
       if (!connected) return;
+      caps.search = searchAvailable();
       const snap = snapshot();
       const msg = buildState(snap, readHeart(), caps);
       if (msg.track) msg.track = starter.reported(msg.track);
@@ -929,6 +1222,7 @@
       const p = last.msg;
       if (m.liked !== p.liked || m.shuffle !== p.shuffle || m.repeat !== p.repeat) return true;
       if (m.volume !== p.volume || m.can.volume !== p.can.volume) return true;
+      if (searchAvailable() !== p.can.search) return true;
       if (m.title !== p.title || m.artist !== p.artist || m.playing !== p.playing) return true;
       const expected = p.positionMs + (p.playing ? Date.now() - last.at : 0);
       return Math.abs(m.positionMs - expected) > JUMP_MS;
@@ -1175,15 +1469,126 @@
       let err = null;
       let image = null;
       try {
-        const v = validateListArg("cover", m.arg, libItems);
+        const v = coverFor(m.arg, libItems, libCovers, searchCovers);
         if (!v.ok) err = v.error;
-        else if (!libCovers[v.uri]) err = "no cover";
-        else image = await makeCover(libCovers[v.uri]);
+        else image = await makeCover(v.address);
       } catch (e) {
         err = e && /^(images unavailable|cover too large|fetch failed|empty image|no canvas|timeout)$/.test(e.message) ? e.message : "failed";
       }
       if (image !== null && send({ type: "cover", id: m.id, image: image })) return;
       send({ type: "ack", id: m.id, ok: false, error: err || "failed" });
+    }
+
+    // ---- Search ----
+    // Runs only when the companion asks for it, that is, when the user searches
+    // from the game. It is Spotify's own client asking Spotify, as the library
+    // and the covers are; the companion makes no request. The text of a search
+    // is used for this one request and kept nowhere.
+    const SEARCH_TIMEOUT_MS = 5000; // the companion gives up after 6 s
+    const latestSearch = createLatest();
+    let searchCovers = []; // {uri: https image address} of the last two answers; never sent anywhere
+
+    function graphql() { return Spicetify.GraphQL && typeof Spicetify.GraphQL.Request === "function" ? Spicetify.GraphQL : null; }
+    function definition(name) { return (graphql() && Spicetify.GraphQL.Definitions && Spicetify.GraphQL.Definitions[name]) || null; }
+    function cosmos() { return Spicetify.CosmosAsync && typeof Spicetify.CosmosAsync.get === "function" ? Spicetify.CosmosAsync : null; }
+
+    // UNVERIFIED: searching needs GraphQL.Definitions.searchDesktop or
+    // CosmosAsync.get.
+    function searchAvailable() { return !!(definition("searchDesktop") || cosmos()); }
+
+    function searchCall(fn) {
+      return withTimeout(Promise.resolve().then(fn), SEARCH_TIMEOUT_MS);
+    }
+
+    // UNVERIFIED: GraphQL.Request(Definitions.searchDesktop, {searchTerm, offset,
+    // limit, numberOfTopResults, includeAudiobooks, ...}) answers
+    // {data: {searchV2: {tracksV2, artists, albumsV2, playlists}}} (each with
+    // items). The fallback, CosmosAsync.get on the Web API search address,
+    // answers {tracks, artists, albums, playlists} (each with items). Both
+    // shapes are read by parseSearchResponse.
+    async function readSearch(query) {
+      const def = definition("searchDesktop");
+      if (def) {
+        try {
+          const r = await searchCall(function () {
+            return Spicetify.GraphQL.Request(def, {
+              searchTerm: query, offset: 0, limit: 10, numberOfTopResults: 5,
+              includeAudiobooks: false, includeArtistHasConcertsField: false,
+              includePreReleases: false, includeLocalConcertsField: false,
+            });
+          });
+          const out = parseSearchResponse(r);
+          if (out) return out;
+        } catch (e) { /* try the Web API */ }
+      }
+      const c = cosmos();
+      if (!c) return null;
+      const url = "https://api.spotify.com/v1/search?q=" + encodeURIComponent(query) + "&type=track,artist,album,playlist&limit=10";
+      return parseSearchResponse(await searchCall(function () { return c.get(url); }));
+    }
+
+    // UNVERIFIED: GraphQL.Request(Definitions.queryArtistOverview, {uri,
+    // locale: "", includePrerelease: false}) answers {data: {artistUnion:
+    // {profile.name, discography: {topTracks.items[].track,
+    // popularReleasesAlbums.items, albums.items[].releases.items}}}}. The
+    // fallback is the Web API: artists/<id>/top-tracks and artists/<id>/albums
+    // through CosmosAsync.get.
+    async function readArtist(uri) {
+      const def = definition("queryArtistOverview");
+      if (def) {
+        try {
+          const r = await searchCall(function () {
+            return Spicetify.GraphQL.Request(def, { uri: uri, locale: "", includePrerelease: false });
+          });
+          const out = parseArtistResponse(r);
+          if (out) return out;
+        } catch (e) { /* try the Web API */ }
+      }
+      const c = cosmos();
+      if (!c) return null;
+      const id = uri.slice("spotify:artist:".length);
+      const base = "https://api.spotify.com/v1/artists/" + id;
+      const tops = await searchCall(function () { return c.get(base + "/top-tracks?market=from_token"); });
+      let albums = null;
+      try {
+        albums = await searchCall(function () { return c.get(base + "/albums?limit=10&include_groups=album,single"); });
+      } catch (e) { /* the songs alone are an answer */ }
+      return parseArtistResponse({ tracks: tops && tops.tracks, albums: albums });
+    }
+
+    // search and artist: always one reply of type "search", with rows or with
+    // an error. A newer request makes an older one still waiting answer
+    // "superseded".
+    async function onSearchCommand(m) {
+      let err = null;
+      let out = null;
+      try {
+        const v = validateSearchArg(m.name, m.arg);
+        if (!v.ok) {
+          err = v.error;
+        } else if (!searchAvailable()) {
+          err = "unavailable";
+        } else {
+          out = await runLatest(latestSearch, function () {
+            return m.name === "artist" ? readArtist(v.uri) : readSearch(v.query);
+          });
+          if (!out) err = "no results found";
+        }
+      } catch (e) {
+        err = e && e.message === "superseded" ? "superseded" : "failed";
+      }
+      if (out) {
+        searchCovers = rememberSearchCovers(searchCovers, out.covers);
+        if (send({ type: "search", id: m.id, items: out.items })) return;
+      }
+      send({ type: "search", id: m.id, error: err || "failed" });
+    }
+
+    // Forgets what a search left (the connection ended) and makes an answer
+    // still on its way a superseded one.
+    function dropSearch() {
+      latestSearch.start();
+      searchCovers = [];
     }
 
     // A queue edit names a song by its position and address; the rows are read
@@ -1257,6 +1662,7 @@
     function onCommand(m) {
       if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
       if (m.name === "cover") { onCoverCommand(m); return; }
+      if (m.name === "search" || m.name === "artist") { onSearchCommand(m); return; }
       if (m.name === "queueEdit") { onQueueEditCommand(m); return; }
       if (m.name === "playTrack" || m.name === "queueTrack") { onTrackCommand(m); return; }
       let err;
@@ -1341,6 +1747,7 @@
           sendState();
           sendQueue(true);
           libGen++;
+          dropSearch();
           libItems = null;
           libKey = null;
           refreshLibrary(true);
@@ -1363,6 +1770,7 @@
         connected = false;
         last = null;
         libGen++;
+        dropSearch();
         libItems = null;
         libKey = null;
         // Nothing there, or something that is not the companion: try the next port.
@@ -1386,6 +1794,7 @@
         connected = false;
         try { old.close(); } catch (e) { /* already closed */ }
         libGen++;
+        dropSearch();
         libItems = null;
         libKey = null;
       }
@@ -1413,6 +1822,7 @@
       }
       last = null;
       libGen++;
+      dropSearch();
       libItems = null;
       libKey = null;
       setStatus("Not paired");
