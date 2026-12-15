@@ -1302,11 +1302,28 @@
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
-  if (typeof Spicetify === "undefined") return;
+  // The host is what the runtime calls Spicetify below. Under Spicetify it is
+  // Spicetify. When the companion runs this file inside Spotify itself, it is
+  // the object the companion's adapter built (window.__wowifyHost), which also
+  // carries the bridge to the companion. Only one copy runs in a page, and the
+  // companion's copy takes over from one that Spicetify loaded.
+  const page = typeof window !== "undefined" ? window : null;
+  if (!page) return;
+
+  function begin() {
+    const direct = page.__wowifyHost && page.__wowifyHost.bridge ? page.__wowifyHost : null;
+    const host = direct || (typeof Spicetify !== "undefined" ? Spicetify : null);
+    if (!host) return;
+    if (page.__wowifyLoaded === "bridge" || (page.__wowifyLoaded && !direct)) return;
+    page.__wowifyLoaded = direct ? "bridge" : "link";
+    if (direct) { try { page.dispatchEvent(new Event("wowify:yield")); } catch (e) { /* no other copy to tell */ } }
+    main(host);
+  }
 
   // ---- Runtime (inside Spotify) --------------------------------------------
 
-  async function main() {
+  async function main(Spicetify) {
+    const bridge = Spicetify.bridge && typeof Spicetify.bridge.socket === "function" ? Spicetify.bridge : null;
     while (!(Spicetify.Player && Spicetify.Player.data && Spicetify.Menu &&
              Spicetify.PopupModal && Spicetify.LocalStorage)) {
       await new Promise(function (r) { setTimeout(r, 300); });
@@ -1379,7 +1396,7 @@
     }
 
     function idleStatus() {
-      return getToken() ? "Connecting" : "Not paired";
+      return bridge || getToken() ? "Connecting" : "Not paired";
     }
 
     function send(obj) {
@@ -1856,7 +1873,19 @@
     }
 
     // ---- Socket ----
+    // Set when the companion's own copy has started in this page: this copy
+    // then lets go of its socket and stays quiet.
+    let yielded = false;
+    if (!bridge) {
+      window.addEventListener("wowify:yield", function () {
+        yielded = true;
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        if (ws) { try { ws.close(); } catch (e) { /* already closed */ } }
+      });
+    }
+
     function scheduleReconnect() {
+      if (yielded) return;
       if (retryTimer) clearTimeout(retryTimer);
       delay = nextBackoff(delay);
       retryTimer = setTimeout(function () { retryTimer = null; connect(0); }, delay);
@@ -1865,11 +1894,12 @@
     // Tries PORTS[portIdx]; when nothing answers there, the next one, and
     // after the last one waits for the backoff. Never more than one socket.
     function connect(portIdx) {
-      if (ws) return;
-      const token = getToken();
-      const code = token ? "" : pendingCode;
-      if (!token && !code) { setStatus("Not paired"); return; }
-      const kind = token ? "token" : "code";
+      if (ws || yielded) return;
+      // Over the bridge there is nothing to pair: the companion made the other end.
+      const token = bridge ? "" : getToken();
+      const code = bridge || token ? "" : pendingCode;
+      if (!bridge && !token && !code) { setStatus("Not paired"); return; }
+      const kind = bridge ? "bridge" : (token ? "token" : "code");
       let opened = false;
       let welcomed = false;
       let failure = "";
@@ -1877,7 +1907,7 @@
       let sock;
       setStatus("Connecting");
       try {
-        sock = new WebSocket("ws://127.0.0.1:" + PORTS[portIdx]);
+        sock = bridge ? bridge.socket() : new WebSocket("ws://127.0.0.1:" + PORTS[portIdx]);
       } catch (e) {
         scheduleReconnect();
         return;
@@ -1886,7 +1916,7 @@
       sock.onopen = function () {
         opened = true;
         const hello = { type: "hello", proto: PROTO, extVersion: EXT_VERSION, spotifyVersion: spotifyVersion() };
-        if (token) hello.token = token; else hello.code = code;
+        if (token) hello.token = token; else if (code) hello.code = code;
         sock.send(JSON.stringify(hello));
         // A stranger on this port that never answers must not hold the socket.
         welcomeTimer = setTimeout(function () { try { sock.close(); } catch (e) { /* closing anyway */ } }, WELCOME_WAIT_MS);
@@ -1902,7 +1932,7 @@
             return;
           }
           if (kind === "code" && !m.token) { failure = "Pairing failed"; sock.close(); return; }
-          if (m.token) Spicetify.LocalStorage.set(TOKEN_KEY, text(m.token));
+          if (m.token && !bridge) Spicetify.LocalStorage.set(TOKEN_KEY, text(m.token));
           pendingCode = "";
           welcomed = true;
           connected = true;
@@ -1922,7 +1952,7 @@
           if (kind === "token") {
             Spicetify.LocalStorage.remove(TOKEN_KEY);
             failure = "Pairing needed";
-          } else {
+          } else if (kind === "code") {
             pendingCode = "";
           }
         } else if (m.type === "cmd" && connected) {
@@ -1940,11 +1970,12 @@
         libItems = null;
         libKey = null;
         // Nothing there, or something that is not the companion: try the next port.
-        if (!welcomed && !failure && portIdx + 1 < PORTS.length) { connect(portIdx + 1); return; }
+        if (!bridge && !welcomed && !failure && portIdx + 1 < PORTS.length) { connect(portIdx + 1); return; }
         if (failure) setStatus(failure);
         else if (!welcomed) setStatus(idleStatus());
         else setStatus("Connecting");
-        if (getToken() || pendingCode) scheduleReconnect();
+        if (yielded) return;
+        if (bridge || getToken() || pendingCode) scheduleReconnect();
         else if (!failure) setStatus("Not paired");
       };
     }
@@ -2049,11 +2080,15 @@
       Spicetify.PopupModal.display({ title: "WoWify", content: box });
     }
 
-    new Spicetify.Menu.Item("WoWify", false, openDialog).register();
+    // The pairing dialog belongs to the Spicetify link only.
+    if (!bridge) new Spicetify.Menu.Item("WoWify", false, openDialog).register();
 
     setStatus(idleStatus());
     connect(0);
   }
 
-  main();
+  // The adapter needs a moment to find Spotify's services; it says when the
+  // host is ready.
+  if (page.__wowifyAdapter && !page.__wowifyHost) page.addEventListener("wowify:host", begin, { once: true });
+  else begin();
 })();
