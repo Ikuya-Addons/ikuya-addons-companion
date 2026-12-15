@@ -1,0 +1,124 @@
+// Package spicetifycli finds, runs, downloads and unpacks the Spicetify
+// command-line program. It never starts a shell: the program is started by
+// full path with constant arguments.
+package spicetifycli
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// Kind says where a Spicetify command-line program was found.
+type Kind int
+
+const (
+	// None means no Spicetify program was found.
+	None Kind = iota
+	// Managed means the exe is in the official folder, where the companion can
+	// update it.
+	Managed
+	// External means the exe was found on PATH only; the companion leaves it
+	// alone.
+	External
+)
+
+// Install is a located Spicetify command-line program.
+type Install struct {
+	Kind Kind
+	Exe  string // full path of spicetify.exe; empty for None
+	Dir  string // folder holding Exe; empty for None
+}
+
+const exeName = "spicetify.exe"
+
+// OfficialDir is where Spicetify's own installer puts the program:
+// %LOCALAPPDATA%\spicetify.
+func OfficialDir() (string, bool) {
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		return "", false
+	}
+	return filepath.Join(local, "spicetify"), true
+}
+
+// Locate finds Spicetify: the official folder first, then PATH.
+func Locate() Install {
+	return locateIn(os.Getenv("LOCALAPPDATA"), exec.LookPath)
+}
+
+func isFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func locateIn(localAppData string, lookPath func(string) (string, error)) Install {
+	if localAppData != "" {
+		dir := filepath.Join(localAppData, "spicetify")
+		if exe := filepath.Join(dir, exeName); isFile(exe) {
+			return Install{Kind: Managed, Exe: exe, Dir: dir}
+		}
+	}
+	if p, err := lookPath("spicetify"); err == nil && p != "" && !errors.Is(err, exec.ErrDot) {
+		if abs, aerr := filepath.Abs(p); aerr == nil {
+			p = abs
+		}
+		return Install{Kind: External, Exe: p, Dir: filepath.Dir(p)}
+	}
+	return Install{}
+}
+
+var versionPattern = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+// Version asks the program for its version (`-v`) and returns the first
+// X.Y.Z in the output.
+func Version(ctx context.Context, r Runner, exe string) (string, error) {
+	out, _, err := r.Run(ctx, exe, "-v")
+	if err != nil {
+		return "", err
+	}
+	if v := versionPattern.FindString(Clean(out)); v != "" {
+		return v, nil
+	}
+	return "", errors.New("could not read the Spicetify version")
+}
+
+// UserData returns Spicetify's user data folder: SPICETIFY_CONFIG if set,
+// else what `path userdata` names if that is an existing folder, else
+// %APPDATA%\spicetify.
+func UserData(ctx context.Context, r Runner, exe string) string {
+	if v := os.Getenv("SPICETIFY_CONFIG"); v != "" {
+		return v
+	}
+	if out, _, err := r.Run(ctx, exe, "path", "userdata"); err == nil {
+		for line := range strings.SplitSeq(Clean(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			if fi, serr := os.Stat(line); serr == nil && fi.IsDir() {
+				return line
+			}
+			break
+		}
+	}
+	return filepath.Join(os.Getenv("APPDATA"), "spicetify")
+}
+
+// SpotifyInstalled reports whether a desktop Spotify is installed: the
+// installer build at %APPDATA%\Spotify\Spotify.exe or the Store build's
+// package folder.
+func SpotifyInstalled() bool {
+	if roaming := os.Getenv("APPDATA"); roaming != "" && isFile(filepath.Join(roaming, "Spotify", "Spotify.exe")) {
+		return true
+	}
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		m, _ := filepath.Glob(filepath.Join(local, "Packages", "SpotifyAB.SpotifyMusic_*"))
+		return len(m) > 0
+	}
+	return false
+}
