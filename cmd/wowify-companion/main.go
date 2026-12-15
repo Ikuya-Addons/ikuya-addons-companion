@@ -145,8 +145,8 @@ func run() int {
 
 	// 6. the window and what drives it
 	var (
-		updateNotice atomic.Bool // the last notification was the update one
-		quit         func()
+		notifyPage atomic.Value // the page the last notification opens (a string)
+		quit       func()
 	)
 	op := &opener{
 		installed: ui.RuntimeInstalled,
@@ -189,8 +189,8 @@ func run() int {
 		OpenLog:    openLogFile,
 		Restart:    host.Restart,
 		Quit:       func() { quit() },
-		Notify: func(title, text string) {
-			updateNotice.Store(true)
+		Notify: func(title, text, page string) {
+			notifyPage.Store(page)
 			tray.Notify(title, text)
 		},
 		WindowOpen: ui.IsOpen,
@@ -322,10 +322,8 @@ func run() int {
 		}
 		a.StartDirect() // the window and the tray exist now
 	}, OnActivate: func() {
-		page := ""
-		if updateNotice.Swap(false) {
-			page = "updates" // the click was on the update notification
-		}
+		// A click on a notification opens the page it was about.
+		page, _ := notifyPage.Swap("").(string)
 		op.Open(page)
 	}})
 	shutdown()

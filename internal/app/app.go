@@ -50,7 +50,9 @@ type Deps struct {
 	OpenLog    func() error
 	Restart    func() // the engine picks up folder, music app and capture method
 	Quit       func() // after a successful swap
-	Notify     func(title, text string)
+	// Notify sends a Windows notification; page is the window page a click on
+	// it opens.
+	Notify     func(title, text, page string)
 	WindowOpen func() bool
 	Now        func() time.Time
 	TempDir    func() (string, error)
@@ -244,7 +246,7 @@ func New(d Deps) *App {
 		d.Log = func(string, ...any) {}
 	}
 	if d.Notify == nil {
-		d.Notify = func(string, string) {}
+		d.Notify = func(string, string, string) {}
 	}
 	if d.WindowOpen == nil {
 		d.WindowOpen = func() bool { return false }

@@ -35,6 +35,9 @@ type fakeCLI struct {
 	marketplaceArg bool
 	deleteArg      bool
 	notifiesAtJob  int
+	lastCtx        context.Context
+	locateReached  chan struct{} // when set, Locate tells it and waits for locateGate
+	locateGate     chan struct{}
 	notifies       func() int
 }
 
@@ -53,6 +56,13 @@ func (c *fakeCLI) count(s string) int {
 
 func (c *fakeCLI) Locate() (string, string) {
 	c.rec("Locate")
+	c.mu.Lock()
+	reached, gate := c.locateReached, c.locateGate
+	c.mu.Unlock()
+	if gate != nil {
+		reached <- struct{}{}
+		<-gate
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.kind, c.version
@@ -109,7 +119,12 @@ func (c *fakeCLI) Update(_ context.Context, p func(string)) (string, error) {
 	err := c.job("Update", p)
 	return "2.46.7", err
 }
-func (c *fakeCLI) Apply(_ context.Context, p func(string)) error { return c.job("Apply", p) }
+func (c *fakeCLI) Apply(ctx context.Context, p func(string)) error {
+	c.mu.Lock()
+	c.lastCtx = ctx
+	c.mu.Unlock()
+	return c.job("Apply", p)
+}
 func (c *fakeCLI) Marketplace(_ context.Context, p func(string)) error {
 	return c.job("Marketplace", p)
 }
@@ -1112,3 +1127,224 @@ func TestCLIPanicInAJobEndsAsAFailure(t *testing.T) {
 type panicCLI struct{ fakeCLI }
 
 func (*panicCLI) Install(context.Context, bool, func(string)) (string, bool, error) { panic("boom") }
+
+func TestCLIClockStartsAfreshWhenTheLinkIsSwitchedBackOn(t *testing.T) {
+	cfg := config.Config{Spicetify: true, SpicetifySeenConnected: true, SpicetifyAutoUpdate: true}
+	c := managed()
+	r := newCLIRig(t, cfg, c)
+	if err := r.do("setSpicetify", false); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	r.advance(time.Hour)
+	r.tick()
+	if err := r.do("setSpicetify", true); err != nil {
+		t.Fatal(err)
+	}
+	r.tick() // the clock starts now
+	r.advance(89 * time.Second)
+	r.tick()
+	if got := r.state(); got != "installed" || c.count("Apply") != 0 {
+		t.Fatalf("at 89 s: state %q, %d applies", got, c.count("Apply"))
+	}
+	r.advance(2 * time.Second)
+	if got := r.state(); got != "needsApply" {
+		t.Errorf("at 91 s: %q", got)
+	}
+}
+
+func TestCLINeedsApplyAtExactlyNinetySeconds(t *testing.T) {
+	r := newCLIRig(t, config.Config{Spicetify: true, SpicetifySeenConnected: true}, managed())
+	r.tick()
+	r.advance(cliLostFor)
+	if got := r.state(); got != "needsApply" {
+		t.Errorf("at 90 s: %q", got)
+	}
+}
+
+func TestCLIAFailedUpdateIsNotRetriedByTheAutomaticOneWhoeverStartedIt(t *testing.T) {
+	c := managed()
+	c.err = &spicetifycli.JobError{Step: spicetifycli.StepDownload, Err: errors.New("x")}
+	r := newCLIRig(t, config.Config{SpicetifyAutoUpdate: true}, c)
+	r.set(true, true) // music plays, so the automatic update waits
+	r.learnLatest(t, "2.46.7")
+	r.tick()
+	if err := r.do("cliUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+	r.set(false, true)
+	for range 5 {
+		r.advance(time.Minute)
+		r.tick()
+	}
+	if c.count("Update") != 1 {
+		t.Fatalf("the failed version was tried again: %v", c.calls)
+	}
+	r.advance(2 * time.Hour)
+	r.learnLatest(t, "2.46.8")
+	r.tick()
+	if c.count("Update") != 2 {
+		t.Errorf("a newer version was not tried: %v", c.calls)
+	}
+}
+
+func TestCLIAFailedApplyIsNotRetriedUntilTheExtensionHasConnectedAgain(t *testing.T) {
+	c := managed()
+	c.err = &spicetifycli.JobError{Step: spicetifycli.StepApply, Err: errors.New("x")}
+	cfg := config.Config{Spicetify: true, SpicetifySeenConnected: true, SpicetifyAutoUpdate: true}
+	r := newCLIRig(t, cfg, c)
+	r.set(true, true)
+	r.tick()
+	r.advance(cliLostFor + time.Second)
+	r.tick()
+	if err := r.do("cliApply", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+	r.set(false, true)
+	for range 5 {
+		r.advance(time.Minute)
+		r.tick()
+	}
+	if c.count("Apply") != 1 {
+		t.Fatalf("applied again by itself: %v", c.calls)
+	}
+	setConnected := func(v bool) {
+		r.link.mu.Lock()
+		r.link.status = spicetify.Status{Connected: v}
+		r.link.mu.Unlock()
+	}
+	setConnected(true)
+	r.tick()
+	setConnected(false)
+	r.tick()
+	r.advance(cliLostFor + time.Second)
+	r.tick()
+	if c.count("Apply") != 2 {
+		t.Errorf("not tried after the extension connected again: %v", c.calls)
+	}
+}
+
+func TestCLINotificationsCarryTheirPage(t *testing.T) {
+	pages := func(r *cliRig) string {
+		r.f.mu.Lock()
+		defer r.f.mu.Unlock()
+		return strings.Join(r.f.notifyPages, ",")
+	}
+	// The companion's own release: the Updates page.
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if got := strings.Join(f.notifyPages, ","); got != "updates" {
+		t.Errorf("release notice pages = %q", got)
+	}
+	// Needs applying and an update of Spicetify: the Tools page.
+	r := newCLIRig(t, config.Config{Spicetify: true, SpicetifySeenConnected: true}, managed())
+	r.learnLatest(t, "2.46.7")
+	r.tick()
+	r.advance(cliLostFor + time.Second)
+	r.tick()
+	if got := pages(r); got != "tools,tools" {
+		t.Errorf("pages = %q, want tools,tools", got)
+	}
+	// An automatic update, started and failed.
+	c := managed()
+	c.err = &spicetifycli.JobError{Step: spicetifycli.StepDownload, Err: errors.New("x")}
+	r2 := newCLIRig(t, config.Config{SpicetifyAutoUpdate: true}, c)
+	r2.learnLatest(t, "2.46.7")
+	r2.tick()
+	if got := pages(r2); got != "tools,tools" {
+		t.Errorf("automatic update pages = %q", got)
+	}
+}
+
+func TestCLINotifiedVersionIsNotStoredWhileNotificationsAreOff(t *testing.T) {
+	r := newCLIRig(t, config.Config{NotificationsOff: true}, managed())
+	r.learnLatest(t, "2.46.7")
+	r.tick()
+	r.tick()
+	if v := r.store.Get().SpicetifyNotifiedVersion; v != "" {
+		t.Fatalf("stored %q although nothing was sent", v)
+	}
+	_ = r.do("setNotifications", true)
+	r.tick()
+	r.tick()
+	if got := r.notified(); len(got) != 1 {
+		t.Errorf("notifications = %v, want one", got)
+	}
+	if v := r.store.Get().SpicetifyNotifiedVersion; v != "2.46.7" {
+		t.Errorf("stored %q", v)
+	}
+}
+
+func TestCLIViewStaysWorkingUntilTheDiskHasBeenReadAgain(t *testing.T) {
+	c := managed()
+	r := newCLIRig(t, config.Config{SpicetifyAutoUpdate: true}, c)
+	c.mu.Lock()
+	c.locateReached, c.locateGate = make(chan struct{}, 1), make(chan struct{})
+	c.mu.Unlock()
+	if err := r.do("cliApply", nil); err != nil {
+		t.Fatal(err)
+	}
+	<-c.locateReached // the job is over and the re-read is blocked
+	if v := r.cli(); v.State != "working" || v.Version != "2.46.1" {
+		t.Fatalf("during the re-read: %+v", v)
+	}
+	if err := r.do("cliApply", nil); err == nil || err.Error() != "Spicetify is busy." {
+		t.Errorf("a job started during the re-read: %v", err)
+	}
+	r.a.Tick() // must not act on the old state either
+	c.mu.Lock()
+	c.version = "2.46.9"
+	c.mu.Unlock()
+	close(c.locateGate)
+	r.a.wait()
+	if v := r.cli(); v.State != "installed" || v.Version != "2.46.9" {
+		t.Errorf("after the re-read: %+v", v)
+	}
+	if c.count("Apply") != 1 {
+		t.Errorf("calls %v", c.calls)
+	}
+}
+
+func TestCLICloseStopsAJobAndNoJobStartsAfterIt(t *testing.T) {
+	c := managed()
+	c.gate, c.atGate = make(chan struct{}), make(chan struct{}, 1)
+	r := newCLIRig(t, config.Config{}, c)
+	if err := r.do("cliApply", nil); err != nil {
+		t.Fatal(err)
+	}
+	<-c.atGate
+	c.mu.Lock()
+	ctx := c.lastCtx
+	c.mu.Unlock()
+	if ctx.Err() != nil {
+		t.Fatal("the job's context ended before Close")
+	}
+	r.a.Close()
+	if ctx.Err() == nil {
+		t.Error("Close did not tell the job to stop")
+	}
+	close(c.gate)
+	r.a.wait()
+	if err := r.do("cliApply", nil); err == nil {
+		t.Error("a job started after Close")
+	}
+}
+
+func TestCLICloseBeforeAnyJobStillEndsTheContext(t *testing.T) {
+	c := managed()
+	r := newCLIRig(t, config.Config{}, c)
+	r.a.Close() // no job has run, so no context exists yet
+	if err := r.do("cliApply", nil); err == nil || err.Error() != "WoWify is closing." {
+		t.Errorf("job after Close: %v", err)
+	}
+	if r.a.cliContext().Err() == nil {
+		t.Error("a context made after Close is alive")
+	}
+	if c.count("Apply") != 0 {
+		t.Error("Apply ran after Close")
+	}
+}

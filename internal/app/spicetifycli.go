@@ -53,6 +53,7 @@ const (
 	cliExternal = "external"
 
 	msgCLIBusy       = "Spicetify is busy."
+	msgCLIClosing    = "WoWify is closing."
 	msgCLIUpdating   = "WoWify is updating itself."
 	msgCLINoSpotify  = "Install the Spotify desktop app first."
 	msgCLITimeout    = "Spicetify did not finish in time."
@@ -146,6 +147,8 @@ type cliState struct {
 	blocked     string // an automatic job that failed and is not repeated
 	notifiedFor string // release an "available" notification was sent for
 	cancel      context.CancelFunc
+	closed      bool // Close was called: no job starts
+	rereading   bool // a job has ended and the disk is being read again; the view stays working
 	ctx         context.Context
 }
 
@@ -153,6 +156,7 @@ type cliState struct {
 // ends cleanly, a command that changes Spotify is left to finish by itself.
 func (a *App) Close() {
 	a.mu.Lock()
+	a.cli.closed = true
 	cancel := a.cli.cancel
 	a.mu.Unlock()
 	if cancel != nil {
@@ -160,13 +164,21 @@ func (a *App) Close() {
 	}
 }
 
-// notify is the one place a Windows notification is sent from. It sends
-// nothing when the player turned notifications off.
-func (a *App) notify(title, text string) {
+// The page a notification opens when the player clicks it.
+const (
+	pageUpdates = "updates"
+	pageTools   = "tools"
+)
+
+// notify is the one place a Windows notification is sent from. page is the
+// window page a click on it opens. It sends nothing when the player turned
+// notifications off, and says whether it sent one.
+func (a *App) notify(title, text, page string) bool {
 	if !a.d.Store.Get().Notifications() {
-		return
+		return false
 	}
-	a.d.Notify(title, text)
+	a.d.Notify(title, text, page)
+	return true
 }
 
 // cliBaseLocked is the state of the Spicetify line without a running or failed
@@ -248,7 +260,7 @@ func (a *App) readCLI(now time.Time) (kind, version string, spot, reg bool, read
 		return
 	}
 	a.mu.Lock()
-	read = !a.cli.job && (a.cli.forceRead || !a.cli.known || now.Sub(a.cli.readAt) >= cliReadEvery)
+	read = a.cli.rereading || !a.cli.job && (a.cli.forceRead || !a.cli.known || now.Sub(a.cli.readAt) >= cliReadEvery)
 	a.mu.Unlock()
 	if !read {
 		return
@@ -294,6 +306,9 @@ func (a *App) cliContext() context.Context {
 	defer a.mu.Unlock()
 	if a.cli.ctx == nil {
 		a.cli.ctx, a.cli.cancel = context.WithCancel(context.Background())
+		if a.cli.closed {
+			a.cli.cancel() // a job that starts after Close is told to stop at once
+		}
 	}
 	return a.cli.ctx
 }
@@ -304,8 +319,9 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 	if a.d.CLI == nil {
 		return
 	}
-	connected := false
+	connected, linkUp := false, false
 	if l := a.d.Spotify; l != nil && cfg.Spicetify && l.Running() {
+		linkUp = true
 		connected = l.Status().Connected
 	}
 	open := a.d.WindowOpen()
@@ -316,7 +332,9 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 		a.mu.Unlock()
 		return
 	}
-	if connected || !c.spotRunning {
+	// The clock runs only while the extension could connect: the link is on and
+	// listening and Spotify runs.
+	if connected || !linkUp || !c.spotRunning {
 		c.lostAt = time.Time{}
 	} else if c.lostAt.IsZero() {
 		c.lostAt = now
@@ -328,20 +346,29 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 	base := a.cliBaseLocked(cfg, now)
 	entered := base == cliNeedsApply && !c.wasNeeds
 	c.wasNeeds = base == cliNeedsApply
-	if base != cliNeedsApply && c.blocked == "apply" {
-		c.blocked = ""
+	if (base != cliNeedsApply || connected) && c.blocked == "apply" {
+		c.blocked = "" // a failed repair is not repeated until the extension is back or the state ended
 	}
 
 	var tell func()
 	switch {
+	// With automatic update on, entering needsApply sends no notice of its own:
+	// the notice the automatic repair sends when it acts is the one for this
+	// occurrence.
 	case entered && !cfg.SpicetifyAutoUpdate && !open:
-		tell = func() { a.notify("Spicetify needs applying again", "Open WoWify to fix it.") }
+		tell = func() { a.notify("Spicetify needs applying again", "Open WoWify to fix it.", pageTools) }
 	case base == cliUpdateAvailable && c.kind == cliManaged && !cfg.SpicetifyAutoUpdate && !open &&
 		c.latest != c.notifiedFor && c.latest != cfg.SpicetifyNotifiedVersion:
 		latest := c.latest
-		c.notifiedFor = latest
 		tell = func() {
-			a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open WoWify to update it.")
+			// Nothing is remembered when notifications are off, so turning them on
+			// later still tells the player once.
+			if !a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open WoWify to update it.", pageTools) {
+				return
+			}
+			a.mu.Lock()
+			a.cli.notifiedFor = latest
+			a.mu.Unlock()
 			// Fails quietly: the worst case is one more notification next start.
 			_, _ = a.d.Store.Update(func(c *config.Config) { c.SpicetifyNotifiedVersion = latest })
 		}
@@ -395,6 +422,10 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 	now := a.d.Now()
 	a.mu.Lock()
 	c := &a.cli
+	if c.closed {
+		a.mu.Unlock()
+		return errors.New(msgCLIClosing)
+	}
 	if c.job {
 		a.mu.Unlock()
 		return errors.New(msgCLIBusy)
@@ -421,6 +452,16 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 	deleteFolders := cfg.SpicetifyByWoWify && c.kind == cliManaged
 	latest := c.latest
 	c.job, c.fail, c.left = true, nil, nil
+	if !auto {
+		// The player pressing Update or Apply lifts the rule that a failed one is
+		// not repeated by itself.
+		switch spec.kind {
+		case cliJobUpdate:
+			c.blocked = ""
+		case cliJobApply:
+			c.blocked = ""
+		}
+	}
 	c.last = spec
 	c.step = spec.working("")
 	a.mu.Unlock()
@@ -430,7 +471,7 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 		if spec.kind == cliJobApply {
 			title = "Applying Spicetify again"
 		}
-		a.notify(title, text)
+		a.notify(title, text, pageTools)
 	}
 	a.spawn(func() { a.runCLIJob(spec, auto, deleteFolders, latest) })
 	return nil
@@ -551,9 +592,12 @@ type cliResult struct {
 	latest  string
 }
 
-// finishCLIJob records how a job ended and what that changes.
+// finishCLIJob records how a job ended and what that changes. The view stays
+// working until the disk has been read again and the result applied to it, so
+// it never shows the old version or state and no tick acts on it.
 func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 	name := spec.kind.name()
+	var final func(c *cliState)
 	if r.err != nil {
 		var step spicetifycli.Step
 		text := msgCLIOther
@@ -567,73 +611,80 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 		}
 		stopped := errors.Is(r.err, context.Canceled)
 		a.d.Log("spicetify: %s failed at %s", name, stepName(step))
-		a.mu.Lock()
-		c := &a.cli
-		c.job, c.step = false, ""
-		if !stopped {
-			if step == spicetifycli.StepApply && c.latest != "" && spicetifycli.Newer(c.latest, c.version) {
-				text += msgCLINewerHint
+		final = func(c *cliState) {
+			if !stopped {
+				if step == spicetifycli.StepApply && c.latest != "" && spicetifycli.Newer(c.latest, c.version) {
+					text += msgCLINewerHint
+				}
+				c.fail = &cliFail{text: text, lines: lines}
 			}
-			c.fail = &cliFail{text: text, lines: lines}
-		}
-		if auto {
-			if spec.kind == cliJobApply {
+			// Whoever started it, a failed update of this version or a failed apply
+			// is not repeated by the automatic update.
+			switch spec.kind {
+			case cliJobApply:
 				c.blocked = "apply"
-			} else {
+			case cliJobUpdate:
 				c.blocked = "update:" + r.latest
 			}
 		}
-		a.mu.Unlock()
 		if auto && !stopped {
 			title := "Spicetify could not be updated"
 			if spec.kind == cliJobApply {
 				title = "Spicetify could not be applied"
 			}
-			a.notify(title, "Open WoWify to see why.")
+			a.notify(title, "Open WoWify to see why.", pageTools)
 		}
-		a.afterCLIJob()
-		return
-	}
-	a.d.Log("spicetify: %s finished", name)
-
-	// The extension has to connect again after Spotify was changed.
-	clearSeen := func(c *config.Config) { c.SpicetifySeenConnected = false }
-	switch spec.kind {
-	case cliJobInstall:
-		_, _ = a.d.Store.Update(func(c *config.Config) {
-			clearSeen(c)
-			if r.fresh {
-				c.SpicetifyByWoWify = true
+	} else {
+		a.d.Log("spicetify: %s finished", name)
+		// The extension has to connect again after Spotify was changed.
+		clearSeen := func(c *config.Config) { c.SpicetifySeenConnected = false }
+		switch spec.kind {
+		case cliJobInstall:
+			_, _ = a.d.Store.Update(func(c *config.Config) {
+				clearSeen(c)
+				if r.fresh {
+					c.SpicetifyByWoWify = true
+				}
+			})
+		case cliJobRemove:
+			_, _ = a.d.Store.Update(func(c *config.Config) {
+				clearSeen(c)
+				c.SpicetifyByWoWify = false
+				c.SpicetifyNotifiedVersion = ""
+			})
+			a.switchSpicetifyLinkOff()
+		default:
+			_, _ = a.d.Store.Update(clearSeen)
+		}
+		final = func(c *cliState) {
+			switch spec.kind {
+			case cliJobInstall:
+				c.marketplace = spec.marketplace
+			case cliJobMarketplace:
+				c.marketplace = true
+			case cliJobRemove:
+				c.marketplace = false
+				c.left = r.left
 			}
-		})
-	case cliJobRemove:
-		_, _ = a.d.Store.Update(func(c *config.Config) {
-			clearSeen(c)
-			c.SpicetifyByWoWify = false
-			c.SpicetifyNotifiedVersion = ""
-		})
-		a.switchSpicetifyLinkOff()
-	default:
-		_, _ = a.d.Store.Update(clearSeen)
+			if spec.kind == cliJobUpdate || spec.kind == cliJobInstall || spec.kind == cliJobRemove {
+				c.latest = r.version // the newest release was just installed, or nothing is
+			}
+			if spec.kind == cliJobUpdate || spec.kind == cliJobApply {
+				c.blocked = ""
+			}
+			c.lostAt = time.Time{}
+		}
 	}
 	a.mu.Lock()
-	c := &a.cli
-	c.job, c.step = false, ""
-	switch spec.kind {
-	case cliJobInstall:
-		c.marketplace = spec.marketplace
-	case cliJobMarketplace:
-		c.marketplace = true
-	case cliJobRemove:
-		c.marketplace = false
-		c.left = r.left
-	}
-	if spec.kind == cliJobUpdate || spec.kind == cliJobInstall || spec.kind == cliJobRemove {
-		c.latest = r.version // the newest release was just installed, or nothing is
-	}
-	c.lostAt = time.Time{}
+	a.cli.rereading = true
 	a.mu.Unlock()
-	a.afterCLIJob()
+	defer func() {
+		a.mu.Lock()
+		final(&a.cli)
+		a.cli.job, a.cli.rereading, a.cli.step = false, false, ""
+		a.mu.Unlock()
+	}()
+	a.refresh() // reads Spicetify again, because rereading is set
 }
 
 func stepName(s spicetifycli.Step) string {
@@ -641,14 +692,6 @@ func stepName(s spicetifycli.Step) string {
 		return "an unknown step"
 	}
 	return string(s)
-}
-
-// afterCLIJob reads the disk again so the state matches what the job left.
-func (a *App) afterCLIJob() {
-	a.mu.Lock()
-	a.cli.forceRead = true
-	a.mu.Unlock()
-	a.refresh()
 }
 
 // switchSpicetifyLinkOff turns the Spicetify link switch off after a removal.

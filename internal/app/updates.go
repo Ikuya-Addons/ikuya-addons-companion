@@ -240,7 +240,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	a.mu.Unlock()
 	a.cliCheckLatest() // the release check of Spicetify rides on this one
 	if notifyVersion != "" {
-		a.notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.")
+		a.notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.", pageUpdates)
 		// Fails quietly: the worst case is one more notification next start.
 		_, _ = a.d.Store.Update(func(c *config.Config) { c.NotifiedVersion = notifyVersion })
 	}

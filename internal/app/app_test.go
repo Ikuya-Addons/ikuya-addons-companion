@@ -50,9 +50,11 @@ type fake struct {
 	restarts int
 	quits    int
 	notifies []string
-	removed  []string
-	swapArgs []string
-	installs []string
+	// notifyPages is the page each notification opens, in step with notifies.
+	notifyPages []string
+	removed     []string
+	swapArgs    []string
+	installs    []string
 }
 
 func (f *fake) rec(s string) {
@@ -164,9 +166,10 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		OpenLog:    func() error { f.rec("OpenLog"); return nil },
 		Restart:    func() { f.mu.Lock(); f.restarts++; f.mu.Unlock() },
 		Quit:       func() { f.rec("Quit"); f.mu.Lock(); f.quits++; f.mu.Unlock() },
-		Notify: func(title, text string) {
+		Notify: func(title, text, page string) {
 			f.mu.Lock()
 			f.notifies = append(f.notifies, title+"|"+text)
+			f.notifyPages = append(f.notifyPages, page)
 			f.mu.Unlock()
 		},
 		WindowOpen: func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.windowOpen },
