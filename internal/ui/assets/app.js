@@ -490,7 +490,7 @@
   function renderAccount(s) {
     var a = account(s);
     var title = 'Connect your Spotify account';
-    var line = 'For Spotify Premium. Works without Spicetify, with fewer features: no lyrics and no queue editing. About five minutes to set up.';
+    var line = 'For Spotify Premium. Works without Spicetify, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.';
     var act = 'Set up';
     switch (a.state) {
       case 'connected':
