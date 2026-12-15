@@ -159,7 +159,7 @@ type fakeConn struct {
 	noPage atomic.Bool
 }
 
-func (c *fakeConn) HasPage() bool { return !c.noPage.Load() }
+func (c *fakeConn) SawPage() bool { return !c.noPage.Load() }
 
 func newFakeConn() *fakeConn { return &fakeConn{closed: make(chan struct{})} }
 
@@ -896,6 +896,7 @@ func TestWaitingForTheSignInKeepsTheRunAndDoesNotFailAtTheLimit(t *testing.T) {
 	if s, why := r.l.State(); s != StateStarting || why != MsgSignIn {
 		t.Fatalf("state = %s %q", s, why)
 	}
+	r.f.running = []uint32{4} // the run's own Spotify
 	if r.l.Stray() {
 		t.Fatal("automatic reopening would act on the Spotify the Link started")
 	}
@@ -929,10 +930,10 @@ func TestTheLimitCountsFromWhenTheSignInPageIsGone(t *testing.T) {
 	}
 	r.advance(5 * time.Minute)
 	afterPolls(t, polls)
-	conn.noPage.Store(false)
+	conn.noPage.Store(false) // a Spotify page was seen, whatever became of its setup
 	afterPolls(t, polls)
-	if s, _ := r.l.State(); s != StateStarting {
-		t.Fatalf("failed right after the page appeared: %s", s)
+	if s, why := r.l.State(); s != StateStarting || why != "" {
+		t.Fatalf("after the page appeared: %s %q; the sign-in sentence must be gone", s, why)
 	}
 	r.advance(2 * time.Minute)
 	stateIs(t, r.l, StateFailed)

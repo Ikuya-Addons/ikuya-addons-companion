@@ -130,18 +130,19 @@ func (r *run) setConn(c spicetify.MessageConn) {
 	r.cmu.Unlock()
 }
 
-// pageHolder is implemented by a connection that can say whether it has a
-// Spotify page to talk to.
-type pageHolder interface{ HasPage() bool }
+// pageHolder is implemented by a connection that can say whether a Spotify page
+// has been seen.
+type pageHolder interface{ SawPage() bool }
 
-// waitingForPage reports whether the run is attached to the browser but has no
-// Spotify page yet: the player has to sign in first.
+// waitingForPage reports whether the run is attached to the browser but no
+// Spotify page has shown up: the player has to sign in first. A page whose
+// setup failed does not count as waiting.
 func (r *run) waitingForPage() bool {
 	r.cmu.Lock()
 	c := r.conn
 	r.cmu.Unlock()
 	h, ok := c.(pageHolder)
-	return ok && !h.HasPage()
+	return ok && !h.SawPage()
 }
 
 // release closes the connection and the pipes of the run; Spotify exits a few

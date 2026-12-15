@@ -274,6 +274,30 @@ func TestAttachWithOnlyAForeignPageWaitsForTheSpotifyPage(t *testing.T) {
 	}
 }
 
+func TestAPageWhoseSetupFailsStillCountsAsSeen(t *testing.T) {
+	opts := fastOpts(40 * time.Millisecond)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T0", "https://accounts.example.com/login"))
+	c := attach(t, p, opts)
+	if c.SawPage() {
+		t.Fatal("a Spotify page was seen before there was one")
+	}
+	b.onRequest = func(r request) (string, bool) {
+		if r.Method == "Runtime.enable" {
+			return "!", true // the scripts cannot be installed
+		}
+		return "", false
+	}
+	b.setTargets(pageInfo("T1", pageURL))
+	b.emit(fmt.Sprintf(`{"method":"Target.targetCreated","params":{"targetInfo":%s}}`, pageInfo("T1", pageURL)))
+	waitFor(t, "the page to be seen", func() bool { return c.SawPage() })
+	waitFor(t, "the failed setup", func() bool { return b.count("Runtime.enable", "S-T1") >= 1 })
+	waitFor(t, "the failed page to be let go", func() bool { return !c.HasPage() })
+	if !c.SawPage() {
+		t.Fatal("the page is forgotten")
+	}
+}
+
 func TestAttachHonoursContext(t *testing.T) {
 	opts := fastOpts(time.Minute)
 	p, _ := newFakeBrowser(t)

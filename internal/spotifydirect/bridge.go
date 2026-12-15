@@ -64,6 +64,7 @@ type Conn struct {
 	attachMu sync.Mutex
 
 	mu        sync.Mutex // guards the fields below
+	seen      bool       // a Spotify page was seen, whether or not setting it up worked
 	session   string     // flattened session of the page we attached to; empty when detached
 	target    string
 	ready     bool // the page is fully prepared: WriteText may use it
@@ -120,6 +121,15 @@ func attachWith(ctx context.Context, p *Pipe, scripts []string, opts connOptions
 		return nil, err
 	}
 	return c, nil
+}
+
+// SawPage reports whether a Spotify page has been seen, even one whose setup
+// failed. False means the browser has shown no Spotify page at all, which is
+// what a Spotify waiting for the player to sign in looks like.
+func (c *Conn) SawPage() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.seen
 }
 
 // HasPage reports whether the Conn is attached to a Spotify page. It is false
@@ -282,6 +292,9 @@ func (c *Conn) findOnce(ctx context.Context) (string, error) {
 // attachTo prepares the target unless a page is already attached. Only one
 // attach runs at a time.
 func (c *Conn) attachTo(ctx context.Context, targetID string) error {
+	c.mu.Lock()
+	c.seen = true
+	c.mu.Unlock()
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
 	c.mu.Lock()
