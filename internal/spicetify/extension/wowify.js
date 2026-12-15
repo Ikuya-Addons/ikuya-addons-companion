@@ -117,6 +117,7 @@
         volume: false,
         queueEdit: !!c.queueEdit,
         search: !!c.search,
+        lyrics: !!c.lyrics,
       },
     };
     // The volume is offered only together with a level: a state that says
@@ -847,6 +848,42 @@
     return sections ? assembleSearch(sections, ARTIST_CAPS, sections.name) : null;
   }
 
+  // ---- Lyrics helpers ----
+  // Nothing here runs unless the companion sends a lyrics request (the Lyrics
+  // tab is open in the game).
+
+  const MAX_LYRIC_LINES = 400;
+  const LYRIC_LINE_CHARS = 200;
+  const LYRICS_TIMEOUT_MS = 5000;
+
+  // The address Spotify's own client reads a song's lyrics from, for a
+  // "spotify:track:<id>" address; "" for anything else.
+  function lyricsUrl(uri) {
+    if (!entityUri("song", uri)) return "";
+    return "https://spclient.wg.spotify.com/color-lyrics/v2/track/" + uri.slice("spotify:track:".length) + "?format=json&vocalRemoval=false&market=from_token";
+  }
+
+  // Seen working against a live Spotify: CosmosAsync.get(lyricsUrl(uri))
+  // answers {lyrics: {syncType: "LINE_SYNCED" | "UNSYNCED", lines:
+  // [{startTimeMs: "16920", words: "..."}]}}, and an object without lyrics
+  // for a song that has none. To {synced, lines: [[ms, text]]}: the times are
+  // 0 when the lines are not timed. Null when there are no words at all.
+  function parseLyricsResponse(resp) {
+    const l = resp && typeof resp === "object" ? resp.lyrics : null;
+    if (!l || typeof l !== "object" || !Array.isArray(l.lines)) return null;
+    const synced = l.syncType === "LINE_SYNCED" || l.syncType === "SYLLABLE_SYNCED";
+    const lines = [];
+    let words = false;
+    for (const raw of l.lines) {
+      if (lines.length >= MAX_LYRIC_LINES) break;
+      if (!raw || typeof raw !== "object") continue;
+      const txt = clipChars(text(raw.words).trim(), LYRIC_LINE_CHARS);
+      if (txt !== "") words = true;
+      lines.push([synced ? ms(raw.startTimeMs) : 0, txt]);
+    }
+    return words ? { synced: synced, lines: lines } : null;
+  }
+
   // Checks a search or artist argument. search: {query}, clipped to what the
   // link carries, never empty. artist: {uri} of an artist.
   function validateSearchArg(name, arg) {
@@ -1245,7 +1282,7 @@
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
     entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse,
-    artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
+    lyricsUrl, parseLyricsResponse, artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = helpers;
@@ -1279,6 +1316,7 @@
       volume: typeof Player.getVolume === "function" && typeof Player.setVolume === "function",
       queueEdit: false, // set below, once the queue editor exists
       search: false, // refreshed by searchAvailable() before each state is sent
+      lyrics: false, // the same, by lyricsAvailable()
     };
 
     function guarded(cap, fn, fallback) {
@@ -1340,6 +1378,7 @@
     function sendState() {
       if (!connected) return;
       caps.search = searchAvailable();
+      caps.lyrics = lyricsAvailable();
       const snap = snapshot();
       const msg = buildState(snap, readHeart(), caps);
       if (msg.track) msg.track = starter.reported(msg.track);
@@ -1354,6 +1393,7 @@
       if (m.liked !== p.liked || m.shuffle !== p.shuffle || m.repeat !== p.repeat) return true;
       if (m.volume !== p.volume || m.can.volume !== p.can.volume) return true;
       if (searchAvailable() !== p.can.search) return true;
+      if (lyricsAvailable() !== p.can.lyrics) return true;
       if (m.title !== p.title || m.artist !== p.artist || m.playing !== p.playing) return true;
       const expected = p.positionMs + (p.playing ? Date.now() - last.at : 0);
       return Math.abs(m.positionMs - expected) > JUMP_MS;
@@ -1675,6 +1715,31 @@
       searchCovers = [];
     }
 
+    // ---- Lyrics ----
+    // Runs only when the companion asks, that is, while the Lyrics tab is open
+    // in the game. It is Spotify's own client asking Spotify for the lyrics
+    // of one song; nothing is kept.
+    function lyricsAvailable() { return !!cosmos(); }
+
+    // lyrics: one reply of type "lyrics" with the lines, or a failed ack.
+    async function onLyricsCommand(m) {
+      let err = null;
+      let out = null;
+      try {
+        const url = lyricsUrl(m.arg && m.arg.uri);
+        if (!url) err = "bad argument";
+        else if (!lyricsAvailable()) err = "unavailable";
+        else {
+          out = parseLyricsResponse(await withTimeout(Promise.resolve(cosmos().get(url)), LYRICS_TIMEOUT_MS));
+          if (!out) err = "no lyrics";
+        }
+      } catch (e) {
+        err = e && e.message === "timeout" ? "timeout" : "failed";
+      }
+      if (out && send({ type: "lyrics", id: m.id, synced: out.synced, lines: out.lines })) return;
+      send({ type: "ack", id: m.id, ok: false, error: err || "failed" });
+    }
+
     // A queue edit names a song by its position and address; the rows are read
     // afresh here, so the edit is checked against the queue as it is now.
     const queueEditor = createQueueEditor(Spicetify, function () {
@@ -1747,6 +1812,7 @@
       if (m.name === "tracks" || m.name === "playList") { onListCommand(m); return; }
       if (m.name === "cover") { onCoverCommand(m); return; }
       if (m.name === "search" || m.name === "artist") { onSearchCommand(m); return; }
+      if (m.name === "lyrics") { onLyricsCommand(m); return; }
       if (m.name === "queueEdit") { onQueueEditCommand(m); return; }
       if (m.name === "playTrack" || m.name === "queueTrack") { onTrackCommand(m); return; }
       let err;
