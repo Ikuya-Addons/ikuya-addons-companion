@@ -120,23 +120,29 @@ func (a *App) doSpotify(action string, _ json.RawMessage) error {
 	if l == nil {
 		return errNoSpotify
 	}
+	// The mode mutex covers the check and the file action only; the refresh after
+	// it may run Spicetify, which takes seconds.
+	refresh, err := a.spotifyFileAction(l, action)
+	if refresh {
+		a.refresh()
+	}
+	return err
+}
+
+func (a *App) spotifyFileAction(l SpotifyLink, action string) (refresh bool, err error) {
 	a.modeMu.Lock()
 	defer a.modeMu.Unlock()
 	if !a.d.Store.Get().SpicetifyOn() {
-		return errPickSpicetify
+		return false, errPickSpicetify
 	}
 	a.spotMu.Lock()
 	defer a.spotMu.Unlock()
 	switch action {
 	case "installExtension":
-		err := l.Install()
-		a.refresh()
-		return err
+		return true, l.Install()
 	case "removeExtension":
-		err := l.Remove()
-		a.refresh()
-		return err
+		return true, l.Remove()
 	default: // forgetExtension
-		return l.Forget()
+		return false, l.Forget()
 	}
 }

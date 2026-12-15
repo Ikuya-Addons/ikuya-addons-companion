@@ -454,33 +454,47 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 // a worker. An automatic job is also refused when the need that started it is
 // gone or the setting was turned off meanwhile.
 func (a *App) startCLIJob(spec cliSpec, auto bool) error {
-	// The mode is checked and the job marked as started under the mode mutex, so a
-	// switch away from Spicetify either sees the job or happens before it.
+	deleteFolders, latest, err := a.markCLIJob(spec, auto)
+	if err != nil {
+		return err
+	}
+	if auto {
+		title, text := "Updating Spicetify", "Spotify will restart."
+		if spec.kind == cliJobApply {
+			title = "Applying Spicetify again"
+		}
+		a.notify(title, text, pageSpotify)
+	}
+	a.spawn(func() { a.runCLIJob(spec, auto, deleteFolders, latest) })
+	return nil
+}
+
+// markCLIJob does the checks of startCLIJob and marks the job as running. The
+// mode is checked and the job marked under the mode mutex, so a switch away from
+// Spicetify either sees the job or happens before it; nothing slow runs under it.
+func (a *App) markCLIJob(spec cliSpec, auto bool) (deleteFolders bool, latest string, err error) {
 	a.modeMu.Lock()
 	defer a.modeMu.Unlock()
 	cfg := a.d.Store.Get()
 	if !cfg.SpicetifyOn() {
-		return errPickSpicetify
+		return false, "", errPickSpicetify
 	}
 	now := a.d.Now()
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	c := &a.cli
 	if c.closed {
-		a.mu.Unlock()
-		return errors.New(msgCLIClosing)
+		return false, "", errors.New(msgCLIClosing)
 	}
 	if c.job {
-		a.mu.Unlock()
-		return errors.New(msgCLIBusy)
+		return false, "", errors.New(msgCLIBusy)
 	}
 	if a.upd.state == updDownloading || a.upd.state == updInstalling {
-		a.mu.Unlock()
-		return errors.New(msgCLIUpdating)
+		return false, "", errors.New(msgCLIUpdating)
 	}
 	base := a.cliBaseLocked(cfg, now)
 	if err := a.cliAllowedLocked(spec, base); err != nil {
-		a.mu.Unlock()
-		return err
+		return false, "", err
 	}
 	if auto {
 		need := cliUpdateAvailable
@@ -488,12 +502,11 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 			need = cliNeedsApply
 		}
 		if !cfg.SpicetifyAutoUpdate || base != need {
-			a.mu.Unlock()
-			return errors.New("the automatic update is not needed")
+			return false, "", errors.New("the automatic update is not needed")
 		}
 	}
-	deleteFolders := cfg.SpicetifyByWoWify && c.kind == cliManaged
-	latest := c.latest
+	deleteFolders = cfg.SpicetifyByWoWify && c.kind == cliManaged
+	latest = c.latest
 	c.job, c.fail, c.left = true, nil, nil
 	if !auto {
 		// The player pressing Update or Apply lifts the rule that a failed one is
@@ -507,17 +520,7 @@ func (a *App) startCLIJob(spec cliSpec, auto bool) error {
 	}
 	c.last = spec
 	c.step = spec.working("")
-	a.mu.Unlock()
-
-	if auto {
-		title, text := "Updating Spicetify", "Spotify will restart."
-		if spec.kind == cliJobApply {
-			title = "Applying Spicetify again"
-		}
-		a.notify(title, text, pageSpotify)
-	}
-	a.spawn(func() { a.runCLIJob(spec, auto, deleteFolders, latest) })
-	return nil
+	return deleteFolders, latest, nil
 }
 
 // cliAllowedLocked says whether spec makes sense in state base.

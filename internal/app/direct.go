@@ -161,18 +161,27 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 	if l == nil {
 		return errNoDirect
 	}
-	// Native's own actions. The mode is held for the whole action, so a switch
-	// cannot slip in between the check and the change.
+	// Native's own actions. The mode is held for the check and the change, so a
+	// switch cannot slip in between; the engine restart, which waits for the
+	// engine to stop, happens after the locks are released.
+	restart, err := a.directAction(l, action, arg)
+	if restart {
+		a.d.Restart() // the engine reopens its player to match
+	}
+	return err
+}
+
+func (a *App) directAction(l DirectLink, action string, arg json.RawMessage) (restart bool, err error) {
 	a.modeMu.Lock()
 	defer a.modeMu.Unlock()
 	if a.d.Store.Get().Mode() != config.ModeNative {
-		return errPickNative
+		return false, errPickNative
 	}
 	switch action {
 	case "setSpotifyDirect":
 		on, confirm, err := parseSetDirect(arg)
 		if err != nil {
-			return err
+			return false, err
 		}
 		a.directSwitch.Lock()
 		defer a.directSwitch.Unlock()
@@ -186,18 +195,18 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 		a.directSwitch.Lock()
 		defer a.directSwitch.Unlock()
 		if !a.d.Store.Get().DirectOn() {
-			return errors.New("the direct Spotify connection is off")
+			return false, errors.New("the direct Spotify connection is off")
 		}
 		l.Enable()
 		a.openDirect()
-		return nil
+		return false, nil
 	default: // setSpotifyDirectAutoReopen
 		var on bool
 		if err := json.Unmarshal(arg, &on); err != nil || bytes.Equal(bytes.TrimSpace(arg), []byte("null")) {
-			return errors.New("setSpotifyDirectAutoReopen needs true or false")
+			return false, errors.New("setSpotifyDirectAutoReopen needs true or false")
 		}
 		_, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirectNoAutoReopen = !on })
-		return err
+		return false, err
 	}
 }
 
@@ -223,33 +232,32 @@ func parseSetDirect(arg json.RawMessage) (on, confirm bool, err error) {
 	return *o.On, o.Confirm, nil
 }
 
-func (a *App) turnDirectOn(l DirectLink) error {
-	if state, _ := l.State(); a.d.Store.Get().SpotifyDirect && directAttached(state) {
-		return nil
+// turnDirectOn and turnDirectOff say whether the engine has to be restarted.
+func (a *App) turnDirectOn(l DirectLink) (restart bool, err error) {
+	if state, _ := l.State(); a.d.Store.Get().DirectOn() && directAttached(state) {
+		return false, nil
 	}
 	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = true }); err != nil {
-		return err
+		return false, err
 	}
 	l.Enable()
-	a.d.Restart() // the engine reopens its player with the direct connection
 	a.openDirect()
-	return nil
+	return true, nil // the engine reopens its player with the direct connection
 }
 
 // turnDirectOff refuses while a Spotify is attached or starting unless the
 // player confirmed, because turning it off closes Spotify.
-func (a *App) turnDirectOff(l DirectLink, confirm bool) error {
+func (a *App) turnDirectOff(l DirectLink, confirm bool) (restart bool, err error) {
 	state, _ := l.State()
 	if directAttached(state) && !confirm {
-		return errors.New(msgSpotifyWillClose)
+		return false, errors.New(msgSpotifyWillClose)
 	}
 	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = false }); err != nil {
-		return err
+		return false, err
 	}
-	l.Disable()   // at once: an Open still queued must not start Spotify
-	a.d.Restart() // the engine reopens its player without it
+	l.Disable() // at once: an Open still queued must not start Spotify
 	a.directJob(func() { _ = l.Close() })
-	return nil
+	return true, nil // the engine reopens its player without it
 }
 
 // directTickLocked decides, for Tick, whether to look for a Spotify to reopen and

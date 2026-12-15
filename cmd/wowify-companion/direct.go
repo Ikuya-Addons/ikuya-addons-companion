@@ -135,6 +135,9 @@ func (d *directLink) Playing() bool {
 	return p != nil && p.State(now).Playing
 }
 
+// plainStartWait bounds how long StartPlain waits for the closed Spotify to exit.
+const plainStartWait = 5 * time.Second
+
 // errNoSpotify is what StartPlain returns when the Spotify app is not found.
 var errNoSpotify = errors.New("the Spotify app was not found")
 
@@ -146,5 +149,9 @@ func (d *directLink) StartPlain() error {
 	if !ok {
 		return errNoSpotify
 	}
+	// Close does not wait for the Spotify it closed to exit; started too early, the
+	// new one could hand over to the dying one and show no window. Wait, for a few
+	// seconds at most, for that one process, which the link itself started.
+	d.link.WaitGone(plainStartWait)
 	return d.launcher.StartPlain(exe)
 }

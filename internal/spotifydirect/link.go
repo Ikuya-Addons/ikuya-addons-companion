@@ -99,6 +99,7 @@ type Link struct {
 	reason      string
 	lateConnect bool // the state is failed only for want of the extension; a late connect still counts
 	cur         *run
+	gone        chan struct{} // closed when the Spotify of the last ended run has exited
 	cancelOpen  context.CancelFunc
 }
 
@@ -518,6 +519,9 @@ func (l *Link) teardown(ctx context.Context, waitForExit bool) {
 	l.mu.Lock()
 	r := l.cur
 	l.cur = nil
+	if r != nil {
+		l.gone = r.exited
+	}
 	l.mu.Unlock()
 	if r == nil {
 		return
@@ -549,6 +553,24 @@ func (l *Link) Close() error {
 	l.teardown(context.Background(), false)
 	l.set(StateOff, "")
 	return nil
+}
+
+// WaitGone waits, for at most d, until the Spotify this Link started last has
+// exited. It returns at once when there is none. It looks at nothing but the
+// process the Link itself started, whose exit it already watches.
+func (l *Link) WaitGone(d time.Duration) {
+	l.mu.Lock()
+	g := l.gone
+	l.mu.Unlock()
+	if g == nil {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-g:
+	case <-t.C:
+	}
 }
 
 // Shutdown is Disable and Close for good: Enable has no effect afterwards, so nothing can

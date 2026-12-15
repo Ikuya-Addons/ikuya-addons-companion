@@ -654,3 +654,144 @@ func TestRemovingSpicetifyKeepsTheModeAndTheListener(t *testing.T) {
 		t.Error("the listener was closed by a removal")
 	}
 }
+
+func (d *fakeDirect) startCount() int { d.mu.Lock(); defer d.mu.Unlock(); return d.starts }
+
+func TestConnectThenSwitchBeforeTheQueuedOpenRunsAsksAndThenClosesAndStartsPlainly(t *testing.T) {
+	r := newModeRig(t, config.Config{}, "off")
+	r.d.openGate = make(chan struct{})
+	if err := r.a.Do("setSpotifyDirect", mustJSON(true)); err != nil {
+		t.Fatal(err)
+	}
+	// The link's own state is still off: the Open has not begun.
+	err := r.switchTo(config.ModeSpicetify, false)
+	if err == nil || err.Error() != "Spotify will restart." {
+		t.Fatalf("err = %v", err)
+	}
+	if err := r.switchTo(config.ModeSpicetify, true); err != nil {
+		t.Fatal(err)
+	}
+	// Disable came before the call returned, so the Open that is gated cannot
+	// start Spotify when it is let go.
+	close(r.d.openGate)
+	r.a.wait()
+	if r.d.startCount() != 0 {
+		t.Fatalf("Spotify was started by an Open that was disabled: %q", r.d.order())
+	}
+	if got := r.d.order(); got != "Enable,Open,Disable,Close,StartPlain" {
+		t.Fatalf("direct calls = %q", got)
+	}
+}
+
+func TestRoundTripThroughSpicetifyEndsWithOneOpenAndTheListenerStopped(t *testing.T) {
+	r := newModeRig(t, config.Config{SpotifyDirect: true}, "off")
+	if err := r.switchTo(config.ModeSpicetify, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.switchTo(config.ModeNative, true); err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+	if r.d.count("Open") != 1 || r.d.startCount() != 1 {
+		t.Fatalf("opens %d starts %d: %q", r.d.count("Open"), r.d.startCount(), r.d.order())
+	}
+	if r.l.Running() || r.l.count("Stop") != 1 {
+		t.Fatalf("listener running=%v stops=%d", r.l.Running(), r.l.count("Stop"))
+	}
+}
+
+func TestTheUpdateQuestionNamesSpotifyOnlyInNativeWithAnAttachedLink(t *testing.T) {
+	for _, tc := range []struct {
+		mode  string
+		armed bool
+		state string
+		want  bool
+	}{
+		{config.ModeNative, true, "starting", true},
+		{config.ModeNative, true, "connected", true},
+		{config.ModeNative, true, "off", false},
+		{config.ModeNative, false, "connected", false},
+		{config.ModeSpicetify, true, "connected", false},
+		{config.ModeAccount, true, "starting", false},
+	} {
+		r := newModeRig(t, config.Config{SpotifyMode: tc.mode, SpotifyDirect: tc.armed}, tc.state)
+		if got := r.a.closesSpotify(r.store.Get()); got != tc.want {
+			t.Errorf("%s armed=%v link=%s: closesSpotify = %v, want %v", tc.mode, tc.armed, tc.state, got, tc.want)
+		}
+	}
+}
+
+// blockingBegin is an account whose Begin waits, as a sign-in does while an
+// earlier one is still closing its listener.
+type blockingBegin struct {
+	fakeAccount
+	in, gate chan struct{}
+}
+
+func (b *blockingBegin) Begin(id string) error {
+	b.rec("Begin " + id)
+	close(b.in)
+	<-b.gate
+	return nil
+}
+
+func TestSwitchingModeDoesNotWaitForASlowSignInAndTheSignInIsCancelled(t *testing.T) {
+	acc := &blockingBegin{in: make(chan struct{}), gate: make(chan struct{})}
+	f := newFake()
+	dp := f.deps(t, config.Config{SpotifyMode: config.ModeAccount})
+	dp.Account = acc
+	a := New(dp)
+	errc := make(chan error, 1)
+	go func() { errc <- a.Do("accountBegin", mustJSON(goodClientID)) }()
+	<-acc.in
+	done := make(chan error, 1)
+	go func() {
+		done <- a.Do("setSpotifyMode", mustJSON(map[string]any{"mode": "native"}))
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch waited for the sign-in to start")
+	}
+	close(acc.gate)
+	err := <-errc
+	if err == nil || err.Error() != "Pick Spotify Dev App first." {
+		t.Fatalf("err = %v", err)
+	}
+	// Once by the switch, and once more for the sign-in that began after it.
+	if acc.count("Cancel") != 2 {
+		t.Fatalf("Cancel called %d times", acc.count("Cancel"))
+	}
+	a.wait()
+}
+
+func TestSwitchingModeDoesNotWaitForTheReadAfterAnExtensionInstall(t *testing.T) {
+	r := newModeRig(t, config.Config{SpotifyMode: config.ModeSpicetify}, "off")
+	r.a.Refresh()
+	r.c.mu.Lock()
+	r.c.locateReached, r.c.locateGate = make(chan struct{}, 1), make(chan struct{})
+	r.c.fp = "changed" // the extension file changed: the refresh runs Spicetify
+	reached, gate := r.c.locateReached, r.c.locateGate
+	r.c.mu.Unlock()
+	errc := make(chan error, 1)
+	go func() { errc <- r.a.Do("installExtension", nil) }()
+	<-reached
+	done := make(chan error, 1)
+	go func() { done <- r.switchTo(config.ModeAccount, false) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch waited for Spicetify to be read")
+	}
+	close(gate)
+	if err := <-errc; err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+}

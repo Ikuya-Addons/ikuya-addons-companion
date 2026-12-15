@@ -135,21 +135,22 @@ func (a *App) doAccount(action string, arg json.RawMessage) error {
 			return errors.New(action + " needs a text value")
 		}
 	}
-	// A sign-in and the follow choice belong to Dev App mode. The mode is held
-	// for the whole action, so a switch away cannot slip in between the check and
-	// the sign-in starting, and cancels it afterwards.
-	if action == "accountBegin" || action == "accountFollow" {
-		a.modeMu.Lock()
-		defer a.modeMu.Unlock()
-		if !a.d.Store.Get().AccountOn() {
-			return errPickDevApp
-		}
+	// A sign-in and the follow choice belong to Dev App mode. The mode mutex is
+	// held for the check only: a switch away that lands while Begin runs is caught
+	// by the second look below, which cancels the sign-in.
+	if (action == "accountBegin" || action == "accountFollow") && !a.inMode(config.ModeAccount) {
+		return errPickDevApp
 	}
 	a.accMu.Lock()
 	defer a.accMu.Unlock()
 	switch action {
 	case "accountBegin":
-		return a.accountBegin(acc, s)
+		err := a.accountBegin(acc, s)
+		if !a.inMode(config.ModeAccount) {
+			acc.Cancel()
+			return errPickDevApp
+		}
+		return err
 	case "accountCancel":
 		acc.Cancel()
 		a.refresh()

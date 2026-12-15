@@ -82,7 +82,12 @@ func (a *App) switchMode(to string, confirm bool) (changed, entered bool, err er
 	// What leaving Native would do to a Spotify this program started, decided
 	// here, with the locks held, and not when the queued job runs.
 	directWas := cfg.DirectOn() && a.d.Direct != nil
-	attached := directWas && directAttached(a.directLinkState(cfg))
+	// "Starting" includes an Open that is queued or running: the link's own state
+	// is still off until that Open has begun.
+	a.mu.Lock()
+	opening := a.directOpening > 0
+	a.mu.Unlock()
+	attached := directWas && (opening || directAttached(a.directLinkState(cfg)))
 	armedIn := to == config.ModeNative && cfg.SpotifyDirect && a.d.Direct != nil
 	if (attached || armedIn) && !confirm {
 		return false, false, errors.New(msgSpotifyWillRestart)
@@ -144,4 +149,12 @@ func (a *App) switchMode(to string, confirm bool) (changed, entered bool, err er
 	// 6. The engine rebuilds its player for the new mode, once.
 	a.d.Restart()
 	return true, to == config.ModeSpicetify, nil
+}
+
+// inMode reports whether the saved mode is mode, under the mode mutex, which is
+// held for the look only.
+func (a *App) inMode(mode string) bool {
+	a.modeMu.Lock()
+	defer a.modeMu.Unlock()
+	return a.d.Store.Get().Mode() == mode
 }

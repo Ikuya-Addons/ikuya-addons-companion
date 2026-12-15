@@ -24,6 +24,8 @@ type fakeDirect struct {
 	openErr  error
 	openTo   string // the state Open leaves the link in; "starting" when empty
 	openGate chan struct{}
+	disabled bool // set by Disable, cleared by Enable, as in the real link
+	starts   int  // times an Open really started Spotify; not among calls, which tests compare
 }
 
 func (d *fakeDirect) rec(s string) { d.mu.Lock(); d.calls = append(d.calls, s); d.mu.Unlock() }
@@ -40,19 +42,37 @@ func (d *fakeDirect) count(s string) int {
 }
 
 func (d *fakeDirect) StartPlain() error { d.rec("StartPlain"); return nil }
-func (d *fakeDirect) Enable()           { d.rec("Enable") }
-func (d *fakeDirect) Disable()          { d.rec("Disable") }
+func (d *fakeDirect) Enable() {
+	d.rec("Enable")
+	d.mu.Lock()
+	d.disabled = false
+	d.mu.Unlock()
+}
+
+func (d *fakeDirect) Disable() {
+	d.rec("Disable")
+	d.mu.Lock()
+	d.disabled = true
+	d.mu.Unlock()
+}
 
 func (d *fakeDirect) Open(context.Context) error {
 	d.rec("Open")
 	d.mu.Lock()
-	gate := d.openGate
+	gate, off := d.openGate, d.disabled
 	d.mu.Unlock()
+	if off {
+		return errors.New("disabled") // the real link returns at once while disabled
+	}
 	if gate != nil {
 		<-gate
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.disabled {
+		return errors.New("disabled") // Disable ends an Open that is running
+	}
+	d.starts++
 	d.state = "starting"
 	if d.openTo != "" {
 		d.state = d.openTo

@@ -940,3 +940,26 @@ func TestTheLimitCountsFromWhenTheSignInPageIsGone(t *testing.T) {
 	r.advance(2 * time.Minute)
 	stateIs(t, r.l, StateFailed)
 }
+
+func TestWaitGoneReturnsAtOnceWithNothingStartedAndAfterTheStartedSpotifyExited(t *testing.T) {
+	r := newRig(t)
+	began := time.Now()
+	r.l.WaitGone(time.Minute)
+	if time.Since(began) > time.Second {
+		t.Fatal("waited with nothing started")
+	}
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "serve", func() bool { return len(r.ord.list()) == 3 })
+	_ = r.l.Close()
+	r.l.WaitGone(10 * time.Second)
+	r.l.mu.Lock()
+	g := r.l.gone
+	r.l.mu.Unlock()
+	select {
+	case <-g:
+	default:
+		t.Fatal("WaitGone returned before the Spotify it started had exited")
+	}
+}
