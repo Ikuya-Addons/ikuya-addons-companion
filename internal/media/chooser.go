@@ -46,7 +46,7 @@ type Sources struct {
 	// image means none.
 	WebCover func() (image []byte, generation uint64)
 	// OnLocalChange, when not nil, is called each time the system session
-	// changes while the connection is merged with it; it must not block.
+	// changes, whichever source is answering; it must not block.
 	OnLocalChange func()
 }
 
