@@ -621,6 +621,7 @@
   const KEEP_SEARCH_COVERS = 8; // the companion holds two sets; a few more replies of slack cost little (25 small entries each)
   const SEARCH_BUDGET_MS = 5000; // one request, whatever it takes; the companion gives up after 6 s
   const SEARCH_FIRST_MS = 2500; // the most the first call may take
+  const SEARCH_LENGTHS_MS = 1000; // the most the song lengths may add to a search
   const ENTITY_TYPE = { song: "track", artist: "artist", album: "album", playlist: "playlist" };
 
   // The address of a result of this kind (song, artist, album, playlist) when
@@ -885,6 +886,30 @@
     return env.timeout(Promise.resolve().then(fn), ms);
   }
 
+  // The mixed result list names its songs without their lengths. One more
+  // query gives them; when it fails or is not there the lengths stay unknown.
+  // Seen working against a live Spotify: GraphQL.Request(Definitions.
+  // decorateContextTracks, {uris}) answers {data: {tracks: [{uri, duration:
+  // {totalMilliseconds}}]}}. env: {now, timeout, tracksDef, request}.
+  async function fillSongLengths(env, out, end) {
+    const need = out.items.filter(function (it) { return it.kind === "song" && !(it.count > 0); });
+    if (!env.tracksDef || need.length === 0) return out;
+    try {
+      const r = await callWithin(env, end, SEARCH_LENGTHS_MS, function () {
+        return env.request(env.tracksDef, { uris: need.map(function (it) { return it.uri; }) });
+      });
+      const list = r && r.data && Array.isArray(r.data.tracks) ? r.data.tracks : [];
+      const found = {};
+      for (const t of list) {
+        if (t && typeof t === "object" && typeof t.uri === "string") found[t.uri] = seconds(t);
+      }
+      for (const it of need) {
+        if (Object.prototype.hasOwnProperty.call(found, it.uri) && found[it.uri] > 0) it.count = found[it.uri];
+      }
+    } catch (e) { /* the rows are shown without lengths */ }
+    return out;
+  }
+
   // The variables of a search query. Spotify refuses the query when one it
   // expects is missing, so all of them are always sent.
   function searchVariables(query) {
@@ -907,7 +932,7 @@
   // items). The last resort, CosmosAsync.get on the Web API search address,
   // answers {tracks, artists, albums, playlists} (each with items); Spotify
   // often refuses it. All shapes are read by parseSearchResponse. env: {now,
-  // timeout, searchDefs, request(def, variables), cosmos}.
+  // timeout, searchDefs, tracksDef, request(def, variables), cosmos}.
   async function readSearchBudgeted(env, query, totalMs) {
     const end = env.now() + totalMs;
     const defs = env.searchDefs || (env.searchDef ? [env.searchDef] : []);
@@ -917,7 +942,7 @@
           return env.request(def, searchVariables(query));
         });
         const out = parseSearchResponse(r);
-        if (out) return out;
+        if (out) return fillSongLengths(env, out, end);
       } catch (e) { /* try the next way */ }
     }
     if (!env.cosmos) return null;
@@ -1608,6 +1633,7 @@
         now: function () { return Date.now(); },
         timeout: withTimeout,
         searchDefs: searchDefinitions(),
+        tracksDef: definition("decorateContextTracks"),
         artistDef: definition("queryArtistOverview"),
         request: function (def, vars) { return g.Request(def, vars); },
         cosmos: cosmos(),
