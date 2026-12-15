@@ -21,15 +21,16 @@ const (
 	pagePrefix = "https://xpui.app.spotify.com/"
 	// writeLimit bounds one companion-to-page message.
 	writeLimit = 5 * time.Second
+	// setupLimit bounds the calls that prepare one page.
+	setupLimit = 30 * time.Second
 	// inQueue is how many received messages wait for ReadTextIdle.
 	inQueue = 256
-)
+	// objectGroup names the remote objects the startup scripts create, so they
+	// can be released.
+	objectGroup = "wowify"
 
-var (
-	// pollInterval and findLimit govern the search for the page (variables so
-	// that tests can shorten them).
-	pollInterval = 250 * time.Millisecond
-	findLimit    = 30 * time.Second
+	defaultPollInterval = 250 * time.Millisecond
+	defaultFindLimit    = 30 * time.Second
 )
 
 var (
@@ -39,12 +40,19 @@ var (
 	ErrNotAttached = errors.New("spotifydirect: not attached to a Spotify page")
 )
 
+// connOptions are the timings of the page search; tests shorten them.
+type connOptions struct {
+	pollInterval time.Duration
+	findLimit    time.Duration
+}
+
 // Conn is a text-message connection to a script in Spotify's page. It is safe
 // for concurrent use. It does not own the Pipe: closing the Conn leaves the
 // Pipe to its owner.
 type Conn struct {
 	p       *Pipe
 	scripts []string
+	opts    connOptions
 
 	ctx    context.Context // ends the Conn's own work
 	cancel context.CancelFunc
@@ -52,39 +60,54 @@ type Conn struct {
 	in       chan string   // messages from the page, in order
 	pumpDone chan struct{} // closed when the event loop has finished
 
-	mu      sync.Mutex // guards session and target
-	session string     // flattened session of the attached page; empty when detached
-	target  string
+	// attachMu serialises attaching, so two searches never set up two pages.
+	attachMu sync.Mutex
+
+	mu        sync.Mutex // guards the fields below
+	session   string     // flattened session of the page we attached to; empty when detached
+	target    string
+	ready     bool // the page is fully prepared: WriteText may use it
+	searching bool // a search for a page is running
+	again     bool // the page was lost while a search was running
 }
 
 // Attach finds the Spotify page, attaches to it, installs the binding and runs
 // every script in it now and on each new document. It returns an error if no
 // page appears within 30 seconds or ctx ends. Afterwards the Conn follows the
-// page: if its target goes away it looks for a page again.
+// page: if its target goes away it looks for a page again, and it attaches to
+// a page that appears (or navigates to Spotify) later. The caller owns p and
+// must close it if Attach fails.
 func Attach(ctx context.Context, p *Pipe, scripts []string) (*Conn, error) {
+	return attachWith(ctx, p, scripts, connOptions{pollInterval: defaultPollInterval, findLimit: defaultFindLimit})
+}
+
+func attachWith(ctx context.Context, p *Pipe, scripts []string, opts connOptions) (*Conn, error) {
 	c := &Conn{
 		p:        p,
 		scripts:  append([]string(nil), scripts...),
+		opts:     opts,
 		in:       make(chan string, inQueue),
 		pumpDone: make(chan struct{}),
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
+	// The pump runs from the start so that the burst of events discovery
+	// causes cannot overflow the pipe's event buffer.
+	go c.pump()
 
 	// Discovery makes the browser announce targets as they come and go.
 	if _, err := p.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
 		c.cancel()
 		return nil, err
 	}
-	id, err := c.find(ctx, findLimit)
+	id, err := c.find(ctx, opts.findLimit)
 	if err != nil {
 		c.cancel()
 		return nil, err
 	}
-	if err := c.setup(ctx, id); err != nil {
+	if err := c.attachTo(ctx, id); err != nil {
 		c.cancel()
 		return nil, err
 	}
-	go c.pump()
 	return c, nil
 }
 
@@ -96,8 +119,9 @@ func (c *Conn) Close() error {
 
 // ReadTextIdle returns the next message the page sent. An idle of 0 waits
 // without limit; otherwise it fails with an error matching
-// os.ErrDeadlineExceeded when nothing arrived within idle. Messages that
-// arrived before the Conn or the Pipe ended are still delivered first.
+// os.ErrDeadlineExceeded when nothing arrived within idle. It also ends when
+// the Conn or the Pipe ends; messages that arrived before that are still
+// delivered first.
 func (c *Conn) ReadTextIdle(idle time.Duration) (string, error) {
 	select {
 	case s := <-c.in:
@@ -116,30 +140,32 @@ func (c *Conn) ReadTextIdle(idle time.Duration) (string, error) {
 	case <-expired:
 		return "", os.ErrDeadlineExceeded
 	case <-c.pumpDone:
-		select {
-		case s := <-c.in:
-			return s, nil
-		default:
-		}
-		if c.ctx.Err() == nil {
-			if err := c.p.Err(); err != nil {
-				return "", err
-			}
-		}
-		return "", ErrClosed
+	case <-c.p.Done():
 	}
+	select {
+	case s := <-c.in:
+		return s, nil
+	default:
+	}
+	if c.ctx.Err() == nil {
+		if err := c.p.Err(); err != nil {
+			return "", err
+		}
+	}
+	return "", ErrClosed
 }
 
 // WriteText delivers s to the page's window.__wowifyRecv. The text is passed
-// as a JSON string literal, never spliced into the script.
+// as a JSON string literal, never spliced into the script, and the call
+// evaluates to undefined so nothing is kept in the page or sent back.
 func (c *Conn) WriteText(s string) error {
 	if c.ctx.Err() != nil {
 		return ErrClosed
 	}
 	c.mu.Lock()
-	session := c.session
+	session, ready := c.session, c.ready
 	c.mu.Unlock()
-	if session == "" {
+	if session == "" || !ready {
 		return ErrNotAttached
 	}
 	lit, err := json.Marshal(s)
@@ -148,7 +174,7 @@ func (c *Conn) WriteText(s string) error {
 	}
 	ctx, cancel := context.WithTimeout(c.ctx, writeLimit)
 	defer cancel()
-	return c.evaluate(ctx, session, "window.__wowifyRecv("+string(lit)+")")
+	return c.evaluate(ctx, session, "void window.__wowifyRecv("+string(lit)+")", "")
 }
 
 type targetInfo struct {
@@ -164,39 +190,30 @@ func (t targetInfo) isSpotifyPage() bool {
 // find polls for the Spotify page until one shows up, the limit passes
 // (ErrNoPage) or ctx ends.
 func (c *Conn) find(ctx context.Context, limit time.Duration) (string, error) {
-	limitTimer := time.NewTimer(limit)
-	defer limitTimer.Stop()
-	lctx, cancel := context.WithCancel(ctx)
+	lctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	go func() {
-		select {
-		case <-limitTimer.C:
-			cancel()
-		case <-lctx.Done():
+	noPage := func() (string, error) {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
-	}()
+		return "", ErrNoPage
+	}
 	for {
 		id, err := c.findOnce(lctx)
 		switch {
 		case err == nil && id != "":
 			return id, nil
-		case err != nil && ctx.Err() != nil:
-			return "", ctx.Err()
 		case err != nil && lctx.Err() == nil:
 			return "", err // the pipe or the browser failed
 		case lctx.Err() != nil:
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return "", ErrNoPage
+			return noPage()
 		}
+		t := time.NewTimer(c.opts.pollInterval)
 		select {
-		case <-time.After(pollInterval):
+		case <-t.C:
 		case <-lctx.Done():
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return "", ErrNoPage
+			t.Stop()
+			return noPage()
 		}
 	}
 }
@@ -220,8 +237,24 @@ func (c *Conn) findOnce(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// setup attaches to the target and prepares its page.
-func (c *Conn) setup(ctx context.Context, targetID string) error {
+// attachTo prepares the target unless a page is already attached. Only one
+// attach runs at a time.
+func (c *Conn) attachTo(ctx context.Context, targetID string) error {
+	c.attachMu.Lock()
+	defer c.attachMu.Unlock()
+	c.mu.Lock()
+	attached := c.session != ""
+	c.mu.Unlock()
+	if attached {
+		return nil
+	}
+	return c.setup(ctx, targetID)
+}
+
+// setup attaches to the target and prepares its page. The session is
+// recorded as soon as it exists, so that messages the scripts send while they
+// start are not lost; WriteText waits for ready.
+func (c *Conn) setup(ctx context.Context, targetID string) (err error) {
 	raw, err := c.p.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true})
 	if err != nil {
 		return err
@@ -232,10 +265,25 @@ func (c *Conn) setup(ctx context.Context, targetID string) error {
 	if err := json.Unmarshal(raw, &att); err != nil {
 		return err
 	}
-	if att.SessionID == "" {
+	s := att.SessionID
+	if s == "" {
 		return errors.New("spotifydirect: attach returned no session")
 	}
-	s := att.SessionID
+	c.mu.Lock()
+	c.session, c.target, c.ready = s, targetID, false
+	c.mu.Unlock()
+	defer func() {
+		if err == nil {
+			return
+		}
+		// Leave no half-prepared page behind: the next one gets a fresh try.
+		c.mu.Lock()
+		if c.session == s {
+			c.session, c.target, c.ready = "", "", false
+		}
+		c.mu.Unlock()
+	}()
+
 	for _, step := range []struct {
 		method string
 		params any
@@ -252,19 +300,37 @@ func (c *Conn) setup(ctx context.Context, targetID string) error {
 		if _, err := c.p.Call(ctx, s, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": src}); err != nil {
 			return err
 		}
-		if err := c.evaluate(ctx, s, src); err != nil {
+		if err := c.evaluate(ctx, s, src, objectGroup); err != nil {
 			return err
 		}
 	}
+	if len(c.scripts) > 0 {
+		// Best effort: this only frees what the startup scripts returned.
+		_, _ = c.p.Call(ctx, s, "Runtime.releaseObjectGroup", map[string]any{"objectGroup": objectGroup})
+	}
 	c.mu.Lock()
-	c.session, c.target = s, targetID
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.session != s {
+		return errors.New("spotifydirect: the page went away during setup")
+	}
+	c.ready = true
 	return nil
 }
 
-// evaluate runs an expression in the page and fails if it raised.
-func (c *Conn) evaluate(ctx context.Context, session, expression string) error {
-	raw, err := c.p.Call(ctx, session, "Runtime.evaluate", map[string]any{"expression": expression})
+// evaluate runs an expression in the page and fails if it raised. Nothing is
+// returned by value and promises are not awaited; a group, when given, names
+// the remote objects so the caller can release them.
+func (c *Conn) evaluate(ctx context.Context, session, expression, group string) error {
+	params := map[string]any{
+		"expression":    expression,
+		"silent":        true,
+		"returnByValue": false,
+		"awaitPromise":  false,
+	}
+	if group != "" {
+		params["objectGroup"] = group
+	}
+	raw, err := c.p.Call(ctx, session, "Runtime.evaluate", params)
 	if err != nil {
 		return err
 	}
@@ -277,9 +343,9 @@ func (c *Conn) evaluate(ctx context.Context, session, expression string) error {
 	return nil
 }
 
-// pump handles the events of the pipe until the Conn or the pipe ends. It is
-// the only place that changes which page the Conn is attached to once Attach
-// has returned.
+// pump handles the events of the pipe until the Conn or the pipe ends. It never
+// waits on the browser: attaching and searching run in their own goroutines,
+// so events keep being consumed.
 func (c *Conn) pump() {
 	defer close(c.pumpDone)
 	events := c.p.Events()
@@ -297,11 +363,11 @@ func (c *Conn) pump() {
 }
 
 func (c *Conn) handle(ev Event) {
+	c.mu.Lock()
+	session, target := c.session, c.target
+	c.mu.Unlock()
 	switch ev.Method {
 	case "Runtime.bindingCalled":
-		c.mu.Lock()
-		session := c.session
-		c.mu.Unlock()
 		if session == "" || ev.SessionID != session {
 			return
 		}
@@ -317,33 +383,32 @@ func (c *Conn) handle(ev Event) {
 		var p struct {
 			TargetID string `json:"targetId"`
 		}
-		c.mu.Lock()
-		target := c.target
-		c.mu.Unlock()
 		if json.Unmarshal(ev.Params, &p) == nil && target != "" && p.TargetID == target {
-			c.lost()
+			c.lost(session)
 		}
 	case "Target.detachedFromTarget":
 		var p struct {
 			SessionID string `json:"sessionId"`
 		}
-		c.mu.Lock()
-		session := c.session
-		c.mu.Unlock()
 		if json.Unmarshal(ev.Params, &p) == nil && session != "" && p.SessionID == session {
-			c.lost()
+			c.lost(session)
 		}
-	case "Target.targetCreated":
+	case "Target.targetCreated", "Target.targetInfoChanged":
+		// A page is usually created blank and navigates to Spotify afterwards,
+		// so a change counts like a creation. This is also what retries a
+		// setup that failed.
 		var p struct {
 			TargetInfo targetInfo `json:"targetInfo"`
 		}
-		c.mu.Lock()
-		attached := c.session != ""
-		c.mu.Unlock()
-		if attached || json.Unmarshal(ev.Params, &p) != nil || !p.TargetInfo.isSpotifyPage() {
+		if session != "" || json.Unmarshal(ev.Params, &p) != nil || !p.TargetInfo.isSpotifyPage() {
 			return
 		}
-		_ = c.setup(c.ctx, p.TargetInfo.TargetID)
+		id := p.TargetInfo.TargetID
+		go func() {
+			ctx, cancel := context.WithTimeout(c.ctx, setupLimit)
+			defer cancel()
+			_ = c.attachTo(ctx, id)
+		}()
 	}
 }
 
@@ -363,16 +428,44 @@ func (c *Conn) push(s string) {
 	}
 }
 
-// lost handles the end of the page we were attached to: it looks for a page
-// again. If none appears within the limit, the Conn stays detached and picks
-// up the next page that is created.
-func (c *Conn) lost() {
+// lost handles the end of the page we were attached to (the session it had):
+// it forgets the page and starts looking for another in the background. Only
+// one search runs at a time; a loss during a search makes it look once more.
+func (c *Conn) lost(session string) {
 	c.mu.Lock()
-	c.session, c.target = "", ""
-	c.mu.Unlock()
-	id, err := c.find(c.ctx, findLimit)
-	if err != nil {
+	if c.session != session {
+		c.mu.Unlock()
 		return
 	}
-	_ = c.setup(c.ctx, id)
+	c.session, c.target, c.ready = "", "", false
+	if c.searching {
+		c.again = true
+		c.mu.Unlock()
+		return
+	}
+	c.searching = true
+	c.mu.Unlock()
+	go c.research()
+}
+
+// research looks for a page for up to the search limit and attaches to it. If
+// none appears, the Conn stays detached and attaches when a page is created or
+// navigates to Spotify. Close ends it.
+func (c *Conn) research() {
+	for {
+		if id, err := c.find(c.ctx, c.opts.findLimit); err == nil {
+			ctx, cancel := context.WithTimeout(c.ctx, setupLimit)
+			_ = c.attachTo(ctx, id)
+			cancel()
+		}
+		c.mu.Lock()
+		again := c.again && c.session == "" && c.ctx.Err() == nil
+		c.again = false
+		if !again {
+			c.searching = false
+			c.mu.Unlock()
+			return
+		}
+		c.mu.Unlock()
+	}
 }

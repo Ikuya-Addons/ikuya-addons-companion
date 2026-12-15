@@ -10,7 +10,32 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestHandleIsDecision(t *testing.T) {
+	const want = `C:\Users\x\AppData\Roaming\Spotify\Spotify.exe`
+	returns := func(p string, err error) pathOfHandle {
+		return func(windows.Handle) (string, error) { return p, err }
+	}
+	cases := []struct {
+		name   string
+		pathOf pathOfHandle
+		want   bool
+	}{
+		{"match", returns(want, nil), true},
+		{"match ignoring case", returns(strings.ToUpper(want), nil), true},
+		{"mismatch", returns(`C:\Windows\notepad.exe`, nil), false},
+		{"same name elsewhere", returns(`C:\Other\Spotify.exe`, nil), false},
+		{"query error", returns(want, errors.New("denied")), false},
+	}
+	for _, c := range cases {
+		if got := handleIs(0, want, c.pathOf); got != c.want {
+			t.Errorf("%s: handleIs = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
 
 // childEnv makes this test binary act as a stand-in for Spotify: it reads the
 // two inherited handles from its command line, echoes one message and exits

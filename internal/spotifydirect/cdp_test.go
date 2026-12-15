@@ -115,8 +115,8 @@ func TestCallOmitsSessionIDAndParamsWhenEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(s, "sessionId") {
-		t.Fatalf("sessionId present: %q", s)
+	if strings.Contains(s, "sessionId") || strings.Contains(s, "params") {
+		t.Fatalf("sessionId or params present: %q", s)
 	}
 }
 
@@ -255,7 +255,7 @@ func TestUnlistedEventsAreNotDelivered(t *testing.T) {
 
 func TestAllListedEventsDelivered(t *testing.T) {
 	p, peer := newTestPipe(t)
-	methods := []string{"Runtime.bindingCalled", "Target.targetCreated", "Target.targetDestroyed", "Target.detachedFromTarget"}
+	methods := []string{"Runtime.bindingCalled", "Target.targetCreated", "Target.targetDestroyed", "Target.targetInfoChanged", "Target.detachedFromTarget"}
 	for _, m := range methods {
 		peer.send(t, fmt.Sprintf(`{"method":%q,"params":{}}`, m))
 	}
@@ -321,5 +321,92 @@ func TestCloseTwiceAndFailsPending(t *testing.T) {
 	}
 	if !errors.Is(p.Err(), ErrClosed) {
 		t.Fatalf("Err = %v", p.Err())
+	}
+}
+
+func TestCallHonoursContextWhilePeerNotReading(t *testing.T) {
+	p, _ := newTestPipe(t) // the peer never reads, so every write stalls
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := p.Call(ctx, "", "Stalled.first", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first call err = %v, want DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("first call took %v", d)
+	}
+	// The writer is stuck on the first frame; a second caller still returns.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel2()
+	if _, err := p.Call(ctx2, "", "Stalled.second", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second call err = %v, want DeadlineExceeded", err)
+	}
+	p.Close()
+	select {
+	case <-p.writerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer goroutine still running after Close")
+	}
+}
+
+func TestFramesKeepAcceptanceOrder(t *testing.T) {
+	p, peer := newTestPipe(t)
+	ctx := ctxTimeout(t)
+	for i := range 5 {
+		go func() { _, _ = p.Call(ctx, "", fmt.Sprintf("Order.m%d", i), nil) }()
+		// Wait until the call is on the wire before starting the next.
+		if got := peer.read(t); got.Method != fmt.Sprintf("Order.m%d", i) {
+			t.Fatalf("frame %d = %s", i, got.Method)
+		}
+	}
+}
+
+// padded returns a Target.targetCreated message of exactly n bytes.
+func padded(n int) string {
+	const head = `{"method":"Target.targetCreated","params":{"pad":"`
+	const tail = `"}}`
+	return head + strings.Repeat("a", n-len(head)-len(tail)) + tail
+}
+
+func TestMessageOfExactlyTheCapIsDelivered(t *testing.T) {
+	p, peer := newTestPipe(t)
+	go peer.out.Write([]byte(padded(maxMessage) + "\x00"))
+	select {
+	case ev := <-p.Events():
+		if ev.Method != "Target.targetCreated" || len(ev.Params) < maxMessage-100 {
+			t.Fatalf("event = %s, %d bytes", ev.Method, len(ev.Params))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("message of exactly the cap not delivered")
+	}
+}
+
+func TestMessageOneByteOverTheCapEndsThePipe(t *testing.T) {
+	p, peer := newTestPipe(t)
+	go peer.out.Write([]byte(padded(maxMessage+1) + "\x00"))
+	select {
+	case <-p.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("pipe did not end")
+	}
+	if !errors.Is(p.Err(), ErrTooLarge) {
+		t.Fatalf("Err = %v", p.Err())
+	}
+}
+
+func TestMalformedFrameDoesNotStopTheReader(t *testing.T) {
+	p, peer := newTestPipe(t)
+	peer.send(t, `{"method":"Target.targetCreated","params":{"n":1}}`)
+	peer.send(t, `this is { not json`)
+	peer.send(t, `{"method":"Target.targetCreated","params":{"n":2}}`)
+	for _, want := range []string{`{"n":1}`, `{"n":2}`} {
+		select {
+		case ev := <-p.Events():
+			if string(ev.Params) != want {
+				t.Fatalf("params %s, want %s", ev.Params, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("missing event %s", want)
+		}
 	}
 }

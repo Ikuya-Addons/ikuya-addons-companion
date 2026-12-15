@@ -53,6 +53,7 @@ var deliveredEvents = map[string]bool{
 	"Runtime.bindingCalled":     true,
 	"Target.targetCreated":      true,
 	"Target.targetDestroyed":    true,
+	"Target.targetInfoChanged":  true,
 	"Target.detachedFromTarget": true,
 }
 
@@ -62,7 +63,11 @@ type Pipe struct {
 	r io.ReadCloser
 	w io.WriteCloser
 
-	writeMu sync.Mutex // serialises writes so messages never interleave
+	// writeCh feeds the single writer goroutine, so frames reach the wire in
+	// the order Call accepted them and a stalled peer never holds a caller
+	// past its context.
+	writeCh    chan []byte
+	writerDone chan struct{} // closed when the writer goroutine has returned
 
 	mu      sync.Mutex // guards nextID, pending, err and the end of the pipe
 	nextID  int64
@@ -86,7 +91,11 @@ func NewPipe(r io.ReadCloser, w io.WriteCloser) *Pipe {
 		pending: make(map[int64]chan callResponse),
 		events:  make(chan Event, eventBuffer),
 		done:    make(chan struct{}),
+
+		writeCh:    make(chan []byte),
+		writerDone: make(chan struct{}),
 	}
+	go p.writeLoop()
 	go p.readLoop()
 	return p
 }
@@ -120,8 +129,9 @@ type outgoing struct {
 }
 
 // Call sends a command and waits for its response. A response with an error
-// member returns *CallError. Cancelling ctx abandons the call and leaves the
-// pipe usable.
+// member returns *CallError. Cancelling ctx abandons the call, at any point
+// including while the peer is not reading, and leaves the pipe usable. A write
+// that never completes is ended by Close.
 func (p *Pipe) Call(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -150,12 +160,13 @@ func (p *Pipe) Call(ctx context.Context, sessionID, method string, params any) (
 		return nil, err
 	}
 	msg = append(msg, 0)
-	p.writeMu.Lock()
-	_, err = p.w.Write(msg)
-	p.writeMu.Unlock()
-	if err != nil {
+	select {
+	case p.writeCh <- msg:
+	case <-ctx.Done():
 		forget()
-		p.end(err)
+		return nil, ctx.Err()
+	case <-p.done:
+		forget()
 		return nil, p.Err()
 	}
 
@@ -189,6 +200,22 @@ func (p *Pipe) end(reason error) {
 		ch <- callResponse{err: reason} // buffered, one send per call
 	}
 	close(p.done)
+}
+
+// writeLoop is the only goroutine that writes to the peer.
+func (p *Pipe) writeLoop() {
+	defer close(p.writerDone)
+	for {
+		select {
+		case <-p.done:
+			return
+		case msg := <-p.writeCh:
+			if _, err := p.w.Write(msg); err != nil {
+				p.end(err)
+				return
+			}
+		}
+	}
 }
 
 type incoming struct {

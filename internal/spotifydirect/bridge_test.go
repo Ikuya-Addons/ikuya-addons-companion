@@ -79,6 +79,10 @@ func (b *fakeBrowser) serve() {
 				result = fmt.Sprintf(`{"sessionId":"S-%s"}`, p.TargetID)
 			}
 		}
+		if strings.HasPrefix(result, "!") {
+			b.emit(fmt.Sprintf(`{"id":%d,"error":{"code":-32000,"message":"scripted failure"}}`, r.ID))
+			continue
+		}
 		b.emit(fmt.Sprintf(`{"id":%d,"result":%s}`, r.ID, result))
 	}
 }
@@ -128,16 +132,13 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func fastPolling(t *testing.T, limit time.Duration) {
-	t.Helper()
-	oldPoll, oldLimit := pollInterval, findLimit
-	pollInterval, findLimit = 2*time.Millisecond, limit
-	t.Cleanup(func() { pollInterval, findLimit = oldPoll, oldLimit })
+func fastOpts(limit time.Duration) connOptions {
+	return connOptions{pollInterval: 2 * time.Millisecond, findLimit: limit}
 }
 
-func attach(t *testing.T, p *Pipe, scripts ...string) *Conn {
+func attach(t *testing.T, p *Pipe, opts connOptions, scripts ...string) *Conn {
 	t.Helper()
-	c, err := Attach(ctxTimeout(t), p, scripts)
+	c, err := attachWith(ctxTimeout(t), p, scripts, opts)
 	if err != nil {
 		t.Fatalf("Attach: %v", err)
 	}
@@ -151,7 +152,7 @@ func bindingEvent(session, name, payload string) string {
 }
 
 func TestAttachSequence(t *testing.T) {
-	fastPolling(t, 5*time.Second)
+	opts := fastOpts(5 * time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(
 		pageInfo("T0", "https://example.com/"),
@@ -159,7 +160,7 @@ func TestAttachSequence(t *testing.T) {
 		fmt.Sprintf(`{"targetId":"W","type":"service_worker","url":%q}`, pageURL),
 		pageInfo("T1", pageURL),
 	)
-	attach(t, p, "window.a=1", "window.b=2")
+	attach(t, p, opts, "window.a=1", "window.b=2")
 
 	want := []string{
 		"Target.setDiscoverTargets",
@@ -172,6 +173,7 @@ func TestAttachSequence(t *testing.T) {
 		"Runtime.evaluate@S-T1",
 		"Page.addScriptToEvaluateOnNewDocument@S-T1",
 		"Runtime.evaluate@S-T1",
+		"Runtime.releaseObjectGroup@S-T1",
 	}
 	if got := b.methods(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("methods:\n got %v\nwant %v", got, want)
@@ -205,17 +207,28 @@ func TestAttachSequence(t *testing.T) {
 	if m := params(9); m["expression"] != "window.b=2" {
 		t.Fatalf("evaluate params %v", m)
 	}
+	// Startup scripts are evaluated quietly, without values, in a group that
+	// is released afterwards.
+	for _, i := range []int{7, 9} {
+		m := params(i)
+		if m["silent"] != true || m["returnByValue"] != false || m["awaitPromise"] != false || m["objectGroup"] != objectGroup {
+			t.Fatalf("evaluate %d params %v", i, m)
+		}
+	}
+	if m := params(10); m["objectGroup"] != objectGroup {
+		t.Fatalf("releaseObjectGroup params %v", m)
+	}
 }
 
 func TestAttachWaitsForPage(t *testing.T) {
-	fastPolling(t, 5*time.Second)
+	opts := fastOpts(5 * time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T0", "https://example.com/"))
 	go func() {
 		time.Sleep(30 * time.Millisecond)
 		b.setTargets(pageInfo("T0", "https://example.com/"), pageInfo("T1", pageURL))
 	}()
-	attach(t, p)
+	attach(t, p, opts)
 	if b.count("Runtime.enable", "S-T1") != 1 {
 		t.Fatalf("not attached to T1: %v", b.methods())
 	}
@@ -225,11 +238,11 @@ func TestAttachWaitsForPage(t *testing.T) {
 }
 
 func TestAttachNoPageIsAnError(t *testing.T) {
-	fastPolling(t, 40*time.Millisecond)
+	opts := fastOpts(40 * time.Millisecond)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T0", "https://example.com/"))
 	start := time.Now()
-	c, err := Attach(ctxTimeout(t), p, nil)
+	c, err := attachWith(ctxTimeout(t), p, nil, opts)
 	if err == nil {
 		c.Close()
 		t.Fatal("Attach succeeded without a Spotify page")
@@ -243,17 +256,17 @@ func TestAttachNoPageIsAnError(t *testing.T) {
 }
 
 func TestAttachHonoursContext(t *testing.T) {
-	fastPolling(t, time.Minute)
+	opts := fastOpts(time.Minute)
 	p, _ := newFakeBrowser(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if _, err := Attach(ctx, p, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := attachWith(ctx, p, nil, opts); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestAttachScriptException(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
 	b.onRequest = func(r request) (string, bool) {
@@ -262,17 +275,17 @@ func TestAttachScriptException(t *testing.T) {
 		}
 		return "", false
 	}
-	if c, err := Attach(ctxTimeout(t), p, []string{"boom()"}); err == nil {
+	if c, err := attachWith(ctxTimeout(t), p, []string{"boom()"}, opts); err == nil {
 		c.Close()
 		t.Fatal("Attach ignored a script exception")
 	}
 }
 
 func TestWriteTextExpression(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	hostile := "quo\"te back\\slash line sep  </script><!-- \x00 and 日本"
 	if err := c.WriteText(hostile); err != nil {
 		t.Fatal(err)
@@ -283,13 +296,20 @@ func TestWriteTextExpression(t *testing.T) {
 		t.Fatalf("last request = %+v", last)
 	}
 	var params struct {
-		Expression string `json:"expression"`
+		Expression    string `json:"expression"`
+		Silent        bool   `json:"silent"`
+		ReturnByValue bool   `json:"returnByValue"`
+		AwaitPromise  bool   `json:"awaitPromise"`
+		ObjectGroup   string `json:"objectGroup"`
 	}
 	if err := json.Unmarshal(last.Params, &params); err != nil {
 		t.Fatal(err)
 	}
+	if !params.Silent || params.ReturnByValue || params.AwaitPromise || params.ObjectGroup != "" {
+		t.Fatalf("WriteText evaluate params = %+v", params)
+	}
 	lit, _ := json.Marshal(hostile)
-	if want := "window.__wowifyRecv(" + string(lit) + ")"; params.Expression != want {
+	if want := "void window.__wowifyRecv(" + string(lit) + ")"; params.Expression != want {
 		t.Fatalf("expression = %q, want %q", params.Expression, want)
 	}
 	for _, bad := range []string{" ", " ", "</script>", "\x00"} {
@@ -300,10 +320,10 @@ func TestWriteTextExpression(t *testing.T) {
 }
 
 func TestWriteTextReportsPageException(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	b.onRequest = func(r request) (string, bool) {
 		if r.Method == "Runtime.evaluate" {
 			return `{"result":{"type":"object"},"exceptionDetails":{"text":"Uncaught"}}`, true
@@ -316,10 +336,10 @@ func TestWriteTextReportsPageException(t *testing.T) {
 }
 
 func TestReadTextDeliversInOrderAndDropsOversized(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 
 	exact := strings.Repeat("e", maxPayload)
 	b.emit(bindingEvent("S-T1", "__wowifySend", "one"))
@@ -344,10 +364,10 @@ func TestReadTextDeliversInOrderAndDropsOversized(t *testing.T) {
 }
 
 func TestReadTextIdleZeroWaitsWithoutLimit(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	got := make(chan string, 1)
 	go func() {
 		s, err := c.ReadTextIdle(0)
@@ -368,10 +388,10 @@ func TestReadTextIdleZeroWaitsWithoutLimit(t *testing.T) {
 }
 
 func TestReadTextAfterCloseAndPipeEnd(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	b.emit(bindingEvent("S-T1", "__wowifySend", "queued"))
 	waitFor(t, "queued message", func() bool { return len(c.in) == 1 })
 	p.Close()
@@ -393,10 +413,10 @@ func TestReadTextAfterCloseAndPipeEnd(t *testing.T) {
 }
 
 func TestCloseWakesReader(t *testing.T) {
-	fastPolling(t, time.Second)
+	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	res := make(chan error, 1)
 	go func() {
 		_, err := c.ReadTextIdle(0)
@@ -415,10 +435,10 @@ func TestCloseWakesReader(t *testing.T) {
 }
 
 func TestReattachAfterTargetDestroyed(t *testing.T) {
-	fastPolling(t, 5*time.Second)
+	opts := fastOpts(5 * time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p, "window.a=1")
+	c := attach(t, p, opts, "window.a=1")
 
 	// Another target going away is not ours.
 	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"OTHER"}}`)
@@ -426,15 +446,13 @@ func TestReattachAfterTargetDestroyed(t *testing.T) {
 	b.setTargets(pageInfo("T2", pageURL))
 	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
 
-	waitFor(t, "re-attach", func() bool { return b.count("Runtime.evaluate", "S-T2") == 1 })
-	for _, m := range []string{"Runtime.enable", "Page.enable", "Runtime.addBinding", "Page.addScriptToEvaluateOnNewDocument"} {
+	waitFor(t, "re-attach", func() bool { return b.count("Runtime.releaseObjectGroup", "S-T2") == 1 })
+	for _, m := range []string{"Runtime.enable", "Page.enable", "Runtime.addBinding", "Page.addScriptToEvaluateOnNewDocument", "Runtime.evaluate"} {
 		if b.count(m, "S-T2") != 1 {
 			t.Fatalf("%s not sent for the new target: %v", m, b.methods())
 		}
 	}
-	if err := c.WriteText("hi"); err != nil {
-		t.Fatal(err)
-	}
+	waitFor(t, "page ready", func() bool { return c.WriteText("hi") == nil })
 	if b.count("Runtime.evaluate", "S-T2") != 2 {
 		t.Fatalf("WriteText did not use the new session: %v", b.methods())
 	}
@@ -447,10 +465,10 @@ func TestReattachAfterTargetDestroyed(t *testing.T) {
 }
 
 func TestReattachAfterDetach(t *testing.T) {
-	fastPolling(t, 5*time.Second)
+	opts := fastOpts(5 * time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	b.setTargets(pageInfo("T2", pageURL))
 	b.emit(`{"method":"Target.detachedFromTarget","params":{"sessionId":"S-T1","targetId":"T1"}}`)
 	waitFor(t, "re-attach", func() bool { return b.count("Page.enable", "S-T2") == 1 })
@@ -461,10 +479,10 @@ func TestReattachAfterDetach(t *testing.T) {
 }
 
 func TestWriteTextWhileDetachedFails(t *testing.T) {
-	fastPolling(t, 5*time.Second)
+	opts := fastOpts(5 * time.Second)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	b.setTargets() // nothing to find
 	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
 	waitFor(t, "detach", func() bool { return b.count("Target.getTargets", "") >= 2 })
@@ -479,10 +497,10 @@ func TestWriteTextWhileDetachedFails(t *testing.T) {
 }
 
 func TestReattachWhenPageIsCreatedLater(t *testing.T) {
-	fastPolling(t, 30*time.Millisecond)
+	opts := fastOpts(30 * time.Millisecond)
 	p, b := newFakeBrowser(t)
 	b.setTargets(pageInfo("T1", pageURL))
-	c := attach(t, p)
+	c := attach(t, p, opts)
 	b.setTargets()
 	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
 	// The search gives up after its limit and waits for a created target.
@@ -498,4 +516,86 @@ func TestReattachWhenPageIsCreatedLater(t *testing.T) {
 	if s, err := c.ReadTextIdle(5 * time.Second); err != nil || s != "hello" {
 		t.Fatalf("got %q, %v", s, err)
 	}
+}
+
+func TestPumpKeepsRunningWhileSearching(t *testing.T) {
+	// The search limit is long: the Conn is still looking when the page shows up.
+	opts := fastOpts(time.Minute)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T1", pageURL))
+	c := attach(t, p, opts)
+	b.setTargets()
+	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
+	waitFor(t, "search", func() bool { return b.count("Target.getTargets", "") >= 3 })
+	b.emit(`{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T2","type":"page","url":"` + pageURL + `"}}}`)
+	waitFor(t, "attach during search", func() bool { return b.count("Page.enable", "S-T2") == 1 })
+	waitFor(t, "ready", func() bool { return c.WriteText("x") == nil })
+}
+
+func TestAttachesToBlankPageThatNavigatesLater(t *testing.T) {
+	opts := fastOpts(30 * time.Millisecond)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T1", pageURL))
+	c := attach(t, p, opts, "window.a=1")
+	b.setTargets()
+	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
+	// Let the search run out: the Conn is now detached for good unless told.
+	waitFor(t, "search to give up", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.session == "" && !c.searching
+	})
+
+	b.emit(`{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"T3","type":"page","url":"about:blank"}}}`)
+	time.Sleep(30 * time.Millisecond)
+	if b.count("Target.attachToTarget", "") != 1 {
+		t.Fatalf("attached to a blank page: %v", b.methods())
+	}
+	b.emit(`{"method":"Target.targetInfoChanged","params":{"targetInfo":{"targetId":"T3","type":"page","url":"` + pageURL + `"}}}`)
+	waitFor(t, "attach after navigation", func() bool { return b.count("Runtime.releaseObjectGroup", "S-T3") == 1 })
+	if b.count("Page.addScriptToEvaluateOnNewDocument", "S-T3") != 1 || b.count("Runtime.evaluate", "S-T3") != 1 {
+		t.Fatalf("scripts not run again: %v", b.methods())
+	}
+	b.emit(bindingEvent("S-T3", "__wowifySend", "hello again"))
+	if s, err := c.ReadTextIdle(5 * time.Second); err != nil || s != "hello again" {
+		t.Fatalf("got %q, %v", s, err)
+	}
+}
+
+func TestFailedSetupIsRetriedOnNextPageEvent(t *testing.T) {
+	opts := fastOpts(30 * time.Millisecond)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T1", pageURL))
+	c := attach(t, p, opts)
+	b.setTargets()
+	var mu sync.Mutex
+	failed := false
+	b.onRequest = func(r request) (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == "Page.enable" && r.SessionID == "S-T3" && !failed {
+			failed = true
+			return "!", true
+		}
+		return "", false
+	}
+	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
+	waitFor(t, "search to give up", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.session == "" && !c.searching
+	})
+	changed := `{"method":"Target.targetInfoChanged","params":{"targetInfo":{"targetId":"T3","type":"page","url":"` + pageURL + `"}}}`
+	b.emit(changed)
+	waitFor(t, "first attempt", func() bool { return b.count("Page.enable", "S-T3") == 1 })
+	if err := c.WriteText("x"); err == nil {
+		t.Fatal("WriteText worked on a page whose setup failed")
+	}
+	waitFor(t, "failed setup to be forgotten", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.session == ""
+	})
+	b.emit(changed)
+	waitFor(t, "retry", func() bool { return c.WriteText("x") == nil })
 }

@@ -58,7 +58,8 @@ type Launcher interface {
 	Close(exe string, graceful time.Duration) error
 	// Start runs exe with its DevTools protocol on two private pipes and
 	// returns the parent's ends: r reads what the app writes, w writes what
-	// the app reads. wait returns when the process has exited.
+	// the app reads. wait returns when the process has exited; it must be
+	// called exactly once, because it releases the process handle.
 	Start(exe string) (r io.ReadCloser, w io.WriteCloser, wait func() error, err error)
 }
 

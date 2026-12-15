@@ -51,7 +51,7 @@ func runningPIDs(exe string) ([]uint32, error) {
 		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), base) {
 			continue
 		}
-		if p, ok := imagePath(entry.ProcessID); ok && strings.EqualFold(filepath.Clean(p), want) {
+		if p, ok := imagePath(entry.ProcessID); ok && samePath(p, want) {
 			pids = append(pids, entry.ProcessID)
 		}
 	}
@@ -59,6 +59,31 @@ func runningPIDs(exe string) ([]uint32, error) {
 		return nil, fmt.Errorf("process list: %w", err)
 	}
 	return pids, nil
+}
+
+// pathOfHandle reports the full image path of the process behind a handle.
+type pathOfHandle func(h windows.Handle) (string, error)
+
+func queryImagePath(h windows.Handle) (string, error) {
+	buf := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:size]), nil
+}
+
+func samePath(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+}
+
+// handleIs reports whether the process behind the already opened handle h has
+// the image path want. Checking on the handle that is then used closes the gap
+// in which a process id could have been reused. A failed query counts as a
+// mismatch.
+func handleIs(h windows.Handle, want string, pathOf pathOfHandle) bool {
+	p, err := pathOf(h)
+	return err == nil && samePath(p, want)
 }
 
 // imagePath returns the full image path of a live process. A process that has
@@ -72,42 +97,57 @@ func imagePath(pid uint32) (string, bool) {
 	if ev, err := windows.WaitForSingleObject(h, 0); err != nil || ev != uint32(windows.WAIT_TIMEOUT) {
 		return "", false
 	}
-	buf := make([]uint16, windows.MAX_LONG_PATH)
-	size := uint32(len(buf))
-	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); err != nil {
-		return "", false
-	}
-	return windows.UTF16ToString(buf[:size]), true
+	p, err := queryImagePath(h)
+	return p, err == nil
 }
 
 var (
 	enumMu   sync.Mutex
 	enumPIDs map[uint32]bool
+	enumExe  string
 	// enumCallback must be created once: callbacks are never freed.
 	enumCallback = windows.NewCallback(func(hwnd windows.HWND, _ uintptr) uintptr {
 		var pid uint32
 		if _, err := windows.GetWindowThreadProcessId(hwnd, &pid); err == nil && enumPIDs[pid] {
-			procPostMessage.Call(uintptr(hwnd), wmClose, 0, 0)
+			postCloseChecked(hwnd, pid, enumExe, queryImagePath)
 		}
 		return 1 // keep enumerating
 	})
 )
 
-// postClose posts WM_CLOSE to every top-level window of the given processes.
-func postClose(pids []uint32) {
+// postCloseChecked posts WM_CLOSE to a window after confirming, on a handle
+// held open until the post is done, that its owner still is the process we
+// mean. The handle carries the query right only.
+func postCloseChecked(hwnd windows.HWND, pid uint32, exe string, pathOf pathOfHandle) {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(h)
+	if handleIs(h, exe, pathOf) {
+		procPostMessage.Call(uintptr(hwnd), wmClose, 0, 0)
+	}
+}
+
+// postClose posts WM_CLOSE to every top-level window of the given processes
+// (of image path exe).
+func postClose(exe string, pids []uint32) {
 	enumMu.Lock()
 	defer enumMu.Unlock()
+	enumExe = exe
 	enumPIDs = make(map[uint32]bool, len(pids))
 	for _, pid := range pids {
 		enumPIDs[pid] = true
 	}
 	_ = windows.EnumWindows(enumCallback, nil)
-	enumPIDs = nil
+	enumPIDs, enumExe = nil, ""
 }
 
-// terminate ends one process and waits briefly for it to be gone.
-func terminate(pid uint32) error {
-	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+// terminate ends one process of image path exe and waits briefly for it to be
+// gone. The path is checked on the very handle that terminates; a process that
+// is not exe is left alone.
+func terminate(pid uint32, exe string) error {
+	h, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			return nil // already gone
@@ -115,6 +155,9 @@ func terminate(pid uint32) error {
 		return err
 	}
 	defer windows.CloseHandle(h)
+	if !handleIs(h, exe, queryImagePath) {
+		return nil
+	}
 	if err := windows.TerminateProcess(h, 1); err != nil {
 		return err
 	}
@@ -147,7 +190,7 @@ func (systemLauncher) Close(exe string, graceful time.Duration) error {
 	}
 	// UNVERIFIED: whether WM_CLOSE makes Spotify exit or only hides it to the
 	// tray. Termination below is the guaranteed path.
-	postClose(pids)
+	postClose(exe, pids)
 	if gone, err := waitGone(exe, graceful); gone || err != nil {
 		return err
 	}
@@ -159,7 +202,7 @@ func (systemLauncher) Close(exe string, graceful time.Duration) error {
 	}
 	var first error
 	for _, pid := range pids {
-		if err := terminate(pid); err != nil && first == nil {
+		if err := terminate(pid, exe); err != nil && first == nil {
 			first = err
 		}
 	}
