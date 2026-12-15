@@ -156,7 +156,7 @@
         s.account.signInNote = 'Spotify asks you to sign in again every six months.';
         break;
       case 'account-premium':
-        accountMode(s); s.account.state = 'premium'; s.account.clientId = fakeId; s.account.error = 'This needs Spotify Premium.';
+        accountMode(s); s.account.state = 'premium'; s.account.name = 'Ada'; s.account.clientId = fakeId; s.account.error = 'This needs Spotify Premium.';
         break;
       case 'account-failed':
         accountMode(s); s.account.state = 'failed'; s.account.clientId = fakeId;
@@ -234,7 +234,7 @@
     else if (((from === 'native' && (d.state === 'starting' || d.state === 'connected')) || (to === 'native' && d.armed)) && !arg.confirm) {
       refusal = 'Spotify will restart.';
     }
-    if (refusal) { localToast = refusal; armToastTimer(); modeReply(false); return; }
+    if (refusal) { localToast = refusal; armToastTimer(); modeReply(false, refusal); return; }
     sp.mode = to;
     sp.enabled = to === 'spicetify';
     sp.state = to === 'spicetify' ? (sp.installed ? 'pairing' : 'notInstalled') : 'off';
@@ -299,7 +299,7 @@
       if (!m.ok) { localToast = m.error || 'Something went wrong.'; armToastTimer(); }
       else if (req.a !== 'snapshot') { localToast = null; armToastTimer(); }
       if (req.a === 'accountBegin' && walk) { walk.starting = false; }
-      if (req.a === 'setSpotifyMode') { modeReply(m.ok); }
+      if (req.a === 'setSpotifyMode') { modeReply(m.ok, m.error); }
       if (m.ok && req.a === 'removeExtension') { removedAsked = true; }
       if (m.ok && req.a === 'installExtension') { removedAsked = false; }
     }
@@ -514,6 +514,8 @@
     spicetify: "Every feature too, for people who already use Spicetify. Spicetify modifies the Spotify app, which Spotify's terms do not allow.",
     account: 'For Spotify Premium. Leaves the Spotify app alone, with fewer features: no queue editing, and lyrics only when online lyrics are turned on. About five minutes to set up.'
   };
+  var MSG_RESTART = 'Spotify will restart.';
+  var modeFocusAsk = false;    // the question was reopened by a refusal and takes the focus
   var modeSelectDirty = false; // the select has to be put back to what the snapshot says
 
   function modeOf(s) {
@@ -529,9 +531,18 @@
   }
 
   // The host has answered a switch. Whatever it said, the select goes back to the snapshot.
-  function modeReply(ok) {
+  // When the host refused for want of the question (the page decided from an older snapshot),
+  // the question opens for the same target instead of showing the sentence as an error.
+  function modeReply(ok, error) {
+    var target = modePending;
     modePending = '';
-    if (!ok) { modeAsk = ''; }
+    modeAsk = '';
+    if (!ok && target && error === MSG_RESTART) {
+      modeAsk = target;
+      modeFocusAsk = true;
+      localToast = null;
+      armToastTimer();
+    }
     modeSelectDirty = true;
   }
 
@@ -549,6 +560,7 @@
     }
     setText($('spot-mode-line'), modeLines[shown]);
     show($('mode-ask'), !!modeAsk);
+    if (modeAsk && modeFocusAsk) { modeFocusAsk = false; $('mode-ask-lead').focus(); }
     ['native', 'spicetify', 'account'].forEach(function (m) { show($('mode-' + m), mode === m); });
   }
 
@@ -864,8 +876,10 @@
   // that fits what is saved, and never starts a sign-in by itself.
   function syncWalk(s, mode) {
     if (mode !== 'account') { walk = null; return; }
-    if (walk) { return; }
     var a = account(s);
+    // A signed-in account without Premium ends the walk-through: nothing may offer another sign-in.
+    if (a.state === 'premium') { walk = null; return; }
+    if (walk) { return; }
     if (acctConnected(a)) { return; }
     var saved = a.clientId || '';
     var step = 1;
