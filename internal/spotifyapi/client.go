@@ -405,6 +405,32 @@ func (c *Client) PlaylistItems(ctx context.Context, id string, offset int) (Page
 	for _, r := range rows {
 		if r.Item != nil {
 			items = append(items, *r.Item)
+		} else {
+			items = append(items, Track{Placeholder: true}) // keeps the positions Spotify counts
+		}
+	}
+	return Page[Track]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
+}
+
+// SavedTracks lists the player's saved (liked) tracks, newest first, one page
+// from offset. A row without a track stays as a placeholder so positions hold.
+func (c *Client) SavedTracks(ctx context.Context, offset int) (Page[Track], error) {
+	var pg rawPaging
+	if _, err := c.do(ctx, "listing the saved tracks", http.MethodGet, "/me/tracks", pageQuery(offset), nil, &pg); err != nil {
+		return Page[Track]{}, err
+	}
+	var rows []struct {
+		Track *Track `json:"track"`
+	}
+	if err := json.Unmarshal(pg.Items, &rows); err != nil {
+		return Page[Track]{}, errors.New("listing the saved tracks: Spotify's answer could not be read")
+	}
+	items := make([]Track, 0, len(rows))
+	for _, r := range rows {
+		if r.Track != nil {
+			items = append(items, *r.Track)
+		} else {
+			items = append(items, Track{Placeholder: true})
 		}
 	}
 	return Page[Track]{Items: items, Total: pg.Total, HasMore: pg.more()}, nil
@@ -555,6 +581,32 @@ func (c *Client) PlayTrack(ctx context.Context, deviceID, trackID string, positi
 	return c.command(ctx, "playing a track", http.MethodPut, "/me/player/play", q, body)
 }
 
+// maxPlayTracks is the most tracks one play call may carry.
+const maxPlayTracks = 50
+
+// PlayTracks plays a list of tracks, starting at the one numbered offset.
+func (c *Client) PlayTracks(ctx context.Context, deviceID string, trackIDs []string, offset int) error {
+	if len(trackIDs) == 0 || len(trackIDs) > maxPlayTracks {
+		return errors.New("the list of tracks to play is empty or too long")
+	}
+	uris := make([]string, len(trackIDs))
+	for i, id := range trackIDs {
+		if !validID(id) {
+			return errors.New("the track id is not valid")
+		}
+		uris[i] = "spotify:track:" + id
+	}
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	body, _ := json.Marshal(map[string]any{
+		"uris":   uris,
+		"offset": map[string]int{"position": min(clampOffset(offset), len(uris)-1)},
+	})
+	return c.command(ctx, "playing tracks", http.MethodPut, "/me/player/play", q, body)
+}
+
 // PlayContext plays a playlist or album, starting at the item numbered offset.
 func (c *Client) PlayContext(ctx context.Context, deviceID, contextURI string, offset int) error {
 	if !validURI([]string{"playlist", "album"}, contextURI) {
@@ -572,34 +624,54 @@ func (c *Client) PlayContext(ctx context.Context, deviceID, contextURI string, o
 }
 
 // Pause pauses playback.
-func (c *Client) Pause(ctx context.Context) error {
-	return c.command(ctx, "pausing", http.MethodPut, "/me/player/pause", nil, nil)
+func (c *Client) Pause(ctx context.Context, deviceID string) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	return c.command(ctx, "pausing", http.MethodPut, "/me/player/pause", q, nil)
 }
 
 // Next skips to the next track.
-func (c *Client) Next(ctx context.Context) error {
-	return c.command(ctx, "skipping forward", http.MethodPost, "/me/player/next", nil, nil)
+func (c *Client) Next(ctx context.Context, deviceID string) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	return c.command(ctx, "skipping forward", http.MethodPost, "/me/player/next", q, nil)
 }
 
 // Previous goes back to the previous track.
-func (c *Client) Previous(ctx context.Context) error {
-	return c.command(ctx, "skipping back", http.MethodPost, "/me/player/previous", nil, nil)
+func (c *Client) Previous(ctx context.Context, deviceID string) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	return c.command(ctx, "skipping back", http.MethodPost, "/me/player/previous", q, nil)
 }
 
 // Seek moves to ms from the start of the track.
-func (c *Client) Seek(ctx context.Context, ms int) error {
-	q := url.Values{"position_ms": {strconv.Itoa(max(ms, 0))}}
+func (c *Client) Seek(ctx context.Context, deviceID string, ms int) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	q.Set("position_ms", strconv.Itoa(max(ms, 0)))
 	return c.command(ctx, "seeking", http.MethodPut, "/me/player/seek", q, nil)
 }
 
 // Shuffle turns shuffle on or off.
-func (c *Client) Shuffle(ctx context.Context, on bool) error {
-	q := url.Values{"state": {strconv.FormatBool(on)}}
+func (c *Client) Shuffle(ctx context.Context, deviceID string, on bool) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	q.Set("state", strconv.FormatBool(on))
 	return c.command(ctx, "setting shuffle", http.MethodPut, "/me/player/shuffle", q, nil)
 }
 
 // Repeat sets the repeat mode: 0 off, 1 context, 2 track.
-func (c *Client) Repeat(ctx context.Context, mode byte) error {
+func (c *Client) Repeat(ctx context.Context, deviceID string, mode byte) error {
 	var s string
 	switch mode {
 	case 0:
@@ -611,21 +683,35 @@ func (c *Client) Repeat(ctx context.Context, mode byte) error {
 	default:
 		return errors.New("the repeat mode is not valid")
 	}
-	return c.command(ctx, "setting repeat", http.MethodPut, "/me/player/repeat", url.Values{"state": {s}}, nil)
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	q.Set("state", s)
+	return c.command(ctx, "setting repeat", http.MethodPut, "/me/player/repeat", q, nil)
 }
 
 // Volume sets the volume, 0 to 100; values outside that are clamped.
-func (c *Client) Volume(ctx context.Context, percent int) error {
-	q := url.Values{"volume_percent": {strconv.Itoa(min(max(percent, 0), 100))}}
+func (c *Client) Volume(ctx context.Context, deviceID string, percent int) error {
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	q.Set("volume_percent", strconv.Itoa(min(max(percent, 0), 100)))
 	return c.command(ctx, "setting the volume", http.MethodPut, "/me/player/volume", q, nil)
 }
 
 // AddToQueue adds a track, given as spotify:track:ID, to the queue.
-func (c *Client) AddToQueue(ctx context.Context, trackURI string) error {
+func (c *Client) AddToQueue(ctx context.Context, deviceID, trackURI string) error {
 	if !validURI([]string{"track"}, trackURI) {
 		return errors.New("the track address is not valid")
 	}
-	return c.command(ctx, "queueing a track", http.MethodPost, "/me/player/queue", url.Values{"uri": {trackURI}}, nil)
+	q, err := deviceQuery(deviceID)
+	if err != nil {
+		return err
+	}
+	q.Set("uri", trackURI)
+	return c.command(ctx, "queueing a track", http.MethodPost, "/me/player/queue", q, nil)
 }
 
 // Save adds a track to the saved tracks, or removes it.

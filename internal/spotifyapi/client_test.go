@@ -211,7 +211,7 @@ func Test429StopsEveryCallUntilRetryAfter(t *testing.T) {
 	clk.advance(6 * time.Second)
 	for _, call := range []func() error{
 		func() error { _, err := c.Me(bg); return err },
-		func() error { return c.Pause(bg) },
+		func() error { return c.Pause(bg, "") },
 		func() error { _, err := c.Playback(bg); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrRateLimited) {
@@ -234,7 +234,7 @@ func Test429WithoutRetryAfterStillPauses(t *testing.T) {
 	api := newFakeAPI(t)
 	api.answer(429, ``)
 	c, _, _ := newTestClient(t, api)
-	_ = c.Pause(bg)
+	_ = c.Pause(bg, "")
 	if c.Blocked().IsZero() {
 		t.Fatal("no pause recorded")
 	}
@@ -342,14 +342,14 @@ func TestNoPlayerErrors(t *testing.T) {
 		api := newFakeAPI(t)
 		api.answer(tc.status, tc.body)
 		c, _, _ := newTestClient(t, api)
-		if err := c.Pause(bg); !errors.Is(err, tc.want) {
+		if err := c.Pause(bg, ""); !errors.Is(err, tc.want) {
 			t.Errorf("status %d: err = %v, want %v", tc.status, err, tc.want)
 		}
 	}
 	api := newFakeAPI(t)
 	api.answer(500, `{"error":{"status":500,"message":"secret-body-text"}}`)
 	c, _, _ := newTestClient(t, api)
-	err := c.Pause(bg)
+	err := c.Pause(bg, "")
 	if err == nil || strings.Contains(err.Error(), "secret-body-text") || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v", err)
 	}
@@ -435,7 +435,8 @@ func TestPlaylistItemsDecode(t *testing.T) {
 		{"added_at":"x","item":null}]}`)
 	c, _, _ := newTestClient(t, api)
 	pg, err := c.PlaylistItems(bg, tid2, 100)
-	if err != nil || pg.Total != 2 || pg.HasMore || len(pg.Items) != 1 || pg.Items[0].Name != "T" {
+	if err != nil || pg.Total != 2 || pg.HasMore || len(pg.Items) != 2 || pg.Items[0].Name != "T" ||
+		pg.Items[0].Placeholder || !pg.Items[1].Placeholder || pg.Items[1].ID != "" {
 		t.Fatalf("%+v, %v", pg, err)
 	}
 	if r := api.requests()[0]; r.Path != "/playlists/"+tid2+"/items" || r.Query.Get("offset") != "100" {
@@ -522,18 +523,28 @@ func TestCommandsBuildTheDocumentedRequests(t *testing.T) {
 			`{"position_ms":5000,"uris":["spotify:track:` + tid1 + `"]}`},
 		{"context", func() error { return c.PlayContext(bg, "", "spotify:playlist:"+tid2, 3) }, "PUT", "/me/player/play", nil,
 			`{"context_uri":"spotify:playlist:` + tid2 + `","offset":{"position":3}}`},
-		{"pause", func() error { return c.Pause(bg) }, "PUT", "/me/player/pause", nil, ""},
-		{"next", func() error { return c.Next(bg) }, "POST", "/me/player/next", nil, ""},
-		{"previous", func() error { return c.Previous(bg) }, "POST", "/me/player/previous", nil, ""},
-		{"seek", func() error { return c.Seek(bg, 42000) }, "PUT", "/me/player/seek", map[string]string{"position_ms": "42000"}, ""},
-		{"shuffle on", func() error { return c.Shuffle(bg, true) }, "PUT", "/me/player/shuffle", map[string]string{"state": "true"}, ""},
-		{"shuffle off", func() error { return c.Shuffle(bg, false) }, "PUT", "/me/player/shuffle", map[string]string{"state": "false"}, ""},
-		{"repeat 0", func() error { return c.Repeat(bg, 0) }, "PUT", "/me/player/repeat", map[string]string{"state": "off"}, ""},
-		{"repeat 1", func() error { return c.Repeat(bg, 1) }, "PUT", "/me/player/repeat", map[string]string{"state": "context"}, ""},
-		{"repeat 2", func() error { return c.Repeat(bg, 2) }, "PUT", "/me/player/repeat", map[string]string{"state": "track"}, ""},
-		{"volume", func() error { return c.Volume(bg, 55) }, "PUT", "/me/player/volume", map[string]string{"volume_percent": "55"}, ""},
-		{"volume clamps", func() error { return c.Volume(bg, 500) }, "PUT", "/me/player/volume", map[string]string{"volume_percent": "100"}, ""},
-		{"queue", func() error { return c.AddToQueue(bg, "spotify:track:"+tid1) }, "POST", "/me/player/queue", map[string]string{"uri": "spotify:track:" + tid1}, ""},
+		{"pause", func() error { return c.Pause(bg, "") }, "PUT", "/me/player/pause", nil, ""},
+		{"next", func() error { return c.Next(bg, "") }, "POST", "/me/player/next", nil, ""},
+		{"previous", func() error { return c.Previous(bg, "") }, "POST", "/me/player/previous", nil, ""},
+		{"seek", func() error { return c.Seek(bg, "", 42000) }, "PUT", "/me/player/seek", map[string]string{"position_ms": "42000"}, ""},
+		{"shuffle on", func() error { return c.Shuffle(bg, "", true) }, "PUT", "/me/player/shuffle", map[string]string{"state": "true"}, ""},
+		{"shuffle off", func() error { return c.Shuffle(bg, "", false) }, "PUT", "/me/player/shuffle", map[string]string{"state": "false"}, ""},
+		{"repeat 0", func() error { return c.Repeat(bg, "", 0) }, "PUT", "/me/player/repeat", map[string]string{"state": "off"}, ""},
+		{"repeat 1", func() error { return c.Repeat(bg, "", 1) }, "PUT", "/me/player/repeat", map[string]string{"state": "context"}, ""},
+		{"repeat 2", func() error { return c.Repeat(bg, "", 2) }, "PUT", "/me/player/repeat", map[string]string{"state": "track"}, ""},
+		{"volume", func() error { return c.Volume(bg, "", 55) }, "PUT", "/me/player/volume", map[string]string{"volume_percent": "55"}, ""},
+		{"volume clamps", func() error { return c.Volume(bg, "", 500) }, "PUT", "/me/player/volume", map[string]string{"volume_percent": "100"}, ""},
+		{"queue", func() error { return c.AddToQueue(bg, "", "spotify:track:"+tid1) }, "POST", "/me/player/queue", map[string]string{"uri": "spotify:track:" + tid1}, ""},
+		{"pause on a device", func() error { return c.Pause(bg, "dev1") }, "PUT", "/me/player/pause", map[string]string{"device_id": "dev1"}, ""},
+		{"next on a device", func() error { return c.Next(bg, "dev1") }, "POST", "/me/player/next", map[string]string{"device_id": "dev1"}, ""},
+		{"previous on a device", func() error { return c.Previous(bg, "dev1") }, "POST", "/me/player/previous", map[string]string{"device_id": "dev1"}, ""},
+		{"seek on a device", func() error { return c.Seek(bg, "dev1", 7) }, "PUT", "/me/player/seek", map[string]string{"device_id": "dev1", "position_ms": "7"}, ""},
+		{"shuffle on a device", func() error { return c.Shuffle(bg, "dev1", true) }, "PUT", "/me/player/shuffle", map[string]string{"device_id": "dev1", "state": "true"}, ""},
+		{"repeat on a device", func() error { return c.Repeat(bg, "dev1", 1) }, "PUT", "/me/player/repeat", map[string]string{"device_id": "dev1", "state": "context"}, ""},
+		{"volume on a device", func() error { return c.Volume(bg, "dev1", 9) }, "PUT", "/me/player/volume", map[string]string{"device_id": "dev1", "volume_percent": "9"}, ""},
+		{"queue on a device", func() error { return c.AddToQueue(bg, "dev1", "spotify:track:"+tid1) }, "POST", "/me/player/queue", map[string]string{"device_id": "dev1", "uri": "spotify:track:" + tid1}, ""},
+		{"tracks", func() error { return c.PlayTracks(bg, "dev1", []string{tid1, tid2}, 1) }, "PUT", "/me/player/play", map[string]string{"device_id": "dev1"},
+			`{"offset":{"position":1},"uris":["spotify:track:` + tid1 + `","spotify:track:` + tid2 + `"]}`},
 	}
 	for i, tc := range calls {
 		if err := tc.do(); err != nil {
@@ -560,8 +571,14 @@ func TestCommandsRefuseBadArguments(t *testing.T) {
 		"track":       c.PlayTrack(bg, "", "short", 0),
 		"context":     c.PlayContext(bg, "", "spotify:track:"+tid1, 0),
 		"context uri": c.PlayContext(bg, "", "spotify:playlist:../x", 0),
-		"repeat":      c.Repeat(bg, 3),
-		"queue":       c.AddToQueue(bg, "spotify:album:"+tid1),
+		"repeat":      c.Repeat(bg, "", 3),
+		"queue":       c.AddToQueue(bg, "", "spotify:album:"+tid1),
+		"queue dev":   c.AddToQueue(bg, "a&b", "spotify:track:"+tid1),
+		"pause dev":   c.Pause(bg, "a&b"),
+		"seek dev":    c.Seek(bg, "a b", 1),
+		"tracks none": c.PlayTracks(bg, "", nil, 0),
+		"tracks bad":  c.PlayTracks(bg, "", []string{"short"}, 0),
+		"tracks many": c.PlayTracks(bg, "", make([]string, 51), 0),
 	} {
 		if err == nil {
 			t.Errorf("%s: accepted", name)
@@ -606,5 +623,20 @@ func TestRetryAfterIsReadSafely(t *testing.T) {
 		if got := c.Blocked().Sub(base); got != want {
 			t.Errorf("Retry-After %q: paused for %v, want %v", header, got, want)
 		}
+	}
+}
+
+func TestSavedTracksDecode(t *testing.T) {
+	api := newFakeAPI(t)
+	api.answer(200, `{"total":120,"next":"https://api.spotify.com/x","items":[
+		{"added_at":"x","track":{"id":"`+tid1+`","name":"Liked","uri":"spotify:track:`+tid1+`","duration_ms":9,"artists":[{"name":"A"}]}},
+		{"added_at":"x","track":null}]}`)
+	c, _, _ := newTestClient(t, api)
+	pg, err := c.SavedTracks(bg, 50)
+	if err != nil || pg.Total != 120 || !pg.HasMore || len(pg.Items) != 2 || pg.Items[0].Name != "Liked" || !pg.Items[1].Placeholder {
+		t.Fatalf("%+v, %v", pg, err)
+	}
+	if r := api.requests()[0]; r.Method != "GET" || r.Path != "/me/tracks" || r.Query.Get("limit") != "50" || r.Query.Get("offset") != "50" {
+		t.Fatalf("request %+v", r)
 	}
 }

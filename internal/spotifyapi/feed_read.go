@@ -12,11 +12,17 @@ import (
 
 // readState reads the playback and pushes it.
 func (f *Feed) readState(now time.Time) {
+	// While the read runs a command or a nudge may ask for an earlier one; the
+	// due time starts far off so that what they set can be told from it.
+	f.mu.Lock()
+	f.stateDue = now.Add(24 * time.Hour)
+	f.mu.Unlock()
 	pb, err := f.o.Client.Playback(f.ctx)
 	if err != nil {
 		f.failedRead(err, now)
 		return
 	}
+	f.notePlayer(pb)
 	st, item := f.stateOf(pb)
 	f.hasContent = item != nil
 	f.track(item, st.CanLike)
@@ -41,7 +47,18 @@ func (f *Feed) readState(now time.Time) {
 			next = min(next, nudgeRecheck)
 		}
 	}
-	f.stateDue = now.Add(next)
+	f.mu.Unlock()
+	f.scheduleState(now, next)
+}
+
+// notePlayer remembers whether this PC is the playing device, and its id.
+func (f *Feed) notePlayer(pb *Playback) {
+	here := pb != nil && isThisPC(pb.Device, f.o.Hostname)
+	f.mu.Lock()
+	f.onPC, f.pcID = here, ""
+	if here {
+		f.pcID = pb.Device.ID
+	}
 	f.mu.Unlock()
 }
 
@@ -61,9 +78,7 @@ func (f *Feed) failedRead(err error, now time.Time) {
 		}
 	}
 	f.readFailed(now)
-	f.mu.Lock()
-	f.stateDue = now.Add(retryInterval)
-	f.mu.Unlock()
+	f.scheduleState(now, retryInterval)
 }
 
 // stateOf turns a playback into what the Source is told. Nothing playing, or
@@ -134,6 +149,9 @@ func (f *Feed) track(it *Track, canLike bool) {
 		}
 	}
 	f.mu.Lock()
+	if key != f.trackKey {
+		f.likedGen++
+	}
 	f.trackKey, f.trackID = key, id
 	changed := f.coverForKey != key
 	f.mu.Unlock()
@@ -169,17 +187,23 @@ func (f *Feed) likedOf(id string) bool {
 		f.mu.Unlock()
 		return v
 	}
+	gen := f.likedGen
 	f.mu.Unlock()
 	v, err := f.o.Client.Saved(f.ctx, id)
 	if err != nil {
 		f.markFatal(err)
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.likedFor == id && f.liked
 	}
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err != nil {
+		return f.likedFor == id && f.liked
+	}
+	if gen != f.likedGen {
+		// The answer predates a like command or a track change: not kept. A
+		// like command has stored the new value; it is asked for again.
+		return f.likedFor == id && f.liked
+	}
 	f.likedFor, f.liked, f.likedStale = id, v, false
-	f.mu.Unlock()
 	return v
 }
 

@@ -35,6 +35,9 @@ type Track struct {
 	IsLocal    bool     `json:"is_local"`
 	Artists    []Artist `json:"artists"`
 	Album      Album    `json:"album"`
+	// Placeholder marks a list row that has no track (removed or unavailable);
+	// it is kept so that row numbers match Spotify's positions.
+	Placeholder bool `json:"-"`
 }
 
 // Playlist is a playlist row. TrackCount is the number of items in it.

@@ -64,6 +64,16 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 		}
 		rows = append(rows, r)
 	}
+	// The extension's list also opens with the most recently played rows; the
+	// Web API gives them only with a permission this app does not ask for, so
+	// there is no Recent row here.
+	liked, err := f.likedRow()
+	if err != nil {
+		return nil, nil, err
+	}
+	if liked.URI != "" {
+		rows = append(rows, liked)
+	}
 	for off := 0; len(rows) < maxLibraryRows; {
 		pg, err := f.o.Client.Playlists(f.ctx, off)
 		if err != nil {
@@ -116,6 +126,12 @@ func (f *Feed) readLibrary(now time.Time) {
 	}
 	f.lib, f.hasLib = rows, true
 	f.mu.Lock()
+	f.likedURI = ""
+	for _, r := range rows {
+		if r.Kind == protocol.RowLiked {
+			f.likedURI = r.URI
+		}
+	}
 	f.libImages = imgs
 	f.libDue = now.Add(libraryInterval)
 	f.mu.Unlock()
@@ -158,4 +174,40 @@ func (f *Feed) imageOf(uri string) string {
 		return u
 	}
 	return f.findImages[uri]
+}
+
+// likedRow is the Liked Songs row, in the extension's address form
+// spotify:user:<id>:collection, with the count of saved songs. Its URI is empty
+// when the account's id is not known.
+func (f *Feed) likedRow() (spicetify.Row, error) {
+	if f.profileID == "" {
+		p, err := f.o.Client.Me(f.ctx)
+		if err != nil {
+			return spicetify.Row{}, err
+		}
+		f.profileID = p.ID
+	}
+	if !validUserID(f.profileID) {
+		return spicetify.Row{}, nil
+	}
+	pg, err := f.o.Client.SavedTracks(f.ctx, 0)
+	if err != nil {
+		return spicetify.Row{}, err
+	}
+	return spicetify.Row{
+		Kind: protocol.RowLiked, Name: "Liked Songs", Count: pg.Total,
+		URI: "spotify:user:" + f.profileID + ":collection",
+	}, nil
+}
+
+func validUserID(s string) bool {
+	if s == "" || len(s) > 100 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
 }

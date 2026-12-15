@@ -82,6 +82,12 @@ func strOf(m map[string]any, key string) string {
 	return s
 }
 
+// controlCommands act on the player that is playing; in FollowPC they are
+// sent only while this PC is that player.
+var controlCommands = map[string]bool{
+	"pause": true, "next": true, "prev": true, "seek": true, "shuffle": true, "repeat": true, "setVolume": true,
+}
+
 // playbackCall turns a playback command into a call, given the device it is
 // for ("" for whichever is active).
 func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string) error, error) {
@@ -91,35 +97,35 @@ func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string)
 	case "play":
 		return func(ctx context.Context, dev string) error { return c.Play(ctx, dev) }, nil
 	case "pause":
-		return func(ctx context.Context, _ string) error { return c.Pause(ctx) }, nil
+		return func(ctx context.Context, dev string) error { return c.Pause(ctx, dev) }, nil
 	case "next":
-		return func(ctx context.Context, _ string) error { return c.Next(ctx) }, nil
+		return func(ctx context.Context, dev string) error { return c.Next(ctx, dev) }, nil
 	case "prev":
-		return func(ctx context.Context, _ string) error { return c.Previous(ctx) }, nil
+		return func(ctx context.Context, dev string) error { return c.Previous(ctx, dev) }, nil
 	case "seek":
 		ms, ok := intOf(arg)
 		if !ok {
 			return nil, badArg
 		}
-		return func(ctx context.Context, _ string) error { return c.Seek(ctx, ms) }, nil
+		return func(ctx context.Context, dev string) error { return c.Seek(ctx, dev, ms) }, nil
 	case "shuffle":
 		on, ok := arg.(bool)
 		if !ok {
 			return nil, badArg
 		}
-		return func(ctx context.Context, _ string) error { return c.Shuffle(ctx, on) }, nil
+		return func(ctx context.Context, dev string) error { return c.Shuffle(ctx, dev, on) }, nil
 	case "repeat":
 		n, ok := intOf(arg)
 		if !ok || n < 0 || n > 2 {
 			return nil, badArg
 		}
-		return func(ctx context.Context, _ string) error { return c.Repeat(ctx, byte(n)) }, nil
+		return func(ctx context.Context, dev string) error { return c.Repeat(ctx, dev, byte(n)) }, nil
 	case "setVolume":
 		n, ok := intOf(argMap(arg)["level"])
 		if !ok {
 			return nil, badArg
 		}
-		return func(ctx context.Context, _ string) error { return c.Volume(ctx, n) }, nil
+		return func(ctx context.Context, dev string) error { return c.Volume(ctx, dev, n) }, nil
 	case "playTrack":
 		m := argMap(arg)
 		id, ok := strings.CutPrefix(strOf(m, "uri"), trackURIPrefix)
@@ -130,21 +136,54 @@ func (f *Feed) playbackCall(name string, arg any) (func(context.Context, string)
 		return func(ctx context.Context, dev string) error { return c.PlayTrack(ctx, dev, id, pos) }, nil
 	case "queueTrack":
 		uri := strOf(argMap(arg), "uri")
-		return func(ctx context.Context, _ string) error { return c.AddToQueue(ctx, uri) }, nil
+		return func(ctx context.Context, dev string) error { return c.AddToQueue(ctx, dev, uri) }, nil
 	case "playList":
 		m := argMap(arg)
 		uri := strOf(m, "uri")
 		idx, _ := intOf(m["index"])
+		if f.isLikedURI(uri) {
+			return func(ctx context.Context, dev string) error { return f.playLiked(ctx, dev, idx) }, nil
+		}
 		return func(ctx context.Context, dev string) error { return c.PlayContext(ctx, dev, uri, idx) }, nil
 	}
 	return nil, unsupported("unknown command " + name)
 }
 
-// device names the device a playback command is for: this PC's in FollowPC,
-// refusing when it is not among the player's devices.
-func (f *Feed) device(ctx context.Context) (string, error) {
+// playLiked plays the liked songs from the chosen row to the end of the page
+// read from there (at most 50 songs).
+func (f *Feed) playLiked(ctx context.Context, dev string, idx int) error {
+	pg, err := f.o.Client.SavedTracks(ctx, idx)
+	if err != nil {
+		return err
+	}
+	if len(pg.Items) == 0 || trackIDOf(&pg.Items[0]) == "" {
+		return unsupported("this song cannot be played")
+	}
+	var ids []string
+	for i := range pg.Items {
+		if id := trackIDOf(&pg.Items[i]); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
+}
+
+// device names the device a playback command is for. In FollowPC the control
+// commands go to this PC's device, known from the last state read, and are
+// refused unless this PC is the playing device; the others go to this PC's
+// device when it is among the player's devices and are refused when it is not.
+func (f *Feed) device(ctx context.Context, name string) (string, error) {
 	if f.o.Follow() != FollowPC {
 		return "", nil
+	}
+	if controlCommands[name] {
+		f.mu.Lock()
+		here, id := f.onPC, f.pcID
+		f.mu.Unlock()
+		if !here || id == "" {
+			return "", unsupported("Spotify on this PC is not the player that is playing")
+		}
+		return id, nil
 	}
 	devs, err := f.o.Client.Devices(ctx)
 	if err != nil {
@@ -162,7 +201,7 @@ func (f *Feed) askPlayback(ctx context.Context, name string, arg any) error {
 	if err != nil {
 		return err
 	}
-	dev, err := f.device(ctx)
+	dev, err := f.device(ctx, name)
 	if err != nil {
 		return err
 	}
@@ -188,7 +227,8 @@ func (f *Feed) askLike(ctx context.Context, arg any) error {
 		return err
 	}
 	f.mu.Lock()
-	f.likedStale = true
+	f.likedGen++ // an answer to a question asked before this is out of date
+	f.likedFor, f.liked, f.likedStale = id, on, true
 	f.mu.Unlock()
 	f.afterCommand()
 	return nil
@@ -203,28 +243,44 @@ func listID(uri string) (kind, id string, ok bool) {
 	return parts[1], parts[2], true
 }
 
+// isLikedURI reports whether uri is the address of the Liked Songs row.
+func (f *Feed) isLikedURI(uri string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.likedURI != "" && uri == f.likedURI
+}
+
 func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 	m := argMap(arg)
-	kind, id, ok := listID(strOf(m, "uri"))
-	if !ok {
-		return spicetify.Reply{Err: unsupported("this list cannot be read here")}
-	}
+	uri := strOf(m, "uri")
 	off, _ := intOf(m["offset"])
 	var pg Page[Track]
 	var err error
-	if kind == "playlist" {
-		pg, err = f.o.Client.PlaylistItems(ctx, id, off)
+	if f.isLikedURI(uri) {
+		pg, err = f.o.Client.SavedTracks(ctx, off)
 	} else {
-		pg, err = f.o.Client.AlbumTracks(ctx, id, off)
+		kind, id, ok := listID(uri)
+		if !ok {
+			return spicetify.Reply{Err: unsupported("this list cannot be read here")}
+		}
+		if kind == "playlist" {
+			pg, err = f.o.Client.PlaylistItems(ctx, id, off)
+		} else {
+			pg, err = f.o.Client.AlbumTracks(ctx, id, off)
+		}
 	}
 	if err != nil {
 		return spicetify.Reply{Err: err}
 	}
 	out := &spicetify.TrackPage{Total: pg.Total, Offset: off}
-	for _, t := range pg.Items[:min(len(pg.Items), protocol.MaxListRows)] {
-		out.Rows = append(out.Rows, spicetify.TrackRow{
-			Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(&t),
-		})
+	for i := range pg.Items[:min(len(pg.Items), protocol.MaxListRows)] {
+		t := &pg.Items[i]
+		row := spicetify.TrackRow{Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(t)}
+		if t.Placeholder {
+			// A row Spotify counts but has no song for: shown, not playable.
+			row.Title = "Unavailable"
+		}
+		out.Rows = append(out.Rows, row)
 	}
 	return spicetify.Reply{Tracks: out}
 }

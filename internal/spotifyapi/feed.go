@@ -58,6 +58,11 @@ type Feed struct {
 	premium     bool
 	fatalNew    bool
 	stateDue    time.Time
+	resumeReq   bool
+	onPC        bool   // the last state read showed this PC as the playing device
+	pcID        string // that device's id
+	likedGen    uint64 // bumped when the track changes and when a like is sent
+	likedURI    string // the address of the Liked Songs row
 	extrasDue   time.Time
 	libDue      time.Time
 	recheck     bool
@@ -76,7 +81,6 @@ type Feed struct {
 	// Only the polling goroutine touches the rest.
 	wasLinked    bool
 	fails, goods int
-	failStart    time.Time
 	lastGood     time.Time
 	blockCounted time.Time
 	detach       func()
@@ -88,6 +92,7 @@ type Feed struct {
 	lib          []spicetify.Row
 	hasLib       bool
 	loggedSignIn bool
+	profileID    string
 }
 
 var errNotLinked = errors.New("spotify: the game is not linked")
@@ -132,7 +137,7 @@ func (f *Feed) logf(format string, args ...any) {
 // change: a local change was seen.
 func (f *Feed) Nudge() {
 	f.mu.Lock()
-	f.stateDue = f.o.Now()
+	f.stateDue = f.o.Now() // earlier than anything a read in flight will plan
 	f.recheck, f.recheckKey = true, f.trackKey
 	f.mu.Unlock()
 	f.poke()
@@ -172,6 +177,43 @@ func (f *Feed) Cover() ([]byte, uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.cover, f.coverGen
+}
+
+// Resume ends the wait for a sign-in: it clears NeedsSignIn and Premium and
+// makes the next round run at once. The owner calls it after a new login.
+func (f *Feed) Resume() {
+	f.mu.Lock()
+	f.signIn, f.premium, f.fatalNew = false, false, false
+	f.resumeReq = true
+	f.mu.Unlock()
+	f.poke()
+}
+
+// applyResume starts afresh after Resume.
+func (f *Feed) applyResume() {
+	f.mu.Lock()
+	r := f.resumeReq
+	f.resumeReq = false
+	f.mu.Unlock()
+	if !r {
+		return
+	}
+	f.loggedSignIn = false
+	f.wasLinked = false // the due times are reset to now
+	f.fails, f.goods = 0, 0
+	f.tick()
+}
+
+// scheduleState plans the next state read d from now, unless a command or a
+// nudge asked for an earlier one while the read ran.
+func (f *Feed) scheduleState(now time.Time, d time.Duration) {
+	due := now.Add(d)
+	f.mu.Lock()
+	if f.stateDue.Before(due) {
+		due = f.stateDue
+	}
+	f.stateDue = due
+	f.mu.Unlock()
 }
 
 // Close stops the polling and waits for it. It is safe to call twice.
@@ -217,6 +259,7 @@ func (f *Feed) loop() {
 
 // round does what is due and returns how long to wait for the next thing.
 func (f *Feed) round() time.Duration {
+	f.applyResume()
 	f.applyFatal()
 	if f.NeedsSignIn() {
 		return idleWait
@@ -241,7 +284,7 @@ func (f *Feed) round() time.Duration {
 		f.staleCheck(now)
 		d := until.Sub(now)
 		if f.Healthy() && f.fails > 0 {
-			d = min(d, f.failStart.Add(failWindow).Sub(now))
+			d = min(d, f.lastGood.Add(failWindow).Sub(now))
 		}
 		return d
 	}
@@ -273,7 +316,7 @@ func (f *Feed) untilNext() time.Duration {
 		next = until // nothing is asked of Spotify before then
 	}
 	if f.healthy && f.fails > 0 {
-		next = minTime(next, f.failStart.Add(failWindow))
+		next = minTime(next, f.lastGood.Add(failWindow))
 	}
 	f.mu.Unlock()
 	return next.Sub(f.o.Now())
@@ -300,18 +343,15 @@ func (f *Feed) unlink() {
 
 // staleCheck turns the feed unhealthy once reads have been failing for too long.
 func (f *Feed) staleCheck(now time.Time) {
-	if f.fails > 0 && now.Sub(f.failStart) >= failWindow {
+	if f.fails > 0 && now.Sub(f.lastGood) >= failWindow {
 		f.setHealthy(false)
 	}
 }
 
 func (f *Feed) readFailed(now time.Time) {
-	if f.fails == 0 {
-		f.failStart = now
-	}
 	f.fails++
 	f.goods = 0
-	if f.fails >= failLimit || now.Sub(f.failStart) >= failWindow {
+	if f.fails >= failLimit || now.Sub(f.lastGood) >= failWindow {
 		f.setHealthy(false)
 	}
 }
