@@ -1,6 +1,10 @@
 package engine
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
 
 // A linked tick with nothing new on the strip is what the companion does
 // about twenty times a second for as long as the game is open. The addon
@@ -39,6 +43,25 @@ func BenchmarkTickAsleep(b *testing.B) {
 	r.wins = nil
 	b.ReportAllocs()
 	for b.Loop() {
+		r.e.Tick()
+	}
+}
+
+// Answering a covers request: the game asks about once every 0.4 s while rows
+// are in view. This is the engine's share (placing the pictures, encoding the
+// list, writing the slot file); the sheets themselves are the player's.
+func BenchmarkAnswerCovers(b *testing.B) {
+	r := makeRig(b, false)
+	r.e.d.Log = func(string, ...any) {}
+	r.e.d.Trace = nil
+	r.link(nonceA)
+	r.player.covers = protocol.CoverAnswer{Status: protocol.ListOK, Rev: 4, Covers: make([][]byte, protocol.MaxCoverRows)}
+	req := protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4}
+	b.ReportAllocs()
+	slot := uint32(0)
+	for b.Loop() {
+		slot++
+		r.cap.frames[win1] = listRequestPx(slot, req)
 		r.e.Tick()
 	}
 }

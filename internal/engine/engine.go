@@ -23,6 +23,15 @@ import (
 const (
 	// CaptureInterval is the tick period while a game window exists.
 	CaptureInterval = 50 * time.Millisecond
+	// ListenInterval is the tick period while a game window is open, no addon
+	// is linked, and it has been that way for ListenFast. The addon shows
+	// its hello for a second or more at a time, so a hello is still seen
+	// within one period of the addon starting.
+	ListenInterval = 250 * time.Millisecond
+	// ListenFast is how long after a game window appears, or a link ends,
+	// listening goes on at CaptureInterval, so a link that follows a game
+	// start or a UI reload is made as quickly as ever.
+	ListenFast = 20 * time.Second
 	// MinimizedInterval is the tick period while every game window is minimised.
 	MinimizedInterval = 500 * time.Millisecond
 	// IdleInterval is the tick period with no game window or no addon folder.
@@ -138,10 +147,13 @@ type pendingRequest struct {
 type Engine struct {
 	d Deps
 
-	mu   sync.Mutex // guards status and fast only
+	mu   sync.Mutex // guards status, fast, min and slow only
 	st   Status
 	fast bool
 	min  bool // every game window is minimised
+	slow bool // listening for longer than ListenFast: see ListenInterval
+
+	listenAt time.Time // since when the phase has been Listening; zero when it is not
 
 	// setup, per link directory
 	dir        string // directory EnsurePool/Clean/StartSession ran for
@@ -220,6 +232,8 @@ func (e *Engine) Interval() time.Duration {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
+	case e.fast && e.slow:
+		return ListenInterval
 	case e.fast:
 		return CaptureInterval
 	case e.min:
@@ -234,10 +248,17 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 		ps := e.player.State(e.d.Now())
 		title, artist = ps.Title, ps.Artist
 	}
+	now := e.d.Now()
+	if p != Listening {
+		e.listenAt = time.Time{}
+	} else if e.listenAt.IsZero() {
+		e.listenAt = now
+	}
 	e.mu.Lock()
 	reload := e.reload || (e.covers != nil && e.covers.NeedsReload())
 	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: reload}
 	e.fast, e.min = fast, minimized
+	e.slow = p == Listening && now.Sub(e.listenAt) >= ListenFast
 	e.mu.Unlock()
 }
 

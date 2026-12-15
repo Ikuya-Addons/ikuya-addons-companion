@@ -2052,3 +2052,48 @@ func TestEngineStaleQueueEditLoggedOnlyUnderTrace(t *testing.T) {
 		t.Fatalf("refusal not traced: %q", r.logs)
 	}
 }
+
+// Listening at the capture rate for a while after a game window appears (or a
+// link ends) keeps linking as quick as it was; after ListenFast with nothing
+// on the strip it slows down, and a link or a lost link starts the time again.
+func TestListeningSlowsDownAfterAWhile(t *testing.T) {
+	r := newRig(t)
+	r.e.Tick()
+	if st := r.e.Status(); st.Phase != Listening || r.e.Interval() != CaptureInterval {
+		t.Fatalf("a new window: %+v every %v", st, r.e.Interval())
+	}
+	r.advance(ListenFast - time.Millisecond)
+	r.e.Tick()
+	if r.e.Interval() != CaptureInterval {
+		t.Fatalf("just before ListenFast: every %v", r.e.Interval())
+	}
+	r.advance(time.Millisecond)
+	r.e.Tick()
+	if r.e.Interval() != ListenInterval {
+		t.Fatalf("after ListenFast: every %v", r.e.Interval())
+	}
+	r.see(win1, helloPx(nonceA, 0))
+	if r.e.Status().Phase != Linked || r.e.Interval() != CaptureInterval {
+		t.Fatalf("linked: %+v every %v", r.e.Status(), r.e.Interval())
+	}
+	// The link is lost: listening starts again at the fast rate.
+	delete(r.cap.frames, win1)
+	r.advance(LinkLost)
+	r.e.Tick()
+	if st := r.e.Status(); st.Phase != Listening || r.e.Interval() != CaptureInterval {
+		t.Fatalf("after the link was lost: %+v every %v", st, r.e.Interval())
+	}
+	r.advance(ListenFast)
+	r.e.Tick()
+	if r.e.Interval() != ListenInterval {
+		t.Fatalf("listening again for ListenFast: every %v", r.e.Interval())
+	}
+	// A game that went away and came back starts the time again.
+	r.wins = nil
+	r.e.Tick()
+	r.wins = []wow.Window{{HWND: win1}}
+	r.e.Tick()
+	if r.e.Interval() != CaptureInterval {
+		t.Fatalf("a new window again: every %v", r.e.Interval())
+	}
+}
