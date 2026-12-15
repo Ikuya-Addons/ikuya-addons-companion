@@ -432,3 +432,70 @@ func TestSpotifyPageAllowsOnlyTheDashboardAndTheSignInHost(t *testing.T) {
 		}
 	}
 }
+
+// slowPort stands in for the sign-in listener: a login holds the port until it
+// has seen its context end and been let go by release.
+type slowPort struct {
+	mu      sync.Mutex
+	holding bool
+	release chan struct{}
+}
+
+func (p *slowPort) login(ctx context.Context) (spotifyapi.Tokens, error) {
+	p.mu.Lock()
+	if p.holding {
+		p.mu.Unlock()
+		return spotifyapi.Tokens{}, fmt.Errorf("%w: bind", spotifyapi.ErrPortBusy)
+	}
+	p.holding = true
+	p.mu.Unlock()
+	<-ctx.Done()
+	<-p.release // closing the listener takes its time
+	p.mu.Lock()
+	p.holding = false
+	p.mu.Unlock()
+	return spotifyapi.Tokens{}, ctx.Err()
+}
+
+func TestStartAgainWaitsForTheCancelledSignInToLetGoOfThePort(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	p := &slowPort{release: make(chan struct{})}
+	r.login = p.login
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.a.Cancel()
+	result := make(chan error, 1)
+	go func() { result <- r.a.Begin(testClientID) }()
+	select {
+	case err := <-result:
+		t.Fatalf("Begin did not wait for the old listener to close: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	// The second attempt must now find the port free: let the old one go, and
+	// make the new login wait for a cancel so that it stays under way.
+	close(p.release)
+	if err := <-result; err != nil {
+		t.Fatalf("Begin = %v", err)
+	}
+	if st := r.a.Status(); st.State != "waiting" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestStartAgainGivesUpOnASignInThatNeverLetsGo(t *testing.T) {
+	old := loginCloseWait
+	loginCloseWait = 50 * time.Millisecond
+	t.Cleanup(func() { loginCloseWait = old })
+	r := newAcctRig(t, config.Config{})
+	p := &slowPort{release: make(chan struct{})}
+	t.Cleanup(func() { close(p.release) }) // runs before the rig closes the account
+	r.login = p.login
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.a.Cancel()
+	if err := r.a.Begin(testClientID); !errors.Is(err, spotifyapi.ErrPortBusy) {
+		t.Fatalf("Begin = %v, want the port-busy outcome", err)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,10 @@ import (
 	"github.com/wowify/wowify/companion/internal/spotifyapi"
 	"github.com/wowify/wowify/companion/internal/ui"
 )
+
+// loginCloseWait bounds how long Begin waits for an earlier sign-in to let go
+// of the callback port.
+var loginCloseWait = 5 * time.Second
 
 // beginSettle is how long Begin waits for a sign-in to fail at once (the port
 // is taken, the Client ID is not one) before it reports that the sign-in is
@@ -224,24 +229,29 @@ func (a *spotifyAccount) Begin(clientID string) error {
 			a.mu.Unlock()
 			return errors.New("shutting down")
 		}
-		if !a.waiting {
+		var end context.CancelFunc
+		if a.waiting {
+			if a.waitID == clientID {
+				a.mu.Unlock()
+				return nil // its page is already open
+			}
+			// Another Client ID: end that attempt.
+			end = a.loginEnd
+			a.gen++
+			a.waiting, a.loginEnd = false, nil
+		}
+		done := a.loginDone
+		if end == nil && !loginPending(done) {
 			break // still locked
 		}
-		if a.waitID == clientID {
-			a.mu.Unlock()
-			return nil // its page is already open
-		}
-		// Another Client ID: end that attempt and wait until it has let go of
-		// the callback port, then look again.
-		end, done := a.loginEnd, a.loginDone
-		a.gen++
-		a.waiting, a.loginEnd = false, nil
 		a.mu.Unlock()
 		if end != nil {
 			end()
 		}
-		if done != nil {
-			<-done
+		// An earlier sign-in, ended by Cancel or just now, may still be closing
+		// its listener on the callback port; wait for it, but not for ever.
+		if !waitLoginDone(done) {
+			return a.portStuck()
 		}
 	}
 	ctx, end := context.WithCancel(a.ctx)
@@ -267,6 +277,48 @@ func (a *spotifyAccount) Begin(clientID string) error {
 	case <-time.After(beginSettle):
 		return nil
 	}
+}
+
+// loginPending reports that a sign-in's goroutine has not returned yet.
+func loginPending(done chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	default:
+		return true
+	}
+}
+
+// waitLoginDone waits for done to close, for at most loginCloseWait. It reports
+// whether it did.
+func waitLoginDone(done chan struct{}) bool {
+	if done == nil {
+		return true
+	}
+	t := time.NewTimer(loginCloseWait)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// portStuck is the outcome of an earlier sign-in that did not let go of the
+// callback port in time: the port is busy.
+func (a *spotifyAccount) portStuck() error {
+	err := fmt.Errorf("%w: the previous sign-in is still closing", spotifyapi.ErrPortBusy)
+	a.mu.Lock()
+	if !a.waiting && !a.closed {
+		a.lastErr = app.AccountError(err)
+	}
+	a.mu.Unlock()
+	a.changed()
+	return err
 }
 
 // finish records how a sign-in ended. It returns the error to show, nil for a
