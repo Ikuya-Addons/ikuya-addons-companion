@@ -117,22 +117,40 @@ func originOK(source string) bool {
 // the link is not an https page on github.com or accounts.spotify.com, or
 // exactly the Spotify developer dashboard.
 func externalURL(raw string) (string, bool) {
-	if raw == "" || len(raw) > maxExternal {
+	u, ok := httpsLink(raw)
+	if !ok {
 		return "", false
+	}
+	if u.Host == externalHost || SpotifyPage(raw) {
+		return u.String(), true
+	}
+	return "", false
+}
+
+// httpsLink parses raw as a plain https link: not empty, not long, no control
+// characters, spaces or backslashes, no user info, not opaque.
+func httpsLink(raw string) (*url.URL, bool) {
+	if raw == "" || len(raw) > maxExternal {
+		return nil, false
 	}
 	for i := 0; i < len(raw); i++ {
 		if c := raw[i]; c <= 0x20 || c == 0x7f || c == 0x5c { // backslash
-			return "", false
+			return nil, false
 		}
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Opaque != "" || u.User != nil {
-		return "", false
+		return nil, false
 	}
-	if u.Host == externalHost || u.Host == spotifyHost || raw == spotifyDev {
-		return u.String(), true
-	}
-	return "", false
+	return u, true
+}
+
+// SpotifyPage reports whether raw is a Spotify page the program may open for
+// the account section: exactly the developer dashboard, or an https page on
+// Spotify's sign-in host.
+func SpotifyPage(raw string) bool {
+	u, ok := httpsLink(raw)
+	return ok && (raw == spotifyDev || u.Host == spotifyHost)
 }
 
 var errExternalRefused = errors.New("that link cannot be opened from here")

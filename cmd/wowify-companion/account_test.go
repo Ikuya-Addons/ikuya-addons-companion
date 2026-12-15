@@ -240,6 +240,143 @@ func TestDisconnectWithoutAConnectionStillForgetsAStoredLogin(t *testing.T) {
 	}
 }
 
+// storeHook is a secret store that runs a function when a secret is deleted.
+type storeHook struct {
+	secret.Store
+	onDelete func()
+}
+
+func (s *storeHook) Delete(name string) error {
+	if s.onDelete != nil {
+		s.onDelete()
+	}
+	return s.Store.Delete(name)
+}
+
+func TestASignInFinishingDuringDisconnectStoresNothing(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	hook := &storeHook{Store: r.secrets}
+	r.secrets = hook
+	r.a.o.secrets = hook
+	release := make(chan struct{})
+	r.login = func(ctx context.Context) (spotifyapi.Tokens, error) {
+		<-release
+		return spotifyapi.Tokens{Access: testAccess, Refresh: testRefresh}, nil
+	}
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	// The sign-in completes while the stored login is being removed.
+	hook.onDelete = func() {
+		close(release)
+		r.a.wg.Wait()
+	}
+	if err := r.a.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if r.stored() || r.a.Status().State != "off" || r.a.Source() != nil {
+		t.Fatalf("stored %v status %+v", r.stored(), r.a.Status())
+	}
+}
+
+func TestAFailedSignInWithANewIDKeepsTheSavedIDAndConnection(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.store.Get().SpotifyClientID != testClientID {
+		t.Fatalf("the ID was not saved on success: %q", r.store.Get().SpotifyClientID)
+	}
+	first := r.a.stk
+	other := "fedcba9876543210fedcba9876543210"
+	r.login = func(context.Context) (spotifyapi.Tokens, error) {
+		return spotifyapi.Tokens{}, spotifyapi.ErrDenied
+	}
+	if err := r.a.Begin(other); !errors.Is(err, spotifyapi.ErrDenied) {
+		t.Fatalf("err = %v", err)
+	}
+	if r.store.Get().SpotifyClientID != testClientID || r.a.stk != first || !r.stored() {
+		t.Fatal("a failed sign-in changed the saved ID or the connection")
+	}
+	// Success replaces both.
+	r.login = func(context.Context) (spotifyapi.Tokens, error) {
+		return spotifyapi.Tokens{Access: testAccess, Refresh: testRefresh}, nil
+	}
+	if err := r.a.Begin(other); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.store.Get().SpotifyClientID != other || r.a.stk == first || r.a.stk.clientID != other {
+		t.Fatal("a successful sign-in did not replace the ID and the connection")
+	}
+}
+
+func TestACancelledSignInWithANewIDSavesNothing(t *testing.T) {
+	r := newAcctRig(t, config.Config{SpotifyClientID: testClientID})
+	r.login = func(ctx context.Context) (spotifyapi.Tokens, error) {
+		<-ctx.Done()
+		return spotifyapi.Tokens{}, ctx.Err()
+	}
+	if err := r.a.Begin("fedcba9876543210fedcba9876543210"); err != nil {
+		t.Fatal(err)
+	}
+	r.a.Cancel()
+	r.a.wg.Wait()
+	if r.store.Get().SpotifyClientID != testClientID {
+		t.Fatalf("saved %q", r.store.Get().SpotifyClientID)
+	}
+}
+
+func TestASecondBeginWithAnotherIDSupersedesTheFirst(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	var mu sync.Mutex
+	var ids []string
+	r.a.o.login = func(ctx context.Context, _ spotifyapi.Endpoints, id string, _ func(string) error) (spotifyapi.Tokens, error) {
+		mu.Lock()
+		ids = append(ids, id)
+		first := len(ids) == 1
+		mu.Unlock()
+		if first {
+			<-ctx.Done()
+			return spotifyapi.Tokens{}, ctx.Err()
+		}
+		return spotifyapi.Tokens{Access: testAccess, Refresh: testRefresh}, nil
+	}
+	other := "fedcba9876543210fedcba9876543210"
+	if err := r.a.Begin(testClientID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.Begin(testClientID); err != nil { // the same ID: left alone
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(ids) != 1 {
+		t.Fatalf("the same ID started %d sign-ins", len(ids))
+	}
+	mu.Unlock()
+	if err := r.a.Begin(other); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(t, "connected")
+	if r.store.Get().SpotifyClientID != other {
+		t.Fatalf("saved %q", r.store.Get().SpotifyClientID)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ids) != 2 || ids[1] != other {
+		t.Fatalf("ids %v", ids)
+	}
+}
+
+func TestBeginAfterCloseStartsNothing(t *testing.T) {
+	r := newAcctRig(t, config.Config{})
+	r.a.Close()
+	if err := r.a.Begin(testClientID); err == nil {
+		t.Fatal("a sign-in started after Close")
+	}
+}
+
 func TestAnotherClientIDGetsItsOwnConnection(t *testing.T) {
 	r := newAcctRig(t, config.Config{})
 	if err := r.a.Begin(testClientID); err != nil {

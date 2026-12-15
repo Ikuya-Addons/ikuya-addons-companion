@@ -77,13 +77,14 @@ func TestAccountBeginRejectsABadClientID(t *testing.T) {
 	}
 }
 
-func TestAccountBeginSavesTheIDThenStarts(t *testing.T) {
+func TestAccountBeginStartsWithoutSavingTheID(t *testing.T) {
 	acc := &fakeAccount{}
 	a, store, _ := newAccountApp(t, acc, config.Config{})
 	if err := a.Do("accountBegin", jsonArg(`" `+goodClientID+` "`)); err != nil {
 		t.Fatal(err)
 	}
-	if store.Get().SpotifyClientID != goodClientID || acc.count("Begin "+goodClientID) != 1 {
+	// The connection saves a new ID once the sign-in has worked.
+	if store.Get().SpotifyClientID != "" || acc.count("Begin "+goodClientID) != 1 {
 		t.Fatalf("saved %q, calls %v", store.Get().SpotifyClientID, acc.calls)
 	}
 }

@@ -30,7 +30,11 @@ type SpotifyAccount interface {
 	SetFollow(any bool)
 }
 
-// AccountStatus is what the connection reports. State is one of off, waiting,
+// AccountStatus is what the connection reports. The name, and the news that a
+// login has been revoked, are only learned once the feed has polled, which
+// needs the game to be linked.
+//
+// It is the status of the account section. State is one of off, waiting,
 // connected, signIn, premium and failed. Name is the account's display name,
 // empty until it is known. Error is only set in state failed and premium and
 // is one of the sentences below, never an error's own text.
@@ -169,8 +173,10 @@ func (a *App) doAccount(action string, arg json.RawMessage) error {
 	}
 }
 
-// accountBegin saves a given Client ID, then starts the sign-in. With no
-// argument it signs in again with the saved one.
+// accountBegin starts a sign-in with the given Client ID, or with the saved one
+// when there is no argument. A new Client ID is not saved here: the connection
+// saves it when the sign-in succeeds, so a failed or cancelled attempt cannot
+// leave the settings pairing a new ID with the old login.
 func (a *App) accountBegin(acc SpotifyAccount, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -181,11 +187,6 @@ func (a *App) accountBegin(acc SpotifyAccount, id string) error {
 	}
 	if !spotifyapi.ValidClientID(id) {
 		return errBadClient
-	}
-	if a.d.Store.Get().SpotifyClientID != id {
-		if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyClientID = id }); err != nil {
-			return err
-		}
 	}
 	if err := acc.Begin(id); err != nil {
 		a.refresh()

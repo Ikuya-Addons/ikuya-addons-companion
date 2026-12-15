@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/secret"
 	"github.com/wowify/wowify/companion/internal/spicetify"
 	"github.com/wowify/wowify/companion/internal/spotifyapi"
+	"github.com/wowify/wowify/companion/internal/ui"
 )
 
 // beginSettle is how long Begin waits for a sign-in to fail at once (the port
@@ -66,17 +66,19 @@ type spotifyAccount struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // login, name reads
 
-	mu       sync.Mutex // guards everything below; never held across I/O
-	source   *spicetify.Source
-	stk      *stack
-	signedIn bool
-	name     string
-	nameBusy bool
-	lastErr  string
-	waiting  bool
-	loginEnd context.CancelFunc
-	gen      uint64 // grows with each sign-in and each cancel
-	closed   bool
+	mu        sync.Mutex // guards everything below; never held across I/O
+	source    *spicetify.Source
+	stk       *stack
+	signedIn  bool
+	name      string
+	nameBusy  bool
+	lastErr   string
+	waiting   bool
+	waitID    string             // the Client ID of the sign-in that is waiting
+	loginEnd  context.CancelFunc // ends the sign-in that is waiting
+	loginDone chan struct{}      // closed when that sign-in's goroutine has returned
+	gen       uint64             // grows with each sign-in and each cancel
+	closed    bool
 }
 
 func newSpotifyAccount(o accountOptions) *spotifyAccount {
@@ -209,33 +211,56 @@ func (a *spotifyAccount) readName(st *stack) {
 }
 
 // Begin starts a sign-in. A sign-in that cannot even start (the port is taken)
-// is reported at once; anything later shows in Status.
+// is reported at once; anything later shows in Status. A sign-in that is
+// already waiting for the same Client ID is left alone; one for another ID is
+// cancelled and replaced.
 func (a *spotifyAccount) Begin(clientID string) error {
 	if !spotifyapi.ValidClientID(clientID) {
 		return spotifyapi.ErrBadClient
 	}
-	a.mu.Lock()
-	if a.closed {
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return errors.New("shutting down")
+		}
+		if !a.waiting {
+			break // still locked
+		}
+		if a.waitID == clientID {
+			a.mu.Unlock()
+			return nil // its page is already open
+		}
+		// Another Client ID: end that attempt and wait until it has let go of
+		// the callback port, then look again.
+		end, done := a.loginEnd, a.loginDone
+		a.gen++
+		a.waiting, a.loginEnd = false, nil
 		a.mu.Unlock()
-		return errors.New("shutting down")
-	}
-	if a.waiting {
-		a.mu.Unlock()
-		return nil // one is under way; its page is already open
+		if end != nil {
+			end()
+		}
+		if done != nil {
+			<-done
+		}
 	}
 	ctx, end := context.WithCancel(a.ctx)
 	a.gen++
 	gen := a.gen
-	a.waiting, a.lastErr, a.loginEnd = true, "", end
-	a.mu.Unlock()
-	a.changed()
-
+	done := make(chan struct{})
+	a.waiting, a.waitID, a.lastErr, a.loginEnd, a.loginDone = true, clientID, "", end, done
 	early := make(chan error, 1)
+	// Started before mu is released, so a Close that sets closed and then
+	// waits cannot miss it.
 	a.wg.Go(func() {
+		defer close(done)
 		defer end()
 		tok, err := a.o.login(ctx, a.o.ep, clientID, a.o.open)
 		early <- a.finish(gen, clientID, tok, err)
 	})
+	a.mu.Unlock()
+	a.changed()
+
 	select {
 	case err := <-early:
 		return err
@@ -250,7 +275,7 @@ func (a *spotifyAccount) finish(gen uint64, id string, tok spotifyapi.Tokens, er
 	a.mu.Lock()
 	if a.gen != gen || a.closed {
 		a.mu.Unlock()
-		return nil // cancelled, disconnected or shutting down
+		return nil // cancelled, replaced, disconnected or shutting down
 	}
 	a.waiting, a.loginEnd = false, nil
 	if err != nil {
@@ -272,7 +297,7 @@ func (a *spotifyAccount) finish(gen uint64, id string, tok spotifyapi.Tokens, er
 		old.close()
 	}
 	a.o.logf("spotify account: connected")
-	if st.feed != nil && !fresh {
+	if !fresh {
 		st.feed.Resume()
 	}
 	a.changed()
@@ -283,23 +308,40 @@ func (a *spotifyAccount) finish(gen uint64, id string, tok spotifyapi.Tokens, er
 	return nil
 }
 
-// adoptLocked hands the new tokens to the token source of id, making a stack
-// (and starting its feed) when there is none for id. fresh says a feed was
-// started, which also means the engine has to learn of the source. old is a
-// stack for another Client ID that must be closed after mu is released.
+// adoptLocked saves id as the Client ID and hands the new tokens to the token
+// source of id, making a stack (and starting its feed) when there is none for
+// id. Both happen only now, once the sign-in has worked; if either fails the
+// earlier Client ID and connection are as they were. fresh says the Source
+// was made now, so the engine has to learn of it. old is a stack for another
+// Client ID that must be closed after mu is released.
 func (a *spotifyAccount) adoptLocked(id string, tok spotifyapi.Tokens) (st *stack, fresh bool, old *stack, err error) {
+	prev := a.o.store.Get().SpotifyClientID
+	if prev != id {
+		if _, err := a.o.store.Update(func(c *config.Config) { c.SpotifyClientID = id }); err != nil {
+			return nil, false, nil, err
+		}
+	}
 	if a.stk != nil && a.stk.clientID == id {
-		return a.stk, false, nil, a.stk.ts.Adopt(tok)
+		if err := a.stk.ts.Adopt(tok); err != nil {
+			a.restoreID(prev)
+			return nil, false, nil, err
+		}
+		return a.stk, false, nil, nil
 	}
 	old = a.stk
 	hadSource := a.source != nil
 	st = a.newStackLocked(id)
 	if err := st.ts.Adopt(tok); err != nil {
 		a.stk = old
+		a.restoreID(prev)
 		return nil, false, nil, err
 	}
 	a.startFeedLocked(st)
 	return st, !hadSource, old, nil
+}
+
+func (a *spotifyAccount) restoreID(prev string) {
+	_, _ = a.o.store.Update(func(c *config.Config) { c.SpotifyClientID = prev })
 }
 
 // close stops the stack's watcher and feed.
@@ -327,12 +369,20 @@ func (a *spotifyAccount) Cancel() {
 }
 
 // Disconnect forgets the stored login and drops the connection at once; the
-// Client ID stays in the settings. When the login cannot be removed nothing
-// changes.
+// Client ID stays in the settings. The state changes first, under the lock, so
+// a sign-in that finishes while the login is being removed is ignored instead
+// of storing a new one. When the login cannot be removed the connection is
+// kept, but a sign-in that was waiting is gone.
 func (a *spotifyAccount) Disconnect() error {
 	a.mu.Lock()
+	end := a.loginEnd
+	a.gen++
+	a.waiting, a.loginEnd, a.lastErr = false, nil, ""
 	st := a.stk
 	a.mu.Unlock()
+	if end != nil {
+		end()
+	}
 	var ts *spotifyapi.TokenSource
 	if st != nil {
 		ts = st.ts
@@ -340,17 +390,13 @@ func (a *spotifyAccount) Disconnect() error {
 		ts = spotifyapi.NewTokenSource(a.o.ep, a.o.store.Get().SpotifyClientID, a.o.secrets, a.o.now)
 	}
 	if err := ts.Forget(); err != nil {
+		a.changed()
 		return err
 	}
 	a.mu.Lock()
-	st, end := a.stk, a.loginEnd
-	a.gen++ // a sign-in that is still waiting is ignored
+	st = a.stk
 	a.stk, a.signedIn, a.name = nil, false, ""
-	a.waiting, a.loginEnd, a.lastErr = false, nil, ""
 	a.mu.Unlock()
-	if end != nil {
-		end()
-	}
 	if st != nil {
 		st.close() // detaches the source
 	}
@@ -439,10 +485,4 @@ func (a *spotifyAccount) Close() {
 // spotifyPage reports whether u is a page the program may open for the
 // account section: the developer dashboard, or a page on Spotify's sign-in
 // host.
-func spotifyPage(u string) bool {
-	if u == "https://developer.spotify.com/dashboard" {
-		return true
-	}
-	p, err := url.Parse(u)
-	return err == nil && p.Scheme == "https" && p.User == nil && p.Opaque == "" && p.Host == "accounts.spotify.com"
-}
+func spotifyPage(u string) bool { return ui.SpotifyPage(u) }
