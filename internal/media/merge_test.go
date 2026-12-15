@@ -71,6 +71,48 @@ func TestMergeWithholdsExtrasWhileTracksDiffer(t *testing.T) {
 	}
 }
 
+func TestMergeSameSongRules(t *testing.T) {
+	long := "A very long title"
+	cases := []struct {
+		name                string
+		sysTitle, sysArtist string
+		webTitle, webArtist string
+		want                bool
+	}{
+		{"featured artist", "Song", "Band, Guest", "Song", "Band", true},
+		{"clipped web title", long, "Band", "A very…", "Band", true},
+		{"clipped title and featured artist", long, "Band, Guest", "A very…", "Band", true},
+		{"different titles", "Song", "Band", "Another", "Band", false},
+		{"different artists", "Song", "Band", "Song", "Other", false},
+		{"case and space", " SONG ", " band", "song", "BAND ", true},
+		{"empty web artist", "Song", "Band", "Song", "", false},
+		{"empty system artist", "Song", "", "Song", "Band", false},
+		{"both artists empty", "Song", "", "Song", "", true},
+		{"empty system title", "", "Band", "", "Band", false},
+	}
+	for _, c := range cases {
+		sys := protocol.State{Title: c.sysTitle, Artist: c.sysArtist}
+		web := protocol.State{Title: c.webTitle, Artist: c.webArtist}
+		if got := sameSong(sys, web); got != c.want {
+			t.Errorf("%s: sameSong = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMergeKeepsExtrasForFeaturedArtistAndClippedTitle(t *testing.T) {
+	sys, web := sysAndWeb()
+	sys.state.Artist = "Band, Guest"
+	sys.state.Title = "A very long title"
+	web.state.Artist = "Band"
+	web.state.Title = "A very…"
+	m := NewMerge(sys, web, nil)
+	defer m.Close()
+	got := m.State(time.Time{})
+	if got.TrackID != web.state.TrackID || !got.Liked || !got.CanLike {
+		t.Fatalf("extras dropped: %+v", got)
+	}
+}
+
 func TestMergeLikeIsRefusedWhileTracksDiffer(t *testing.T) {
 	sys, web := sysAndWeb()
 	web.state.Artist = "Someone else"

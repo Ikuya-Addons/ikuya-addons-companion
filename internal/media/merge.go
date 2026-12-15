@@ -62,13 +62,25 @@ func (m *merge) forward() {
 	}
 }
 
-// sameSong reports whether both sides name the same title and artist, ignoring
-// case and surrounding space. Nothing is the same as nothing.
+// sameSong reports whether both sides name the same song, by the rule the
+// chooser uses (sameTrack) on trimmed, case-folded text: the system session
+// names every artist and never clips the title, the connection names the first
+// artist and clips long titles with an ellipsis. An empty system title is never
+// the same song, and an empty artist matches only another empty one.
 func sameSong(sys, web protocol.State) bool {
-	t := strings.TrimSpace(sys.Title)
-	return t != "" &&
-		strings.EqualFold(t, strings.TrimSpace(web.Title)) &&
-		strings.EqualFold(strings.TrimSpace(sys.Artist), strings.TrimSpace(web.Artist))
+	title := strings.ToLower(strings.TrimSpace(sys.Title))
+	if title == "" {
+		return false
+	}
+	sa := strings.ToLower(strings.TrimSpace(sys.Artist))
+	wa := strings.ToLower(strings.TrimSpace(web.Artist))
+	if (sa == "") != (wa == "") {
+		return false
+	}
+	return sameTrack(
+		protocol.State{Title: title, Artist: sa},
+		protocol.State{Title: strings.ToLower(strings.TrimSpace(web.Title)), Artist: wa},
+	)
 }
 
 // mergeState is the system session's state with the connection's extras added.
