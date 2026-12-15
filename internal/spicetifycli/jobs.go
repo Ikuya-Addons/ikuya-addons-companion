@@ -134,15 +134,23 @@ func (j *job) runLong(ctx context.Context, step Step, exe string, args ...string
 }
 
 // userData asks for Spicetify's user data folder with an ordinary command's
-// wait.
+// wait. The fallback comes from Options.AppData, never from the process
+// environment. It returns "" when the answer is not an absolute, cleaned,
+// local path.
 func (j *job) userData(ctx context.Context, exe string) string {
 	c, cancel := context.WithTimeout(ctx, shortWait)
 	defer cancel()
-	return UserData(c, j.o.Runner, exe)
+	ud := userDataFrom(c, j.o.Runner, exe, j.o.AppData)
+	if !localAbs(ud) {
+		return ""
+	}
+	return ud
 }
 
 // apply is `backup apply`, and if that fails `restore backup apply` once.
-// When both fail the error is the first one's.
+// When both fail the error is the second one's, since that is the state the
+// machine is left in. When the first did not finish in its wait it is still
+// running, so no second Spicetify is started on top of it.
 func (j *job) apply(ctx context.Context, exe string) error {
 	j.enter(StepApply)
 	// UNVERIFIED: `backup apply` backs up a clean Spotify, applies the
@@ -151,12 +159,13 @@ func (j *job) apply(ctx context.Context, exe string) error {
 	if first == nil {
 		return nil
 	}
-	// UNVERIFIED: `restore backup apply` is what Spicetify's own documentation
-	// gives for an apply that fails after Spotify updated.
-	if _, err := j.runLong(ctx, StepApply, exe, "restore", "backup", "apply"); err != nil {
+	if errors.Is(first, context.DeadlineExceeded) || errors.Is(first, context.Canceled) {
 		return first
 	}
-	return nil
+	// UNVERIFIED: `restore backup apply` is what Spicetify's own documentation
+	// gives for an apply that fails after Spotify updated.
+	_, second := j.runLong(ctx, StepApply, exe, "restore", "backup", "apply")
+	return second
 }
 
 // fetch downloads the asset chosen by pick from repo's latest release into a
@@ -285,20 +294,24 @@ func InstallCLI(ctx context.Context, o Options, marketplace bool) (version strin
 // applies it. A failed unpack is a failed job and nothing is rolled back; the
 // next attempt unpacks again over it.
 func UpdateCLI(ctx context.Context, o Options, in Install) (version string, err error) {
-	if in.Kind != Managed || in.Exe == "" || in.Dir == "" {
+	j := newJob(o)
+	if err := j.checkRoots(); err != nil {
+		return "", err
+	}
+	dir, exe := j.cliPaths()
+	if in.Kind != Managed || !strings.EqualFold(filepath.Clean(in.Dir), dir) || !strings.EqualFold(filepath.Clean(in.Exe), exe) {
 		return "", errors.New("only the install made by WoWify is updated")
 	}
-	j := newJob(o)
 	version, zipPath, err := j.downloadCLI(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer os.Remove(zipPath)
-	if err := j.unzip(zipPath, in.Dir, ""); err != nil {
-		RepairExe(in.Exe)
+	if err := j.unzip(zipPath, dir, ""); err != nil {
+		RepairExe(exe)
 		return version, err
 	}
-	return version, j.apply(ctx, in.Exe)
+	return version, j.apply(ctx, exe)
 }
 
 // Apply runs `backup apply`, and `restore backup apply` once if that fails.
@@ -320,6 +333,9 @@ func InstallMarketplace(ctx context.Context, o Options, in Install, apply bool) 
 }
 
 func (j *job) installMarketplace(ctx context.Context, in Install) error {
+	if !filepath.IsAbs(j.o.AppData) {
+		return stepErr(StepMarketplace, errors.New("the application data folder is not known"))
+	}
 	_, zipPath, err := j.fetch(ctx, RepoMarketplace, marketplaceZipLimit, func(Release) string { return marketplaceAsset })
 	if err != nil {
 		return err
@@ -327,18 +343,38 @@ func (j *job) installMarketplace(ctx context.Context, in Install) error {
 	defer os.Remove(zipPath)
 
 	ud := j.userData(ctx, in.Exe)
-	app := filepath.Join(ud, "CustomApps", "marketplace")
+	if ud == "" {
+		return stepErr(StepMarketplace, errors.New("Spicetify's user data folder is not known"))
+	}
+	apps := filepath.Join(ud, "CustomApps")
+	if err := os.MkdirAll(apps, 0o755); err != nil {
+		return stepErr(StepMarketplace, err)
+	}
+	// Unpack beside the old copy first; only a good unpack replaces it.
+	staged, err := os.MkdirTemp(apps, ".marketplace-new-*")
+	if err != nil {
+		return stepErr(StepMarketplace, err)
+	}
+	defer func() { _ = os.RemoveAll(staged) }()
+	if err := j.unzip(zipPath, staged, marketplaceTop); err != nil {
+		return err
+	}
+	app := filepath.Join(apps, "marketplace")
 	if err := os.RemoveAll(app); err != nil {
 		return stepErr(StepMarketplace, err)
 	}
-	if err := j.unzip(zipPath, app, marketplaceTop); err != nil {
-		return err
+	if err := os.Rename(staged, app); err != nil {
+		return stepErr(StepMarketplace, err)
 	}
 
 	j.enter(StepMarketplace)
 	// An older Marketplace was registered under another name; whether that
 	// entry exists is not our business.
+	// UNVERIFIED: a trailing "-" on a config value removes that item (as for
+	// extensions); not run against a real Spicetify.
 	_, _ = j.run(ctx, StepMarketplace, in.Exe, "config", "custom_apps", "spicetify-marketplace-")
+	// UNVERIFIED: `config` with two key-value pairs in one call is assumed to
+	// set both.
 	for _, args := range [][]string{
 		{"config", "custom_apps", "marketplace"},
 		{"config", "inject_css", "1", "replace_colors", "1"},
@@ -347,6 +383,8 @@ func (j *job) installMarketplace(ctx context.Context, in Install) error {
 			return err
 		}
 	}
+	// UNVERIFIED: `config current_theme` with no value is assumed to print
+	// only the current value.
 	out, err := j.run(ctx, StepMarketplace, in.Exe, "config", "current_theme")
 	if err != nil {
 		return err
@@ -364,16 +402,19 @@ func (j *job) installMarketplace(ctx context.Context, in Install) error {
 // placeholderTheme gives Marketplace a theme folder to put its colour schemes
 // in and selects it. color.ini comes from a branch that can change, with no
 // digest, so it is only used when it looks like an ini file; otherwise the
-// theme is left alone and nothing fails.
+// theme is left alone and nothing fails. The same goes for any failure to
+// fetch it.
 func (j *job) placeholderTheme(ctx context.Context, exe, ud string) error {
 	dctx, cancel := context.WithTimeout(ctx, downloadWait)
 	defer cancel()
 	data, err := j.client().FetchSmall(dctx, colorURL, colorINILimit)
-	if errors.Is(err, errTooLarge) {
-		return nil
-	}
 	if err != nil {
-		return stepErr(StepDownload, err)
+		// The file is optional and comes from a branch that can change: any
+		// failure to get it skips the theme. Only the caller giving up fails.
+		if cerr := ctx.Err(); cerr != nil {
+			return stepErr(StepDownload, cerr)
+		}
+		return nil
 	}
 	if !validColorINI(data) {
 		return nil
@@ -418,6 +459,9 @@ func validColorINI(data []byte) bool {
 		iniSection.Match(data)
 }
 
+// UNVERIFIED: `config extensions` is assumed to print the items separated by
+// "|" (or one per line).
+//
 // listsExtension reports whether `config extensions` output holds wowify.js
 // as one of its `|`-separated items.
 func listsExtension(out string) bool {
@@ -447,13 +491,16 @@ func Remove(ctx context.Context, o Options, in Install, deleteFolders bool) (lef
 		return j.removeAll(ctx, in, ud)
 	}
 	j.enter(StepDelete)
+	// UNVERIFIED: a trailing "-" removes the item from `extensions`; not run
+	// against a real Spicetify. Unregister first, so a failure leaves the file
+	// in place rather than a registration for a missing file.
+	if _, err := j.run(ctx, StepDelete, in.Exe, "config", "extensions", extensionName+"-"); err != nil {
+		return nil, err
+	}
 	if o.RemoveExtension != nil {
 		if err := o.RemoveExtension(); err != nil {
 			return nil, stepErr(StepDelete, err)
 		}
-	}
-	if _, err := j.run(ctx, StepDelete, in.Exe, "config", "extensions", extensionName+"-"); err != nil {
-		return nil, err
 	}
 	j.enter(StepApply)
 	if _, err := j.runLong(ctx, StepApply, in.Exe, "apply"); err != nil {
@@ -487,12 +534,13 @@ func (j *job) removeAll(ctx context.Context, in Install, ud string) ([]string, e
 }
 
 // ownedUserData reports whether ud is a folder this program may delete:
-// exactly <appData>\spicetify, or inside the official folder.
+// exactly <appData>\spicetify, or the official folder or inside it.
 func ownedUserData(ud, appData, officialDir string) bool {
 	if !localAbs(ud) {
 		return false
 	}
-	if strings.EqualFold(filepath.Clean(ud), filepath.Join(appData, "spicetify")) {
+	if strings.EqualFold(filepath.Clean(ud), filepath.Join(appData, "spicetify")) ||
+		strings.EqualFold(filepath.Clean(ud), filepath.Clean(officialDir)) {
 		return true
 	}
 	rel, err := filepath.Rel(officialDir, ud)

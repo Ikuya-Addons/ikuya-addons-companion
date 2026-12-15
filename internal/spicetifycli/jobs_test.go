@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -35,6 +36,7 @@ type rig struct {
 	ctxs             []context.Context
 	ctxErrs          []error // each context's Err() when the call was made
 	srv              *httptest.Server
+	iniMode          string // "", "404" or "drop"
 	cliHits          int
 	stallDownload    bool
 	downloadStopped  chan struct{}
@@ -126,7 +128,17 @@ func (r *rig) serve(w http.ResponseWriter, req *http.Request) {
 	case "/spicetify/marketplace/releases/download/v1.0.0/marketplace.zip":
 		w.Write(r.mktZip)
 	case colorINIPath:
-		w.Write([]byte(r.ini))
+		switch r.iniMode {
+		case "404":
+			http.NotFound(w, req)
+		case "drop":
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		default:
+			w.Write([]byte(r.ini))
+		}
 	default:
 		http.NotFound(w, req)
 	}
@@ -283,7 +295,7 @@ func TestInstallCLIFailures(t *testing.T) {
 		{"extension file", func(r *rig) { r.extErr = errors.New("no folder") }, StepSetup, nil, 1},
 		{"config extensions", func(r *rig) { r.fail["config extensions wowify.js"] = "bad\n" }, StepSetup, []string{"bad"}, 2},
 		{"not registered afterwards", func(r *rig) { r.registered = "\x1b[33mwarning\x1b[0m refused\n" }, StepSetup, []string{"warning refused"}, 3},
-		{"backup apply", func(r *rig) { r.fail["backup apply"] = "no spotify\n"; r.fail["restore backup apply"] = "still no\n" }, StepApply, []string{"no spotify"}, 5},
+		{"backup apply", func(r *rig) { r.fail["backup apply"] = "no spotify\n"; r.fail["restore backup apply"] = "still no\n" }, StepApply, []string{"still no"}, 5},
 		{"download", func(r *rig) { r.badDigest = true }, StepDownload, nil, 0},
 		{"unpack", func(r *rig) { r.cliZip = []byte("not a zip") }, StepUnpack, nil, 0},
 	}
@@ -345,7 +357,7 @@ func TestApplyFallsBackToRestoreOnce(t *testing.T) {
 	r.fail["restore backup apply"] = "second failure\n"
 	err := Apply(context.Background(), r.opts(), r.managed())
 	je := asJobError(t, err)
-	if je.Step != StepApply || !reflect.DeepEqual(je.Lines, []string{"first failure"}) {
+	if je.Step != StepApply || !reflect.DeepEqual(je.Lines, []string{"second failure"}) {
 		t.Fatalf("%+v", je)
 	}
 	r.wantEvents("RunToEnd:backup apply", "RunToEnd:restore backup apply")
@@ -635,6 +647,7 @@ func TestRemoveUserDataRules(t *testing.T) {
 		{"inside the official folder", func(r *rig) string { return filepath.Join(r.local, "spicetify", "data") }, true},
 		{"the roaming folder itself", func(r *rig) string { return r.app }, false},
 		{"a sibling with the same prefix", func(r *rig) string { return filepath.Join(r.app, "spicetify-other") }, false},
+		{"the official folder itself", func(r *rig) string { return filepath.Join(r.local, "spicetify") }, true},
 		{"the local folder itself", func(r *rig) string { return r.local }, false},
 		{"another spicetify folder", func(r *rig) string { return filepath.Join(r.app, "x", "spicetify") }, false},
 	} {
@@ -673,7 +686,7 @@ func TestRemoveOtherwiseUnregistersTheExtension(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.wantEvents("Run:path userdata", "rmext", "Run:config extensions wowify.js-", "RunToEnd:apply")
+			r.wantEvents("Run:path userdata", "Run:config extensions wowify.js-", "rmext", "RunToEnd:apply")
 			if !reflect.DeepEqual(left, []string{r.dir(), r.ud}) {
 				t.Fatalf("left %v", left)
 			}
@@ -705,6 +718,13 @@ func TestRemoveFailures(t *testing.T) {
 			_, err := Remove(context.Background(), r.opts(), r.managed(), c.delete)
 			if je := asJobError(t, err); je.Step != c.step {
 				t.Fatalf("step %q", je.Step)
+			}
+			if c.name == "unregister" {
+				for _, e := range r.events {
+					if e == "rmext" {
+						t.Fatal("the extension file was removed although unregistering failed")
+					}
+				}
 			}
 			if c.step == StepRestore {
 				if _, err := os.Stat(r.dir()); err != nil {
@@ -807,4 +827,155 @@ func TestDownloadsHaveAnOverallDeadline(t *testing.T) {
 		t.Fatal("the request was not abandoned")
 	}
 	r.tempEmpty()
+}
+
+func TestApplyThatTimedOutIsNotFollowedByASecondSpicetify(t *testing.T) {
+	for _, err := range []error{context.DeadlineExceeded, context.Canceled} {
+		r := newRig(t)
+		r.startErr["backup apply"] = err
+		got := Apply(context.Background(), r.opts(), r.managed())
+		if je := asJobError(t, got); je.Step != StepApply || !errors.Is(got, err) {
+			t.Fatalf("%v", got)
+		}
+		r.wantEvents("RunToEnd:backup apply")
+	}
+}
+
+func TestMarketplaceNeverTouchesARelativePath(t *testing.T) {
+	r := newRig(t)
+	o := r.opts()
+	o.AppData = ""
+	err := InstallMarketplace(context.Background(), o, r.managed(), true)
+	if je := asJobError(t, err); je.Step != StepMarketplace {
+		t.Fatalf("step %q", je.Step)
+	}
+	r.wantEvents()
+	r.tempEmpty()
+
+	// The program names no usable folder and there is no roaming folder to
+	// fall back on in the environment: the job still stays inside Options.
+	r = newRig(t)
+	r.ud = "."
+	t.Setenv("APPDATA", "")
+	if err := InstallMarketplace(context.Background(), r.opts(), r.managed(), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.app, "spicetify", "CustomApps", "marketplace", "index.js")); err != nil {
+		t.Fatal("the fallback must come from Options.AppData")
+	}
+}
+
+func TestMarketplaceThemeFileFailuresSkipTheTheme(t *testing.T) {
+	for _, mode := range []string{"404", "drop"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newRig(t)
+			r.theme = ""
+			r.iniMode = mode
+			if err := InstallMarketplace(context.Background(), r.opts(), r.managed(), true); err != nil {
+				t.Fatalf("a missing color.ini must not fail the job: %v", err)
+			}
+			for _, e := range r.events {
+				if e == "Run:config current_theme marketplace" {
+					t.Fatal("the theme was set")
+				}
+			}
+			if got := r.events[len(r.events)-1]; got != "RunToEnd:backup apply" {
+				t.Fatalf("the job did not go on to apply: %q", got)
+			}
+		})
+	}
+}
+
+func TestMarketplaceThemeFileFailsOnlyWhenTheCallerGivesUp(t *testing.T) {
+	r := newRig(t)
+	j := newJob(r.opts())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := j.placeholderTheme(ctx, r.exe(), r.ud)
+	if je := asJobError(t, err); je.Step != StepDownload {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestMarketplaceFailedUnpackLeavesTheOldCopy(t *testing.T) {
+	r := newRig(t)
+	old := filepath.Join(r.ud, "CustomApps", "marketplace", "old.js")
+	os.MkdirAll(filepath.Dir(old), 0o755)
+	os.WriteFile(old, []byte("old"), 0o644)
+	r.mktZip = []byte("junk")
+	err := InstallMarketplace(context.Background(), r.opts(), r.managed(), false)
+	if je := asJobError(t, err); je.Step != StepUnpack {
+		t.Fatalf("step %q", je.Step)
+	}
+	if read(t, old) != "old" {
+		t.Fatal("the old copy changed")
+	}
+	if got := listDir(t, filepath.Join(r.ud, "CustomApps")); !reflect.DeepEqual(got, []string{"marketplace", "marketplace/old.js"}) {
+		t.Fatalf("left behind: %v", got)
+	}
+	r.wantEvents("Run:path userdata")
+}
+
+func TestMarketplaceSuccessLeavesNoTemporaryFolder(t *testing.T) {
+	r := newRig(t)
+	if err := InstallMarketplace(context.Background(), r.opts(), r.managed(), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range listDir(t, filepath.Join(r.ud, "CustomApps")) {
+		if strings.HasPrefix(p, ".") {
+			t.Fatalf("temporary folder left: %s", p)
+		}
+	}
+}
+
+func TestRemoveUnlinksAJunctionInsteadOfFollowingIt(t *testing.T) {
+	r := newRig(t)
+	os.MkdirAll(r.dir(), 0o755)
+	os.WriteFile(r.exe(), []byte("x"), 0o755)
+	target := t.TempDir()
+	keep := filepath.Join(target, "keep.txt")
+	os.WriteFile(keep, []byte("precious"), 0o644)
+	link := filepath.Join(r.dir(), "link")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		if serr := os.Symlink(target, link); serr != nil {
+			t.Skipf("cannot create a junction or symlink here: %v %s", err, out)
+		}
+	}
+	// the user data folder holds one too
+	link2 := filepath.Join(r.ud, "link2")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link2, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot create a junction here: %v %s", err, out)
+	}
+	if _, err := Remove(context.Background(), r.opts(), r.managed(), true); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, keep) != "precious" {
+		t.Fatal("a folder behind a junction was deleted")
+	}
+	for _, p := range []string{r.dir(), r.ud} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("%s still exists", p)
+		}
+	}
+}
+
+func TestUpdateRefusesAFolderThatIsNotTheOfficialOne(t *testing.T) {
+	r := newRig(t)
+	other := filepath.Join(r.local, "elsewhere")
+	for _, in := range []Install{
+		{Kind: Managed, Exe: filepath.Join(other, "spicetify.exe"), Dir: other},
+		{Kind: Managed, Exe: filepath.Join(r.dir(), "..", "x", "spicetify.exe"), Dir: r.dir()},
+		{Kind: Managed, Exe: r.exe(), Dir: r.local},
+		{Kind: Managed},
+	} {
+		if _, err := UpdateCLI(context.Background(), r.opts(), in); err == nil {
+			t.Errorf("accepted %+v", in)
+		}
+	}
+	if len(r.events) != 0 || r.cliHits != 0 {
+		t.Fatalf("something ran: %v hits %d", r.events, r.cliHits)
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Fatal("unpacked into a folder that is not the official one")
+	}
 }

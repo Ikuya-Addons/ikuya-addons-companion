@@ -101,6 +101,12 @@ func UserData(ctx context.Context, r Runner, exe string) string {
 	if v := os.Getenv("SPICETIFY_CONFIG"); localAbs(v) {
 		return v
 	}
+	return userDataFrom(ctx, r, exe, os.Getenv("APPDATA"))
+}
+
+// userDataFrom is UserData without the environment: what `path userdata`
+// names if that is an existing local folder, else <appData>\spicetify.
+func userDataFrom(ctx context.Context, r Runner, exe, appData string) string {
 	if out, _, err := r.Run(ctx, exe, "path", "userdata"); err == nil {
 		for line := range strings.SplitSeq(Clean(out), "\n") {
 			line = strings.TrimSpace(line)
@@ -115,7 +121,7 @@ func UserData(ctx context.Context, r Runner, exe string) string {
 			break
 		}
 	}
-	return filepath.Join(os.Getenv("APPDATA"), "spicetify")
+	return filepath.Join(appData, "spicetify")
 }
 
 // SpotifyInstalled reports whether a desktop Spotify is installed: the
