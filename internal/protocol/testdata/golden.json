@@ -50,7 +50,7 @@
    "offset": 40,
    "hex": "12345678020700000028"
   },
-  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678070701020014"],
+  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678080701020014"],
   "covers": {
    "_doc": "MsgList kind 2: the usual 10-byte header, then one byte per row, the pool file number (0 for none). total is the number of rows still being fetched.",
    "rev": 3,
@@ -642,7 +642,7 @@
    }
   ],
   "requestRejects": [
-   "12345678070700000000",
+   "12345678080700000000",
    "12345678ff0700000000"
   ],
   "indexAnswer": {
@@ -725,6 +725,25 @@
    "item": 3,
    "bytes": [5, 1, 7, 0, 3, 0, 0, 0, 0, 0]
   }
+ },
+ "lyrics": {
+  "_doc": "Lyrics. State tag 0x1B lyricsRev (one byte, written only when non-zero); stateRev = the plain state vector plus it, the plain vector reads lyricsRev 0. List kind 7 (ListLyrics): the request keeps the 10-byte form with rev = the lyrics revision the game saw, item 0, offset = index of the first line wanted. The answer has the usual header (kind, status, rev, item u16, offset u16, total u16, count u8) and, only when status is 0 (ok), per line timeMs u32 BE then the text as a u16 BE length and bytes. total = lines of the whole lyric; ok with total 0 = the track has no lyrics. Unsynced lyrics have every timeMs 0. Text longer than lineBytes bytes is cut at a character boundary and ends in an ellipsis. At most maxRows lines in one answer.",
+  "lyricsRev": 9,
+  "lineBytes": 96,
+  "maxRows": 24,
+  "maxLines": 400,
+  "stateRev": [1, 1, 1, 2, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170, 3, 0, 10, 68, 101, 101, 112, 32, 65, 110, 118, 105, 108, 4, 0, 0, 5, 0, 3, 71, 216, 6, 0, 0, 48, 57, 7, 0, 8, 1, 9, 1, 10, 50, 11, 1, 12, 1, 13, 0, 14, 1, 15, 7, 16, 0, 9, 108, 105, 110, 107, 99, 104, 101, 99, 107, 17, 1, 18, 1, 19, 5, 27, 9],
+  "request": {"slot": 305419896, "kind": 7, "rev": 9, "item": 0, "offset": 24, "hex": "12345678070900000018"},
+  "answer": {
+   "rev": 9, "item": 0, "offset": 0, "total": 2,
+   "lines": [{"timeMs": 1500, "text": "Hello, traveler"}, {"timeMs": 65432, "text": "Zażółć ♪"}],
+   "bytes": [7, 0, 9, 0, 0, 0, 0, 0, 2, 2, 0, 0, 5, 220, 0, 15, 72, 101, 108, 108, 111, 44, 32, 116, 114, 97, 118, 101, 108, 101, 114, 0, 0, 255, 152, 0, 14, 90, 97, 197, 188, 195, 179, 197, 130, 196, 135, 32, 226, 153, 170]
+  },
+  "noLyricsAnswer": {"rev": 9, "bytes": [7, 0, 9, 0, 0, 0, 0, 0, 0, 0]},
+  "loadingAnswer": {"rev": 9, "bytes": [7, 1, 9, 0, 0, 0, 0, 0, 0, 0]},
+  "staleAnswer": {"rev": 10, "bytes": [7, 2, 10, 0, 0, 0, 0, 0, 0, 0]},
+  "noneAnswer": {"bytes": [7, 4, 0, 0, 0, 0, 0, 0, 0, 0]},
+  "failedAnswer": {"rev": 9, "offset": 400, "bytes": [7, 3, 9, 0, 0, 1, 144, 0, 0, 0]}
  },
  "queueVolume": {
   "_doc": "Volume and queue edit. volume = [0x0C, level u8], level 0..100. queueEdit = [0x0D, op u8, queueRev u8, index u8, to u8]; ops 1 remove, 2 jump, 3 move, 4 clear; index and to are below 10; remove and jump need to 0; move needs index != to; clear needs both 0. stateBoth = the plain state vector plus tag 0x17 canVolume and tag 0x18 canQueueEdit; stateNeither = the plain state vector (both tags absent, so both read false). commands carry volume as level, queueEdit as op, queueRev, index, to.",

@@ -47,6 +47,10 @@ type State struct {
 	// once there is one. Each is written only when true / non-zero.
 	CanSearch bool
 	SearchRev uint8
+	// LyricsRev names the lyrics of the playing track: 0 means there is no
+	// lyrics source for it, any other value changes whenever the playing track
+	// changes or a source appears or disappears. Written only when non-zero.
+	LyricsRev uint8
 }
 
 const stateVersion = 1
@@ -139,6 +143,9 @@ func EncodeState(s State) []byte {
 	}
 	if s.SearchRev != 0 {
 		b = append(b, 0x1A, s.SearchRev)
+	}
+	if s.LyricsRev != 0 {
+		b = append(b, 0x1B, s.LyricsRev)
 	}
 	return b
 }
