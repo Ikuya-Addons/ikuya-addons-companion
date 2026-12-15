@@ -1,6 +1,7 @@
 package spotifyapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -70,12 +71,12 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 		rows = append(rows, r)
 	}
 	// Like the extension's list, this one opens with what was played last.
-	recent, recentPic, err := f.recentRow()
+	recent, err := f.recentRow()
 	if err != nil {
 		return nil, nil, err
 	}
 	if recent.URI != "" {
-		add(recent, recentPic)
+		add(recent, "")
 	}
 	liked, err := f.likedRow()
 	if err != nil {
@@ -154,10 +155,12 @@ func (f *Feed) readLibrary(now time.Time) {
 func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 	imgs := map[string]string{}
 	var rows []spicetify.Row
+	var order []string
 	add := func(row spicetify.Row, pic string) {
-		if pic != "" && len(imgs) < maxKnownImages {
+		if _, dup := imgs[row.URI]; pic != "" && !dup && len(imgs) < maxKnownImages {
 			row.Art, row.CoverKey = true, coverKey(pic)
 			imgs[row.URI] = pic
+			order = append(order, row.URI)
 		}
 		rows = append(rows, row)
 	}
@@ -174,27 +177,46 @@ func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 		add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, 64))
 	}
 	f.mu.Lock()
-	f.findImages = imgs
+	f.findImages, f.findOrder = imgs, order
 	f.mu.Unlock()
 	return rows
 }
 
-// albumRows maps an artist's albums to the rows the game shows and remembers
-// their pictures, as searchRows does for a search.
+// albumRows maps an artist's albums to the rows the game shows and adds their
+// pictures to those of the search the artist came from, which stay known. Over
+// maxKnownImages the oldest are forgotten.
 func (f *Feed) albumRows(albums []Album) []spicetify.Row {
-	imgs := map[string]string{}
 	rows := make([]spicetify.Row, 0, len(albums))
+	pics := make(map[string]string, len(albums))
+	var order []string
 	for _, a := range albums {
 		row := spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
-		if pic := pickImage(a.Images, 64); pic != "" && len(imgs) < maxKnownImages {
+		if pic := pickImage(a.Images, 64); pic != "" {
 			row.Art, row.CoverKey = true, coverKey(pic)
-			imgs[row.URI] = pic
+			if _, dup := pics[row.URI]; !dup {
+				order = append(order, row.URI)
+			}
+			pics[row.URI] = pic
 		}
 		rows = append(rows, row)
 	}
 	f.mu.Lock()
-	f.findImages = imgs
-	f.mu.Unlock()
+	defer f.mu.Unlock()
+	if f.findImages == nil {
+		f.findImages = map[string]string{}
+	}
+	for _, uri := range order {
+		if _, known := f.findImages[uri]; !known {
+			f.findOrder = append(f.findOrder, uri)
+		}
+		f.findImages[uri] = pics[uri]
+	}
+	if over := len(f.findOrder) - maxKnownImages; over > 0 {
+		for _, uri := range f.findOrder[:over] {
+			delete(f.findImages, uri)
+		}
+		f.findOrder = f.findOrder[over:]
+	}
 	return rows
 }
 
@@ -208,23 +230,45 @@ func (f *Feed) imageOf(uri string) string {
 	return f.findImages[uri]
 }
 
-// recentRow is the Recent row, with the picture of the song played last. Its
-// URI is empty when nothing was played, and also when Spotify refuses the
-// list, as it does for a sign-in made before the permission was asked for:
-// the rest of the library is still offered then.
-func (f *Feed) recentRow() (spicetify.Row, string, error) {
-	tracks, err := f.o.Client.RecentlyPlayed(f.ctx)
+// recentRow is the Recent row. It has no picture of its own, and its count is
+// the number of songs read, which stays put once the history holds 50, so the
+// row does not make the library look changed as the player listens. Its URI is
+// empty when nothing was played, when the list has never been read, and when
+// Spotify refuses it, as it does for a sign-in made before the permission was
+// asked for: the rest of the library is still offered then. A read that fails
+// for a passing reason keeps the row as it was.
+func (f *Feed) recentRow() (spicetify.Row, error) {
+	tracks, err := f.recentList(f.ctx)
 	if err != nil {
 		if f.ctx.Err() != nil || errors.Is(err, ErrRateLimited) || errors.Is(err, ErrSignInNeeded) || errors.Is(err, ErrPremium) {
-			return spicetify.Row{}, "", err
+			return spicetify.Row{}, err
 		}
-		return spicetify.Row{}, "", nil
+		return spicetify.Row{}, nil
 	}
 	if len(tracks) == 0 {
-		return spicetify.Row{}, "", nil
+		return spicetify.Row{}, nil
 	}
-	return spicetify.Row{Kind: protocol.RowRecent, Name: "Recently played", Count: len(tracks), URI: recentURI},
-		pickImage(tracks[0].Album.Images, 64), nil
+	return spicetify.Row{Kind: protocol.RowRecent, Name: "Recently played", Count: len(tracks), URI: recentURI}, nil
+}
+
+// recentList reads the recently played songs and keeps them. When the read
+// fails for a passing reason (the network, a 5xx, a pause) the songs of the
+// last good read are given instead; with none, or after Spotify refused the
+// list (HTTP 403), the error is returned.
+func (f *Feed) recentList(ctx context.Context) ([]Track, error) {
+	tracks, err := f.o.Client.RecentlyPlayed(ctx)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case err == nil:
+		f.recentTracks, f.hasRecent = tracks, true
+		return tracks, nil
+	case isForbidden(err):
+		f.recentTracks, f.hasRecent = nil, false
+	case f.hasRecent && !errors.Is(err, ErrSignInNeeded) && !errors.Is(err, ErrPremium) && ctx.Err() == nil:
+		return f.recentTracks, nil
+	}
+	return nil, err
 }
 
 // likedRow is the Liked Songs row, in the extension's address form

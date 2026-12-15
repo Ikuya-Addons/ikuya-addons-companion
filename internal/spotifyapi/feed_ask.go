@@ -174,18 +174,18 @@ func (f *Feed) playLiked(ctx context.Context, dev string, idx int) error {
 // playRecent plays the recently played songs from the chosen row to the end
 // of the list (at most 50 songs).
 func (f *Feed) playRecent(ctx context.Context, dev string, idx int) error {
-	tracks, err := f.o.Client.RecentlyPlayed(ctx)
+	tracks, err := f.recentList(ctx)
 	if err != nil {
 		return err
 	}
+	if idx < 0 || idx >= len(tracks) || trackIDOf(&tracks[idx]) == "" {
+		return unsupported("this song cannot be played")
+	}
 	var ids []string
-	for i := min(max(idx, 0), len(tracks)); i < len(tracks); i++ {
+	for i := idx; i < len(tracks); i++ {
 		if id := trackIDOf(&tracks[i]); id != "" {
 			ids = append(ids, id)
 		}
-	}
-	if len(ids) == 0 {
-		return unsupported("this song cannot be played")
 	}
 	return f.o.Client.PlayTracks(ctx, dev, ids[:min(len(ids), maxPlayTracks)], 0)
 }
@@ -313,7 +313,7 @@ func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 // askRecentTracks answers for the Recent row: the list is one page, whose
 // total is its length.
 func (f *Feed) askRecentTracks(ctx context.Context, off int) spicetify.Reply {
-	tracks, err := f.o.Client.RecentlyPlayed(ctx)
+	tracks, err := f.recentList(ctx)
 	if err != nil {
 		return spicetify.Reply{Err: err}
 	}

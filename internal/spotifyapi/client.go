@@ -191,8 +191,25 @@ func (c *Client) do(ctx context.Context, what, method, path string, q url.Values
 		case "PREMIUM_REQUIRED":
 			return resp.StatusCode, ErrPremium
 		}
-		return resp.StatusCode, fmt.Errorf("%s: Spotify answered HTTP %d", what, resp.StatusCode)
+		return resp.StatusCode, &statusError{what: what, code: resp.StatusCode}
 	}
+}
+
+// statusError is a call Spotify answered with an error status of no other
+// meaning to the client.
+type statusError struct {
+	what string
+	code int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s: Spotify answered HTTP %d", e.what, e.code)
+}
+
+// isForbidden reports whether err is Spotify refusing the call (HTTP 403).
+func isForbidden(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.code == http.StatusForbidden
 }
 
 func readCapped(r io.Reader, limit int) ([]byte, error) {

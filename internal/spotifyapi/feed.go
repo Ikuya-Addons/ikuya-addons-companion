@@ -54,32 +54,35 @@ type Feed struct {
 
 	changes chan struct{}
 
-	mu          sync.Mutex // never held across a request
-	healthy     bool
-	signIn      bool
-	premium     bool
-	fatalNew    bool
-	stateDue    time.Time
-	confirms    []time.Time // reads still owed to commands, beyond stateDue
-	resumeReq   bool
-	onPC        bool   // the last state read showed this PC as the playing device
-	pcID        string // that device's id
-	likedGen    uint64 // bumped when the track changes and when a like is sent
-	likedURI    string // the address of the Liked Songs row
-	extrasDue   time.Time
-	libDue      time.Time
-	recheck     bool
-	recheckKey  string
-	trackKey    string // the playing item's address
-	trackID     string // the playing track's id, "" when it has none
-	likedFor    string
-	liked       bool
-	likedStale  bool
-	libImages   map[string]string // address -> picture, of the library rows
-	findImages  map[string]string // address -> picture, of the last search
-	cover       []byte
-	coverGen    uint64
-	coverForKey string
+	mu           sync.Mutex // never held across a request
+	healthy      bool
+	signIn       bool
+	premium      bool
+	fatalNew     bool
+	stateDue     time.Time
+	confirms     []time.Time // reads still owed to commands, beyond stateDue
+	resumeReq    bool
+	onPC         bool   // the last state read showed this PC as the playing device
+	pcID         string // that device's id
+	likedGen     uint64 // bumped when the track changes and when a like is sent
+	likedURI     string // the address of the Liked Songs row
+	extrasDue    time.Time
+	libDue       time.Time
+	recheck      bool
+	recheckKey   string
+	trackKey     string // the playing item's address
+	trackID      string // the playing track's id, "" when it has none
+	likedFor     string
+	liked        bool
+	likedStale   bool
+	libImages    map[string]string // address -> picture, of the library rows
+	findImages   map[string]string // address -> picture, of the last search and the artist pages since
+	findOrder    []string          // the addresses in findImages, oldest first
+	recentTracks []Track           // the last good read of the recently played songs
+	hasRecent    bool
+	cover        []byte
+	coverGen     uint64
+	coverForKey  string
 
 	// Only the polling goroutine touches the rest.
 	wasLinked    bool
