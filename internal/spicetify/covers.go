@@ -28,7 +28,7 @@ var coverWorkers = 6
 var coverTimeout = 9 * time.Second
 
 // coverEntry is what is known about one playlist address: the cover turned
-// into the game's file bytes, or that fetching it failed at time at.
+// into a sheet cell (art.PrepareCell), or that fetching it failed at time at.
 type coverEntry struct {
 	ck     string // the cover's identity the library named; "" when it named none
 	cover  []byte
@@ -46,16 +46,36 @@ type coverCache struct {
 	loading  map[string]bool // addresses being read from the disk cache now
 	asked    coverAsk        // the range the game asked for last
 	eager    coverEager      // the library the game asked the index of
-	sheets   map[int][]byte  // finished sheets of the current library, by block
+	sheets   []builtSheet    // the sheets made last, most recent first
+	gen      uint64          // goes up whenever a cell changes, so a built sheet may be stale
 }
+
+// builtSheet is a sheet kept for a short while. The covers are kept as cells
+// of art.CellBytes each, about a sixteenth of a sheet, and a sheet is a copy
+// of them that takes tens of microseconds: only the few a game is looking at
+// stay built, so that the same bytes (and the same pool file) answer the
+// game's repeated asks without a new copy each time.
+type builtSheet struct {
+	block int
+	gen   uint64
+	// retryAt is when a failed cell of the sheet is due another try, or zero.
+	retryAt time.Time
+	data    []byte
+}
+
+// maxBuiltSheets is how many built sheets are kept: a covers answer spans at
+// most three blocks and a library page at most four, and the two alternate.
+const maxBuiltSheets = 6
 
 // sheetFor returns the sheet that holds library row idx's cover: the covers of
 // rows idx/SheetCells*SheetCells onward, row n in cell n%SheetCells. It is nil
 // while a cover of that block is still to be fetched (pending is then true),
-// and nil when the row has no cover of its own. A sheet is built once and
-// kept until the library changes: the game shows a file's first content for
-// the whole load, so a sheet must not be handed out before it is complete.
-// Callers hold mu.
+// and nil when the row has no cover of its own. The game shows a file's first
+// content for the whole load, so a sheet is never handed out before all of its
+// covers are known; what is handed out for the same covers is the same bytes,
+// which the art store then finds again as the same file. A failed cover that
+// is due another try makes the block pending, and the sheet is then made again
+// with it. Callers hold mu.
 func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 	items := s.lib.items
 	if idx < 0 || idx >= len(items) || !items[idx].art {
@@ -64,19 +84,19 @@ func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 	block := idx / art.SheetCells
 	first := block * art.SheetCells
 	now := s.now()
-	if kept, ok := s.covers.sheets[block]; ok {
-		e, known := s.covers.entries[items[idx].uri]
-		switch {
-		case known && e.cover != nil:
-			return kept, false
-		case known && now.Sub(e.at) < coverRetry:
-			return nil, false // this row's own cover failed: its cell is empty
-		}
-		// The failed cover is due another try: the sheet is built again with
-		// it, as a new picture in a new file.
-		delete(s.covers.sheets, block)
+	if e, known := s.covers.entries[items[idx].uri]; known && e.cover == nil && now.Sub(e.at) < coverRetry {
+		return nil, false // this row's own cover failed: its cell is empty
 	}
-	covers := make([][]byte, art.SheetCells)
+	for i, b := range s.covers.sheets {
+		if b.block != block || b.gen != s.covers.gen || (!b.retryAt.IsZero() && !now.Before(b.retryAt)) {
+			continue
+		}
+		copy(s.covers.sheets[1:i+1], s.covers.sheets[:i]) // most recent first
+		s.covers.sheets[0] = b
+		return b.data, false
+	}
+	var cells [art.SheetCells][]byte
+	var retryAt time.Time
 	for n, it := range items[first:min(len(items), first+art.SheetCells)] {
 		if !it.art {
 			continue
@@ -85,16 +105,23 @@ func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 		if !ok || s.covers.fetching[it.uri] || s.covers.loading[it.uri] || (e.failed && now.Sub(e.at) >= coverRetry) {
 			return nil, true
 		}
-		covers[n] = e.cover
+		if e.failed {
+			if at := e.at.Add(coverRetry); retryAt.IsZero() || at.Before(retryAt) {
+				retryAt = at
+			}
+		}
+		cells[n] = e.cover
 	}
-	if s.covers.sheets == nil {
-		s.covers.sheets = map[int][]byte{}
+	b := builtSheet{block: block, gen: s.covers.gen, retryAt: retryAt, data: art.Sheet(cells[:])}
+	s.covers.sheets = slices.DeleteFunc(s.covers.sheets, func(o builtSheet) bool { return o.block == block })
+	s.covers.sheets = append([]builtSheet{b}, s.covers.sheets...)
+	if len(s.covers.sheets) > maxBuiltSheets {
+		s.covers.sheets = s.covers.sheets[:maxBuiltSheets]
 	}
-	s.covers.sheets[block] = art.Sheet(covers)
-	return s.sheetFor(idx)
+	return b.data, false
 }
 
-// dropSheets forgets the finished sheets; the library they were built from is
+// dropSheets forgets the built sheets; the library they were built from is
 // gone or changed. Callers hold mu.
 func (s *Source) dropSheets() {
 	s.covers.sheets = nil
@@ -133,10 +160,11 @@ func (s *Source) storeCover(uri, ck string, cover []byte, failed bool) {
 		c.order = c.order[1:]
 	}
 	c.order = append(c.order, uri)
+	c.gen++ // a sheet built before this may hold the cell it replaces
 	c.entries[uri] = coverEntry{ck: ck, cover: cover, failed: failed, at: s.now()}
 }
 
-// forgetCover drops what is kept for uri, and the finished sheets, which may
+// forgetCover drops what is kept for uri, and the built sheets, which may
 // hold its picture. Callers hold mu.
 func (s *Source) forgetCover(uri string) {
 	c := &s.covers
@@ -273,7 +301,7 @@ func (s *Source) fetchCover(sess *session, uri, ck string) {
 		var cover, raw []byte
 		r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
 		if err == nil && r.err == nil {
-			cover = art.Prepare(r.image)
+			cover = art.PrepareCell(r.image)
 			raw = r.image
 		}
 		s.mu.Lock()

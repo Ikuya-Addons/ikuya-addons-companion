@@ -571,3 +571,75 @@ func TestEagerCoversStopWhenTheSessionEnds(t *testing.T) {
 		t.Fatalf("%d covers kept after the session ended", n)
 	}
 }
+
+func solidCellOf(v byte) []byte {
+	c := make([]byte, art.CellBytes)
+	for i := range c {
+		c[i] = v
+	}
+	return c
+}
+
+// A sheet is made from the cells when asked for and kept for the asks that
+// follow, as the same bytes; a cell that changes makes a new sheet, and a
+// failed cover that is due another try makes its block pending again.
+func TestSheetsAreKeptAndMadeAgain(t *testing.T) {
+	src, sess := newUnit(t)
+	was := coverWorkers
+	coverWorkers = 0 // nothing is fetched: the session here has no connection
+	t.Cleanup(func() { coverWorkers = was })
+	var clock atomic.Int64
+	src.now = func() time.Time { return time.Unix(1_000_000+clock.Load(), 0) }
+	items := rows(art.SheetCells+4, "u")
+	for i := range items {
+		items[i].art = true
+	}
+	src.applyLibrary(sess, items)
+	src.mu.Lock()
+	for i := range items {
+		src.storeCover(items[i].uri, "", solidCellOf(byte(i+1)), false)
+	}
+	src.mu.Unlock()
+
+	first := src.Covers(coversReq(1, 0))
+	if first.Pending != 0 || len(first.Covers[0]) != art.SheetBytes || &first.Covers[0][0] != &first.Covers[art.SheetCells-1][0] {
+		t.Fatalf("first ask: pending %d", first.Pending)
+	}
+	if again := src.Covers(coversReq(1, 3)); &again.Covers[0][0] != &first.Covers[0][0] {
+		t.Fatal("the same covers were copied into a new sheet")
+	}
+	other := src.Covers(coversReq(1, art.SheetCells)).Covers[0]
+	if &other[0] == &first.Covers[0][0] {
+		t.Fatal("two blocks share a sheet")
+	}
+
+	src.mu.Lock()
+	src.storeCover(items[2].uri, "", solidCellOf(200), false)
+	src.mu.Unlock()
+	changed := src.Covers(coversReq(1, 0)).Covers[0]
+	if bytes.Equal(changed, first.Covers[0]) {
+		t.Fatal("a changed cover left the sheet as it was")
+	}
+	if got := changed[18+(2*art.CellSize)*4]; got != 200 { // cell 2, top left pixel
+		t.Fatalf("cell 2 shows %d", got)
+	}
+
+	src.mu.Lock()
+	src.storeCover(items[4].uri, "", nil, true)
+	src.mu.Unlock()
+	a := src.Covers(coversReq(1, 0))
+	if a.Pending != 0 || a.Covers[0] == nil || a.Covers[4] != nil {
+		t.Fatalf("a failed cover: pending %d, sheet %v, own cell %v", a.Pending, a.Covers[0] != nil, a.Covers[4] != nil)
+	}
+	clock.Store(int64(coverRetry/time.Second) + 1)
+	src.mu.Lock()
+	for _, it := range items {
+		if it.uri != items[4].uri {
+			src.storeCover(it.uri, "", solidCellOf(7), false) // as fresh as the clock now
+		}
+	}
+	src.mu.Unlock()
+	if a = src.Covers(coversReq(1, 0)); a.Pending == 0 {
+		t.Fatal("a failed cover due another try did not make its block pending")
+	}
+}

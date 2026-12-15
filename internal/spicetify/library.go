@@ -247,7 +247,7 @@ func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) 
 			for w := range jobs {
 				var cover []byte
 				if raw := disk.load(w.uri, w.ck); raw != nil {
-					if cover = art.Prepare(raw); cover == nil {
+					if cover = art.PrepareCell(raw); cover == nil {
 						disk.remove(w.uri, w.ck)
 					}
 				}
