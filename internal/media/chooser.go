@@ -20,22 +20,58 @@ var ErrUnsupported = errors.New("media: unsupported by this source")
 var ErrQueueChanged = errors.New("media: the queue changed")
 
 var errLikeUnsupported = fmt.Errorf("%w: the system session cannot like a track", ErrUnsupported)
-var errTrackUnsupported = fmt.Errorf("%w: only the Spotify extension can start or queue a track", ErrUnsupported)
+var errTrackUnsupported = fmt.Errorf("%w: this needs a Spotify connection to start or queue a track", ErrUnsupported)
 var errPlayListUnsupported = fmt.Errorf("%w: the system session cannot start a library list", ErrUnsupported)
-var errVolumeUnsupported = fmt.Errorf("%w: only the Spotify extension can set the volume", ErrUnsupported)
-var errQueueEditUnsupported = fmt.Errorf("%w: only the Spotify extension can edit the queue", ErrUnsupported)
-var errLyricsUnsupported = fmt.Errorf("%w: only the Spotify extension can read lyrics", ErrUnsupported)
-var errSearchUnsupported = fmt.Errorf("%w: only the Spotify extension can search", ErrUnsupported)
+var errVolumeUnsupported = fmt.Errorf("%w: this needs a Spotify connection to set the volume", ErrUnsupported)
+var errQueueEditUnsupported = fmt.Errorf("%w: this needs a Spotify connection to edit the queue", ErrUnsupported)
+var errLyricsUnsupported = fmt.Errorf("%w: this needs a Spotify connection to read lyrics", ErrUnsupported)
+var errSearchUnsupported = fmt.Errorf("%w: this needs a Spotify connection to search", ErrUnsupported)
+
+// Sources are what a chooser picks between.
+type Sources struct {
+	// System is the Windows media session; Close closes it.
+	System Player
+	// Ext is the Spotify browser extension and ExtConnected says whether it is
+	// there. Ext may be nil.
+	Ext          Player
+	ExtConnected func() bool
+	// Web is the Spotify account connection, nil when there is none. WebUsable
+	// says it is signed in and healthy; WebFollowsAny says the player follows
+	// any app's playback rather than only the Spotify app on this PC.
+	Web           Player
+	WebUsable     func() bool
+	WebFollowsAny func() bool
+	// WebCover is the playing track's cover as the connection gives it, used
+	// while the connection answers in the follow-any way. A nil func or a nil
+	// image means none.
+	WebCover func() (image []byte, generation uint64)
+	// OnLocalChange, when not nil, is called each time the system session
+	// changes while the connection is merged with it; it must not block.
+	OnLocalChange func()
+}
+
+type kind int
+
+const (
+	kindSystem kind = iota
+	kindExt
+	kindWeb
+)
 
 // chooser answers from the extension while it is connected, unless another
 // app is the system session, is playing, and Spotify is not. Another app that
 // merely becomes the system session (a browser tab, a paused video) does not
 // take over: that used to drop the library and the like button for a moment
 // every time Windows changed its mind about which session is current.
+//
+// When the extension does not answer, the Spotify account connection does
+// while it is usable: in the "this PC" way only while the system session is
+// Spotify, merged with it; in the follow-any way while it is playing or while
+// nothing local is. Otherwise the system session answers.
 type chooser struct {
-	system, ext  Player
-	extConnected func() bool
-	now          func() time.Time
+	s     Sources
+	merge Player // system merged with web; nil when there is no web
+	now   func() time.Time
 
 	changes chan struct{} // capacity 1
 	quit    chan struct{}
@@ -46,11 +82,12 @@ type chooser struct {
 	counter  uint64     // the generation Cover last returned
 	haveKey  bool
 	lastImg  []byte
-	lastSys  uint64
+	lastGen  uint64
 	lastHeld bool
+	lastWeb  bool
 
 	logf    func(string, ...any) // nil: source changes are not logged
-	wasExt  bool
+	was     kind
 	haveWas bool
 }
 
@@ -66,15 +103,24 @@ func LogSwitches(p Player, logf func(string, ...any)) {
 
 // NewChooser picks per call between system and ext. The extension is active
 // when extConnected reports true, unless another app is the system session
-// and is playing while Spotify is not; the cover always comes from system. Close closes system only: whoever owns
-// ext closes it.
+// and is playing while Spotify is not; the cover always comes from system.
+// Close closes system only: whoever owns ext closes it.
 func NewChooser(system Player, ext Player, extConnected func() bool) Player {
+	return NewChooserOf(Sources{System: system, Ext: ext, ExtConnected: extConnected})
+}
+
+// NewChooserOf picks per call between the sources of s. Close closes System
+// only: whoever owns the others closes them.
+func NewChooserOf(s Sources) Player {
 	c := &chooser{
-		system: system, ext: ext, extConnected: extConnected,
+		s:       s,
 		now:     time.Now,
 		changes: make(chan struct{}, 1),
 		quit:    make(chan struct{}),
 		done:    make(chan struct{}),
+	}
+	if s.Web != nil {
+		c.merge = NewMerge(s.System, s.Web, s.OnLocalChange)
 	}
 	go c.forward()
 	return c
@@ -82,7 +128,17 @@ func NewChooser(system Player, ext Player, extConnected func() bool) Player {
 
 func (c *chooser) forward() {
 	defer close(c.done)
-	sys, ext := c.system.Changes(), c.ext.Changes()
+	// A player's Changes has one reader. With a connection, the merge reads the
+	// system session and the connection and the chooser reads the merge.
+	var ext, sys <-chan struct{} // a nil channel never ticks
+	if c.s.Ext != nil {
+		ext = c.s.Ext.Changes()
+	}
+	if c.merge != nil {
+		sys = c.merge.Changes()
+	} else {
+		sys = c.s.System.Changes()
+	}
 	for {
 		select {
 		case <-c.quit:
@@ -98,36 +154,79 @@ func (c *chooser) forward() {
 }
 
 func (c *chooser) extActive() bool {
-	if !c.extConnected() {
+	if c.s.Ext == nil || c.s.ExtConnected == nil || !c.s.ExtConnected() {
 		return false
 	}
-	id := c.system.AppID()
+	id := c.s.System.AppID()
 	if id == "" || IsSpotify(id) {
 		return true
 	}
 	now := c.now()
-	return c.ext.State(now).Playing || !c.system.State(now).Playing
+	return c.s.Ext.State(now).Playing || !c.s.System.State(now).Playing
 }
 
-func (c *chooser) active() Player {
-	ext := c.extActive()
+// webMode says how the connection answers right now: not at all (webNone),
+// merged with the system session (webMerged) or on its own (webAlone).
+type webMode int
+
+const (
+	webNone webMode = iota
+	webMerged
+	webAlone
+)
+
+func (c *chooser) webMode() webMode {
+	if c.s.Web == nil || c.s.WebUsable == nil || !c.s.WebUsable() {
+		return webNone
+	}
+	if c.s.WebFollowsAny != nil && c.s.WebFollowsAny() {
+		now := c.now()
+		if c.s.Web.State(now).Playing || !c.s.System.State(now).Playing {
+			return webAlone
+		}
+		return webNone
+	}
+	if IsSpotify(c.s.System.AppID()) {
+		return webMerged
+	}
+	return webNone
+}
+
+// pick returns the source that answers now and which of the three it is.
+func (c *chooser) pick() (Player, kind, webMode) {
+	k, w := kindSystem, webNone
+	if c.extActive() {
+		k = kindExt
+	} else if w = c.webMode(); w != webNone {
+		k = kindWeb
+	}
 	c.mu.Lock()
-	changed := c.haveWas && c.wasExt != ext
-	c.wasExt, c.haveWas = ext, true
+	changed := c.haveWas && c.was != k
+	c.was, c.haveWas = k, true
 	logf := c.logf
 	c.mu.Unlock()
 	if changed && logf != nil {
-		if ext {
-			logf("player: answering from the Spotify extension again")
-		} else {
-			logf("player: answering from the system session of %s", c.system.AppID())
+		switch k {
+		case kindExt:
+			logf("player: answering from the Spotify extension")
+		case kindWeb:
+			logf("player: answering from the Spotify account connection")
+		default:
+			logf("player: answering from the system session of %s", c.s.System.AppID())
 		}
 	}
-	if ext {
-		return c.ext
+	switch {
+	case k == kindExt:
+		return c.s.Ext, k, w
+	case w == webMerged:
+		return c.merge, k, w
+	case w == webAlone:
+		return c.s.Web, k, w
 	}
-	return c.system
+	return c.s.System, k, w
 }
+
+func (c *chooser) active() Player { p, _, _ := c.pick(); return p }
 
 func (c *chooser) State(now time.Time) protocol.State          { return c.active().State(now) }
 func (c *chooser) Queue() ([]protocol.QueueTrack, uint8)       { return c.active().Queue() }
@@ -137,15 +236,15 @@ func (c *chooser) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 }
 
 // CanLyrics reports whether the extension is the active source and can read
-// lyrics; the system session cannot.
+// lyrics; the system session and the account connection cannot.
 func (c *chooser) CanLyrics() bool {
-	ls, ok := c.ext.(LyricsSource)
+	ls, ok := c.s.Ext.(LyricsSource)
 	return ok && c.extActive() && ls.CanLyrics()
 }
 
 // Lyrics asks the extension for a song's lyrics while it is the active source.
 func (c *chooser) Lyrics(trackID string) ([]protocol.LyricLine, error) {
-	ls, ok := c.ext.(LyricsSource)
+	ls, ok := c.s.Ext.(LyricsSource)
 	if !ok || !c.extActive() {
 		return nil, errLyricsUnsupported
 	}
@@ -156,35 +255,45 @@ func (c *chooser) AppID() string            { return c.active().AppID() }
 func (c *chooser) Changes() <-chan struct{} { return c.changes }
 
 func (c *chooser) Do(cmd protocol.Command) error {
-	if cmd.ID == protocol.CmdLike && !c.extActive() {
-		return errLikeUnsupported
+	p, k, _ := c.pick()
+	if k == kindSystem {
+		switch cmd.ID {
+		case protocol.CmdLike:
+			return errLikeUnsupported
+		case protocol.CmdVolume:
+			return errVolumeUnsupported
+		case protocol.CmdQueueEdit:
+			return errQueueEditUnsupported
+		case protocol.CmdSearch, protocol.CmdSearchPlay:
+			return errSearchUnsupported
+		case protocol.CmdPlayList:
+			return errPlayListUnsupported
+		case protocol.CmdPlayTrack, protocol.CmdQueueTrack:
+			return errTrackUnsupported
+		}
 	}
-	if cmd.ID == protocol.CmdVolume && !c.extActive() {
-		return errVolumeUnsupported
-	}
-	if cmd.ID == protocol.CmdQueueEdit && !c.extActive() {
-		return errQueueEditUnsupported
-	}
-	if (cmd.ID == protocol.CmdSearch || cmd.ID == protocol.CmdSearchPlay) && !c.extActive() {
-		return errSearchUnsupported
-	}
-	if cmd.ID == protocol.CmdPlayList && !c.extActive() {
-		return errPlayListUnsupported
-	}
-	if (cmd.ID == protocol.CmdPlayTrack || cmd.ID == protocol.CmdQueueTrack) && !c.extActive() {
-		return errTrackUnsupported
-	}
-	return c.active().Do(cmd)
+	return p.Do(cmd)
 }
 
 // Cover shows the system picture only while it belongs to the track the
-// active source reports; a mismatch withholds it. The generation only grows.
+// extension reports; a mismatch withholds it. While the connection answers on
+// its own it is the connection's picture. The generation only grows.
 func (c *chooser) Cover() ([]byte, uint64) {
-	img, sysGen := c.system.Cover()
+	_, k, w := c.pick()
+	var img []byte
+	var gen uint64
+	fromWeb := w == webAlone
+	if fromWeb {
+		if c.s.WebCover != nil {
+			img, gen = c.s.WebCover()
+		}
+	} else {
+		img, gen = c.s.System.Cover()
+	}
 	held := false
-	if c.extActive() {
+	if k == kindExt {
 		now := c.now()
-		a, b := c.system.State(now), c.ext.State(now)
+		a, b := c.s.System.State(now), c.s.Ext.State(now)
 		held = !sameTrack(a, b)
 	}
 	c.mu.Lock()
@@ -193,11 +302,11 @@ func (c *chooser) Cover() ([]byte, uint64) {
 		c.lastHeld = true
 		return nil, c.counter
 	}
-	if !c.haveKey || sysGen != c.lastSys || c.lastHeld || !sameBytes(img, c.lastImg) {
+	if !c.haveKey || gen != c.lastGen || c.lastHeld || fromWeb != c.lastWeb || !sameBytes(img, c.lastImg) {
 		c.counter++
 		c.haveKey = true
 	}
-	c.lastSys, c.lastImg, c.lastHeld = sysGen, img, false
+	c.lastGen, c.lastImg, c.lastHeld, c.lastWeb = gen, img, false, fromWeb
 	return img, c.counter
 }
 
@@ -234,9 +343,13 @@ func sameBytes(a, b []byte) bool {
 	return len(a) == 0 || &a[0] == &b[0]
 }
 
-// Close stops the forwarder and closes the system player. Safe twice.
+// Close stops the forwarder and the merge and closes the system player. Safe
+// twice.
 func (c *chooser) Close() error {
 	c.once.Do(func() { close(c.quit) })
 	<-c.done
-	return c.system.Close()
+	if c.merge != nil {
+		_ = c.merge.Close()
+	}
+	return c.s.System.Close()
 }

@@ -337,3 +337,235 @@ func TestChooserSearchCommandsGoOnlyToTheExtension(t *testing.T) {
 		}
 	}
 }
+
+// answerOf names the source a chooser answered from, by what its state shows:
+// the extension, the connection on its own, the connection merged with the
+// system session (the system's album with the connection's track id) or the
+// system session alone.
+func answerOf(st protocol.State) string {
+	switch {
+	case st.Album == "ext":
+		return "ext"
+	case st.Album == "web":
+		return "web"
+	case st.Album == "sys" && st.TrackID != "":
+		return "merge"
+	case st.Album == "sys":
+		return "system"
+	}
+	return "?" + st.Album
+}
+
+func webSources(extConnected, webUsable, any bool, app string, sysPlays, webPlays, extPlays bool) (Sources, *fakeSrc, *fakeSrc, *fakeSrc) {
+	sys, ext, web := newSrc(), newSrc(), newSrc()
+	sys.appID, ext.appID, web.appID = app, "ext", "web"
+	song := protocol.State{Title: "Song", Artist: "Band"}
+	sys.state, ext.state, web.state = song, song, song
+	sys.state.Album, ext.state.Album, web.state.Album = "sys", "ext", "web"
+	web.state.TrackID = "4uLU6hMCjMI75M1A2tKUQC"
+	sys.state.Playing, ext.state.Playing, web.state.Playing = sysPlays, extPlays, webPlays
+	return Sources{
+		System: sys, Ext: ext, Web: web,
+		ExtConnected:  func() bool { return extConnected },
+		WebUsable:     func() bool { return webUsable },
+		WebFollowsAny: func() bool { return any },
+	}, sys, ext, web
+}
+
+func TestChooserPriority(t *testing.T) {
+	rows := []struct {
+		name         string
+		extConnected bool
+		webUsable    bool
+		followAny    bool
+		app          string
+		sysPlays     bool
+		webPlays     bool
+		extPlays     bool
+		want         string
+	}{
+		{"extension connected, Spotify app, web usable, this PC", true, true, false, "Spotify.exe", true, true, true, "ext"},
+		{"extension connected, no session, web usable, any", true, true, true, "", false, true, true, "ext"},
+		{"extension connected, other app idle, web usable, any", true, true, true, "vlc.exe", false, false, false, "ext"},
+		{"extension connected but other app plays, web usable, this PC", true, true, false, "vlc.exe", true, false, false, "system"},
+		{"extension connected but other app plays, web playing, any", true, true, true, "vlc.exe", true, true, false, "web"},
+		{"extension disconnected, Spotify app, this PC", false, true, false, "Spotify.exe", true, true, false, "merge"},
+		{"extension disconnected, Spotify app paused, this PC", false, true, false, "Spotify.exe", false, false, false, "merge"},
+		{"extension disconnected, other app plays, this PC", false, true, false, "vlc.exe", true, true, false, "system"},
+		{"extension disconnected, no session, this PC", false, true, false, "", false, true, false, "system"},
+		{"extension disconnected, other app plays, web paused, any", false, true, true, "vlc.exe", true, false, false, "system"},
+		{"extension disconnected, other app plays, web playing, any", false, true, true, "vlc.exe", true, true, false, "web"},
+		{"extension disconnected, nothing plays, any", false, true, true, "vlc.exe", false, false, false, "web"},
+		{"extension disconnected, no session, any", false, true, true, "", false, false, false, "web"},
+		{"extension disconnected, Spotify app plays, web paused, any", false, true, true, "Spotify.exe", true, false, false, "system"},
+		{"extension disconnected, Spotify app plays, web playing, any", false, true, true, "Spotify.exe", true, true, false, "web"},
+		{"web unusable, Spotify app, this PC", false, false, false, "Spotify.exe", true, true, false, "system"},
+		{"web unusable, nothing local, any", false, false, true, "", false, true, false, "system"},
+		{"web unusable, extension connected, Spotify app", true, false, false, "Spotify.exe", true, false, true, "ext"},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			s, _, _, _ := webSources(r.extConnected, r.webUsable, r.followAny, r.app, r.sysPlays, r.webPlays, r.extPlays)
+			c := NewChooserOf(s)
+			defer c.Close()
+			if got := answerOf(c.State(time.Time{})); got != r.want {
+				t.Fatalf("answered from %s, want %s", got, r.want)
+			}
+		})
+	}
+}
+
+func TestChooserSendsCommandsToTheAnsweringSource(t *testing.T) {
+	// Merged: transport goes to the system session, a like to the connection.
+	s, sys, _, web := webSources(false, true, false, "Spotify.exe", true, true, false)
+	c := NewChooserOf(s)
+	defer c.Close()
+	if err := c.Do(protocol.Command{ID: protocol.CmdNext}); err != nil || len(sys.cmds) != 1 || len(web.cmds) != 0 {
+		t.Fatalf("next: err=%v sys=%d web=%d", err, len(sys.cmds), len(web.cmds))
+	}
+	if err := c.Do(protocol.Command{ID: protocol.CmdLike, Arg: 1}); err != nil || len(sys.cmds) != 1 || len(web.cmds) != 1 {
+		t.Fatalf("like: err=%v sys=%d web=%d", err, len(sys.cmds), len(web.cmds))
+	}
+	// System alone: connection-only commands are refused.
+	s, sys, _, web = webSources(false, false, false, "Spotify.exe", true, true, false)
+	c2 := NewChooserOf(s)
+	defer c2.Close()
+	for _, id := range []byte{protocol.CmdLike, protocol.CmdVolume, protocol.CmdSearch, protocol.CmdPlayTrack} {
+		if err := c2.Do(protocol.Command{ID: id}); !errors.Is(err, ErrUnsupported) {
+			t.Fatalf("command %#x: err=%v", id, err)
+		}
+	}
+	if len(sys.cmds) != 0 || len(web.cmds) != 0 {
+		t.Fatalf("refused commands reached a source: sys=%d web=%d", len(sys.cmds), len(web.cmds))
+	}
+}
+
+func TestChooserWebCoverInAnyMode(t *testing.T) {
+	s, sys, _, _ := webSources(false, true, true, "vlc.exe", false, false, false)
+	sys.cover, sys.coverGen = []byte{1}, 3
+	webImg, webGen := []byte{9, 9}, uint64(1)
+	s.WebCover = func() ([]byte, uint64) { return webImg, webGen }
+	c := NewChooserOf(s)
+	defer c.Close()
+	img, g1 := c.Cover()
+	if len(img) != 2 || img[0] != 9 || g1 == 0 {
+		t.Fatalf("any mode: want the web cover, got %v gen %d", img, g1)
+	}
+	if _, g := c.Cover(); g != g1 {
+		t.Fatalf("a stable cover must keep its generation: %d vs %d", g, g1)
+	}
+	webImg, webGen = []byte{8}, 2
+	if img, g := c.Cover(); img[0] != 8 || g <= g1 {
+		t.Fatalf("a new web cover must grow the generation: %v %d", img, g)
+	}
+	_, g2 := c.Cover()
+	// Another app starts playing and the connection is not: the system cover
+	// takes over, with a larger generation.
+	sys.state.Playing = true
+	if img, g := c.Cover(); len(img) != 1 || img[0] != 1 || g <= g2 {
+		t.Fatalf("system cover after the switch: %v %d (was %d)", img, g, g2)
+	}
+	// No web cover func or no image: none.
+	s2, _, _, _ := webSources(false, true, true, "", false, false, false)
+	c2 := NewChooserOf(s2)
+	defer c2.Close()
+	if img, _ := c2.Cover(); img != nil {
+		t.Fatalf("no WebCover: got %v", img)
+	}
+	// This PC mode merged: the system's cover.
+	s3, sys3, _, _ := webSources(false, true, false, "Spotify.exe", true, true, false)
+	sys3.cover, sys3.coverGen = []byte{5}, 1
+	s3.WebCover = func() ([]byte, uint64) { return []byte{7}, 1 }
+	c3 := NewChooserOf(s3)
+	defer c3.Close()
+	if img, _ := c3.Cover(); len(img) != 1 || img[0] != 5 {
+		t.Fatalf("this PC mode: want the system cover, got %v", img)
+	}
+}
+
+func TestChooserDoesNotFlapOnOneFailure(t *testing.T) {
+	s, _, _, _ := webSources(false, true, false, "Spotify.exe", true, true, false)
+	usable := true
+	asked := 0
+	s.WebUsable = func() bool { asked++; return usable }
+	c := NewChooserOf(s)
+	defer c.Close()
+	var lines []string
+	LogSwitches(c, func(f string, a ...any) { lines = append(lines, f) })
+	step := func(wantUsable bool, want string) {
+		t.Helper()
+		usable = wantUsable
+		before := asked
+		for range 3 {
+			if got := answerOf(c.State(time.Time{})); got != want {
+				t.Fatalf("usable=%v: answered from %s, want %s", wantUsable, got, want)
+			}
+		}
+		if asked <= before {
+			t.Fatal("the chooser did not ask WebUsable")
+		}
+	}
+	step(true, "merge")
+	step(false, "system") // the connection says so: followed at once, nothing cached
+	step(true, "merge")
+	step(true, "merge")
+	if len(lines) != 2 {
+		t.Fatalf("want one log line per switch (2), got %d: %v", len(lines), lines)
+	}
+}
+
+func TestChooserLogsEachSwitchOnce(t *testing.T) {
+	s, _, _, _ := webSources(true, true, false, "Spotify.exe", true, true, true)
+	ext := true
+	s.ExtConnected = func() bool { return ext }
+	c := NewChooserOf(s)
+	defer c.Close()
+	var lines []string
+	LogSwitches(c, func(f string, a ...any) { lines = append(lines, f) })
+	c.State(time.Time{})
+	ext = false
+	for range 3 {
+		c.State(time.Time{})
+	}
+	if len(lines) != 1 || lines[0] != "player: answering from the Spotify account connection" {
+		t.Fatalf("lines: %v", lines)
+	}
+}
+
+func TestChooserClosesTheSystemOnly(t *testing.T) {
+	s, sys, ext, web := webSources(false, true, false, "Spotify.exe", true, true, false)
+	c := NewChooserOf(s)
+	c.Close()
+	c.Close()
+	if sys.closed != 2 || ext.closed != 0 || web.closed != 0 {
+		t.Fatalf("closed sys=%d ext=%d web=%d", sys.closed, ext.closed, web.closed)
+	}
+}
+
+func TestChooserMergesWebChanges(t *testing.T) {
+	s, _, _, web := webSources(false, true, false, "Spotify.exe", true, true, false)
+	c := NewChooserOf(s)
+	defer c.Close()
+	web.tick()
+	select {
+	case <-c.Changes():
+	case <-time.After(2 * time.Second):
+		t.Fatal("no tick from the connection")
+	}
+}
+
+func TestChooserWithWebTicksOnSystemChangeAndNudges(t *testing.T) {
+	s, sys, _, _ := webSources(false, true, false, "Spotify.exe", true, true, false)
+	nudged := make(chan struct{}, 2)
+	s.OnLocalChange = func() { nudged <- struct{}{} }
+	c := NewChooserOf(s)
+	defer c.Close()
+	sys.tick()
+	for name, ch := range map[string]<-chan struct{}{"chooser": c.Changes(), "nudge": nudged} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no %s for a system change", name)
+		}
+	}
+}
