@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,6 +39,9 @@ func (d *fakeDirect) count(s string) int {
 	return n
 }
 
+func (d *fakeDirect) Enable()  { d.rec("Enable") }
+func (d *fakeDirect) Disable() { d.rec("Disable") }
+
 func (d *fakeDirect) Open(context.Context) error {
 	d.rec("Open")
 	d.mu.Lock()
@@ -69,6 +74,12 @@ func (d *fakeDirect) State() (string, string) {
 }
 
 func (d *fakeDirect) Stray() bool { d.rec("Stray"); d.mu.Lock(); defer d.mu.Unlock(); return d.stray }
+
+func (d *fakeDirect) order() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return strings.Join(d.calls, ",")
+}
 
 func (d *fakeDirect) set(state, reason string) {
 	d.mu.Lock()
@@ -451,5 +462,74 @@ func TestAccountYieldsWhileTheDirectConnectionAnswers(t *testing.T) {
 	dir.set("starting", "")
 	if a.Snapshot().Account.Yielding {
 		t.Fatal("yielding before the extension is connected")
+	}
+}
+
+func TestTurningOffThenOnClosesBeforeItOpensAndNeverLeavesTheLinkDisabled(t *testing.T) {
+	r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
+	if err := r.a.Do("setSpotifyDirect", raw(map[string]any{"on": false, "confirm": true})); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.a.Do("setSpotifyDirect", raw(true)); err != nil {
+		t.Fatal(err)
+	}
+	r.a.wait()
+	calls := strings.Split(r.d.order(), ",")
+	at := func(name string) int { return slices.Index(calls, name) }
+	if at("Disable") < 0 || at("Disable") > at("Enable") || at("Close") < 0 || at("Close") > at("Open") || at("Enable") > at("Open") {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestUpdateConfirmationNames(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		phase       engine.Phase
+		direct      string
+		wantConfirm bool
+		wantNote    string
+	}{
+		{"game linked only", engine.Linked, "off", true, ""},
+		{"Spotify attached only", engine.Asleep, "connected", true, "Spotify will close."},
+		{"Spotify starting only", engine.Asleep, "starting", true, "Spotify will close."},
+		{"both", engine.Linked, "connected", true, "Spotify will close."},
+		{"neither", engine.Asleep, "needsReopen", false, ""},
+	} {
+		r := newDirectApp(t, config.Config{SpotifyDirect: true}, tc.direct)
+		r.f.status = engine.Status{Phase: tc.phase}
+		r.tick() // finds the release
+		err := r.a.Do("startUpdate", nil)
+		r.a.wait()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		u := r.a.Snapshot().Update
+		if u.NeedsConfirm != tc.wantConfirm || u.ConfirmNote != tc.wantNote {
+			t.Errorf("%s: needsConfirm=%v note=%q", tc.name, u.NeedsConfirm, u.ConfirmNote)
+		}
+		if tc.wantConfirm && r.f.count("Fetch") != 0 {
+			t.Errorf("%s: installed without asking", tc.name)
+		}
+		if tc.wantConfirm {
+			if err := r.a.Do("confirmUpdate", nil); err != nil {
+				t.Fatal(err)
+			}
+			r.a.wait()
+			if r.f.count("Fetch") != 1 {
+				t.Errorf("%s: the confirmed update did not run", tc.name)
+			}
+		}
+	}
+}
+
+func TestConfirmationClearsWhenNothingWouldClose(t *testing.T) {
+	r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
+	r.f.status = engine.Status{Phase: engine.Asleep}
+	r.tick()
+	_ = r.a.Do("startUpdate", nil)
+	r.d.set("needsReopen", "")
+	r.tick()
+	if r.a.Snapshot().Update.NeedsConfirm {
+		t.Fatal("the question outlived what it asked about")
 	}
 }

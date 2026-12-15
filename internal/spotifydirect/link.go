@@ -37,7 +37,12 @@ const (
 // attached.
 const defaultConnectFor = time.Minute
 
-var errUnsupported = errors.New("spotifydirect: no Spotify desktop app")
+var (
+	errUnsupported = errors.New("spotifydirect: no Spotify desktop app")
+	// ErrDisabled is returned by Open when the Link is turned off or shut down.
+	ErrDisabled = errors.New("spotifydirect: the direct connection is off")
+	errExited   = errors.New("spotifydirect: Spotify exited while starting")
+)
 
 // LinkOptions are what a Link is made of.
 type LinkOptions struct {
@@ -58,6 +63,10 @@ type LinkOptions struct {
 // Link starts the Spotify desktop app over private pipes and runs the
 // extension in it, feeding the Source. Closing the pipes closes Spotify, so
 // anything that ends the Link ends Spotify. It is safe for concurrent use.
+//
+// A Link starts disabled: Open does nothing until Enable. Disable and Shutdown
+// stop an Open that is running and keep any later Open, such as one queued
+// before the switch went off, from starting Spotify. Shutdown cannot be undone.
 type Link struct {
 	o LinkOptions
 
@@ -74,26 +83,69 @@ type Link struct {
 	opening atomic.Bool
 	ctl     sync.Mutex // held by Open for its whole run, and by Close
 
-	mu         sync.Mutex // guards the fields below
-	state      string
-	reason     string
-	cur        *run
-	cancelOpen context.CancelFunc
+	mu          sync.Mutex // guards the fields below
+	enabled     bool
+	shut        bool
+	state       string
+	reason      string
+	lateConnect bool // the state is failed only for want of the extension; a late connect still counts
+	cur         *run
+	cancelOpen  context.CancelFunc
 }
 
 // run is one start of Spotify.
 type run struct {
 	pipe      *Pipe
-	conn      spicetify.MessageConn
 	exited    chan struct{} // closed when the process has exited
-	serveDone chan struct{} // closed when the message loop has returned
 	stop      chan struct{} // closed when the run is torn down
-	ended     atomic.Bool   // the run is over: Spotify is gone or was torn down
-	endedAt   atomic.Int64  // unix nanoseconds
-	once      sync.Once
+	serving   sync.WaitGroup
+	ended     atomic.Bool  // the run is over: Spotify is gone or was torn down
+	endedAt   atomic.Int64 // unix nanoseconds
+	attached  atomic.Bool  // the page was attached (set under the Link's lock)
+	endLogged atomic.Bool
+
+	cmu      sync.Mutex // guards conn and released
+	conn     spicetify.MessageConn
+	released bool
 }
 
-// NewLink returns a Link in the state off. Nothing is started until Open.
+// setConn records the connection, or closes it when the run was released first.
+func (r *run) setConn(c spicetify.MessageConn) {
+	r.cmu.Lock()
+	if r.released {
+		r.cmu.Unlock()
+		_ = c.Close()
+		return
+	}
+	r.conn = c
+	r.cmu.Unlock()
+}
+
+// release closes the connection and the pipes of the run; Spotify exits a few
+// seconds after. It is safe to call more than once.
+func (r *run) release() {
+	r.cmu.Lock()
+	first := !r.released
+	r.released = true
+	c := r.conn
+	r.cmu.Unlock()
+	if !first {
+		return
+	}
+	close(r.stop)
+	if c != nil {
+		_ = c.Close()
+	}
+	_ = r.pipe.Close()
+}
+
+// contextCloser is implemented by a Launcher whose Close can be asked to stop.
+type contextCloser interface {
+	CloseContext(ctx context.Context, exe string, graceful time.Duration) error
+}
+
+// NewLink returns a Link in the state off. Nothing is started until Enable
+// and Open.
 func NewLink(o LinkOptions) *Link {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
@@ -122,13 +174,35 @@ func NewLink(o LinkOptions) *Link {
 	return l
 }
 
+// Enable lets Open start Spotify. It does nothing after Shutdown.
+func (l *Link) Enable() {
+	l.mu.Lock()
+	if !l.shut {
+		l.enabled = true
+	}
+	l.mu.Unlock()
+}
+
+// Disable stops an Open that is running and makes later calls of Open return at
+// once, until Enable. It does not close a Spotify that is already attached:
+// Close does. It returns at once.
+func (l *Link) Disable() {
+	l.mu.Lock()
+	l.enabled = false
+	cancel := l.cancelOpen
+	l.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 // State is cheap and does no I/O. The reason is a fixed sentence, set for
 // failed and unsupported and empty otherwise.
 func (l *Link) State() (state, reason string) {
 	l.mu.Lock()
-	state, reason, cur := l.state, l.reason, l.cur
+	state, reason, cur, late := l.state, l.reason, l.cur, l.lateConnect
 	l.mu.Unlock()
-	if state == StateStarting && cur != nil && l.connected() {
+	if (state == StateStarting || (state == StateFailed && late)) && cur != nil && !cur.ended.Load() && l.connected() {
 		return StateConnected, ""
 	}
 	return state, reason
@@ -164,7 +238,7 @@ func (l *Link) Stray() bool {
 
 func (l *Link) set(state, reason string) {
 	l.mu.Lock()
-	l.state, l.reason = state, reason
+	l.state, l.reason, l.lateConnect = state, reason, false
 	l.mu.Unlock()
 }
 
@@ -174,11 +248,19 @@ func (l *Link) fail(word, sentence string) {
 	l.o.Logf("spotify: direct connection failed: %s", word)
 }
 
+// logEnded logs the end of an attached run, once.
+func (l *Link) logEnded(r *run) {
+	if r.attached.Load() && r.endLogged.CompareAndSwap(false, true) {
+		l.o.Logf("spotify: direct connection ended")
+	}
+}
+
 // Open closes any running Spotify, starts it, attaches to its page and serves
 // its extension in the background. It returns when Spotify has been attached
 // (the extension has not necessarily connected yet: State says). A call while
-// another is running returns at once with no error. It blocks, so it belongs
-// on a worker.
+// another is running returns at once with no error; a call while the Link is
+// disabled returns ErrDisabled. Disable and Close end it early. It blocks, so
+// it belongs on a worker.
 func (l *Link) Open(ctx context.Context) error {
 	if !l.opening.CompareAndSwap(false, true) {
 		return nil
@@ -187,12 +269,24 @@ func (l *Link) Open(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	l.mu.Lock()
+	if !l.enabled {
+		l.mu.Unlock()
+		return ErrDisabled
+	}
 	l.cancelOpen = cancel
 	l.mu.Unlock()
 	l.ctl.Lock()
 	defer l.ctl.Unlock()
 
-	l.teardown(true)
+	// stopped ends an attempt that was cancelled: the Link is off.
+	stopped := func() error {
+		l.set(StateOff, "")
+		return ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return stopped()
+	}
+	l.teardown(ctx, true)
 	exe, ok := l.o.Exe()
 	if !ok {
 		reason := MsgNotFound
@@ -208,18 +302,20 @@ func (l *Link) Open(ctx context.Context) error {
 
 	ids, err := l.o.Launcher.Running(exe)
 	if err != nil {
-		l.fail("start", MsgNotStarted)
+		l.fail("list", MsgNotStarted)
 		return err
 	}
 	if len(ids) > 0 {
-		if err := l.o.Launcher.Close(exe, gracefulClose); err != nil {
+		if err := l.closeSpotify(ctx, exe); err != nil {
+			if ctx.Err() != nil {
+				return stopped()
+			}
 			l.fail("close", MsgNotClosed)
 			return err
 		}
 	}
 	if ctx.Err() != nil {
-		l.set(StateOff, "")
-		return ctx.Err()
+		return stopped()
 	}
 	r, w, wait, err := l.o.Launcher.Start(exe)
 	if err != nil {
@@ -227,11 +323,14 @@ func (l *Link) Open(ctx context.Context) error {
 		return err
 	}
 	run := &run{
-		pipe:      NewPipe(r, w),
-		exited:    make(chan struct{}),
-		serveDone: make(chan struct{}),
-		stop:      make(chan struct{}),
+		pipe:   NewPipe(r, w),
+		exited: make(chan struct{}),
+		stop:   make(chan struct{}),
 	}
+	// The run is published before anything can end it.
+	l.mu.Lock()
+	l.cur = run
+	l.mu.Unlock()
 	go func() {
 		_ = wait()
 		close(run.exited)
@@ -239,31 +338,72 @@ func (l *Link) Open(ctx context.Context) error {
 	}()
 	conn, err := l.attach(ctx, run.pipe, l.o.Scripts)
 	if err != nil {
-		l.teardownRun(run)
+		l.dropRun(ctx, run)
 		if ctx.Err() != nil {
-			l.set(StateOff, "")
-			return ctx.Err()
+			return stopped()
 		}
 		l.fail("attach", MsgNoAnswer)
 		return err
 	}
-	run.conn = conn
+	run.setConn(conn)
 	l.mu.Lock()
-	l.cur = run
+	if ctx.Err() != nil || !l.enabled {
+		l.mu.Unlock()
+		l.dropRun(ctx, run)
+		return stopped()
+	}
+	run.attached.Store(true)
+	exited := run.ended.Load()
+	if exited {
+		l.state, l.reason = StateNeedsReopen, ""
+	}
 	l.mu.Unlock()
 	l.o.Logf("spotify: direct connection attached")
-	go func() {
-		defer close(run.serveDone)
+	if exited {
+		run.release()
+		l.logEnded(run)
+		return errExited
+	}
+	run.serving.Go(func() {
 		_ = l.serve(l.o.Source, conn, l.o.Logf)
 		l.runEnded(run)
-	}()
+	})
 	go l.watchConnect(run, l.o.Now().Add(l.connectLimit))
 	return nil
 }
 
+// closeSpotify closes the running Spotify, ending early when ctx ends. A
+// Launcher without CloseContext is left to finish in the background.
+func (l *Link) closeSpotify(ctx context.Context, exe string) error {
+	if cc, ok := l.o.Launcher.(contextCloser); ok {
+		return cc.CloseContext(ctx, exe, gracefulClose)
+	}
+	done := make(chan error, 1)
+	go func() { done <- l.o.Launcher.Close(exe, gracefulClose) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// dropRun ends a run that did not become a working connection.
+func (l *Link) dropRun(ctx context.Context, r *run) {
+	r.ended.CompareAndSwap(false, true)
+	r.release()
+	l.mu.Lock()
+	if l.cur == r {
+		l.cur = nil
+	}
+	l.mu.Unlock()
+	l.waitExit(ctx, r)
+}
+
 // runEnded handles the end of a run's Spotify or message loop, whichever is
-// first: the pipes are closed and, unless the run was torn down on purpose or
-// another state took over, the Link says it needs reopening.
+// first: the pipes are closed and, once the page was attached and unless the
+// run was torn down on purpose, the Link says it needs reopening. A run that
+// ends before it was attached is dealt with by Open.
 func (l *Link) runEnded(r *run) {
 	first := r.ended.CompareAndSwap(false, true)
 	if first {
@@ -274,29 +414,18 @@ func (l *Link) runEnded(r *run) {
 		return
 	}
 	l.mu.Lock()
-	changed := l.cur == r && l.state == StateStarting
+	changed := l.cur == r && r.attached.Load() && (l.state == StateStarting || (l.state == StateFailed && l.lateConnect))
 	if changed {
-		l.state, l.reason = StateNeedsReopen, ""
+		l.state, l.reason, l.lateConnect = StateNeedsReopen, "", false
 	}
 	l.mu.Unlock()
 	if changed {
-		l.o.Logf("spotify: direct connection ended")
+		l.logEnded(r)
 	}
 }
 
-// release closes the pipes of the run; Spotify exits a few seconds after.
-func (r *run) release() {
-	r.once.Do(func() {
-		close(r.stop)
-		if r.conn != nil {
-			_ = r.conn.Close()
-		}
-		_ = r.pipe.Close()
-	})
-}
-
 // watchConnect fails the run when the extension has not connected by the
-// deadline.
+// deadline. The run is not given up: a connect that comes later still shows.
 func (l *Link) watchConnect(r *run, deadline time.Time) {
 	t := time.NewTicker(l.pollEvery)
 	defer t.Stop()
@@ -313,7 +442,7 @@ func (l *Link) watchConnect(r *run, deadline time.Time) {
 			l.mu.Lock()
 			timedOut := l.cur == r && l.state == StateStarting
 			if timedOut {
-				l.state, l.reason = StateFailed, MsgNoExtension
+				l.state, l.reason, l.lateConnect = StateFailed, MsgNoExtension, true
 			}
 			l.mu.Unlock()
 			if timedOut {
@@ -324,26 +453,21 @@ func (l *Link) watchConnect(r *run, deadline time.Time) {
 	}
 }
 
-// teardownRun ends a run that was never recorded as current.
-func (l *Link) teardownRun(r *run) {
-	r.ended.Store(true)
-	r.release()
-	l.waitExit(r)
-}
-
 // waitExit waits a little for the process of r to go after its pipes closed.
-func (l *Link) waitExit(r *run) {
+func (l *Link) waitExit(ctx context.Context, r *run) {
 	t := time.NewTimer(l.exitWait)
 	defer t.Stop()
 	select {
 	case <-r.exited:
 	case <-t.C:
+	case <-ctx.Done():
 	}
 }
 
 // teardown ends the current run, if any, and waits for its message loop and,
-// when waitForExit is set, for Spotify to go.
-func (l *Link) teardown(waitForExit bool) {
+// when waitForExit is set, for Spotify to go (or ctx to end). The caller holds
+// ctl.
+func (l *Link) teardown(ctx context.Context, waitForExit bool) {
 	l.mu.Lock()
 	r := l.cur
 	l.cur = nil
@@ -351,17 +475,21 @@ func (l *Link) teardown(waitForExit bool) {
 	if r == nil {
 		return
 	}
-	r.ended.Store(true)
+	if r.ended.CompareAndSwap(false, true) {
+		r.endedAt.Store(l.o.Now().UnixNano())
+	}
 	r.release()
-	<-r.serveDone
+	r.serving.Wait()
+	l.logEnded(r)
 	if waitForExit {
-		l.waitExit(r)
+		l.waitExit(ctx, r)
 	}
 }
 
-// Close closes the pipes, which closes Spotify, and leaves the Link off. It
-// ends an Open that is running. It does not wait for Spotify to exit, which
-// it does by itself a few seconds after; it still belongs on a worker.
+// Close closes the pipes, which closes Spotify, ends an Open that is running
+// and leaves the Link off. It does not change whether Open is allowed (see
+// Disable) and does not wait for Spotify to exit, which it does by itself a few
+// seconds after; it returns promptly.
 func (l *Link) Close() error {
 	l.mu.Lock()
 	cancel := l.cancelOpen
@@ -371,14 +499,17 @@ func (l *Link) Close() error {
 	}
 	l.ctl.Lock()
 	defer l.ctl.Unlock()
-	had := false
-	l.mu.Lock()
-	had = l.cur != nil
-	l.mu.Unlock()
-	l.teardown(false)
+	l.teardown(context.Background(), false)
 	l.set(StateOff, "")
-	if had {
-		l.o.Logf("spotify: direct connection ended")
-	}
 	return nil
+}
+
+// Shutdown is Disable and Close for good: Enable has no effect afterwards, so nothing can
+// start Spotify again.
+func (l *Link) Shutdown() error {
+	l.mu.Lock()
+	l.shut = true
+	l.mu.Unlock()
+	l.Disable()
+	return l.Close()
 }

@@ -93,10 +93,7 @@ func (a *App) Tick() {
 	cfg := a.d.Store.Get()
 	now := a.d.Now()
 	linked := st.Phase == engine.Linked
-	directState := ""
-	if a.d.Direct != nil && cfg.SpotifyDirect {
-		directState, _ = a.d.Direct.State()
-	}
+	directState := a.directLinkState(cfg)
 
 	a.mu.Lock()
 	every := refreshIdle
@@ -113,8 +110,8 @@ func (a *App) Tick() {
 	}
 	if linked {
 		a.installHint = ""
-	} else {
-		// The question only makes sense while a game is linked.
+	} else if !directAttached(directState) {
+		// The question only makes sense while something would be closed.
 		a.upd.needsConfirm = false
 	}
 	doCheck := !a.busy && !now.Before(a.nextCheck)
@@ -132,15 +129,16 @@ func (a *App) Tick() {
 	a.mu.Unlock()
 
 	if doDirect {
-		a.spawn(a.checkDirect)
+		a.directJob(a.checkDirect)
 	}
 	if askPlaying {
 		a.spawn(func() {
-			playing := a.d.Playing()
-			a.mu.Lock()
-			a.autoPlayCheck = false
-			a.mu.Unlock()
-			if !playing {
+			defer func() {
+				a.mu.Lock()
+				a.autoPlayCheck = false
+				a.mu.Unlock()
+			}()
+			if !a.d.Playing() && a.d.Status().Phase == engine.Asleep {
 				_ = a.beginUpdate(false)
 			}
 		})
@@ -257,12 +255,13 @@ func (a *App) setToastLocked(t Toast, version string, force bool) {
 
 func (a *App) startUpdate(confirmed bool) error {
 	st := a.d.Status()
+	closesSpotify := a.closesSpotify(a.d.Store.Get())
 	a.mu.Lock()
 	if !a.canUpdateLocked(true) {
 		a.mu.Unlock()
 		return errors.New("there is no update to install")
 	}
-	if !confirmed && st.Phase == engine.Linked {
+	if !confirmed && (st.Phase == engine.Linked || closesSpotify) {
 		a.upd.needsConfirm = true
 		a.mu.Unlock()
 		return nil

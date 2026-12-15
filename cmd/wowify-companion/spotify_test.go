@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -134,5 +135,37 @@ func TestDirectPlayingIsFalseWithoutAnyPlayer(t *testing.T) {
 	d.Shutdown()
 	if d.Playing() {
 		t.Fatal("playing after shutdown")
+	}
+}
+
+func TestAccountStandsByWhileEitherExtensionAnswers(t *testing.T) {
+	for _, tc := range []struct{ link, direct, want bool }{
+		{false, false, false}, {true, false, true}, {false, true, true}, {true, true, true},
+	} {
+		got := accountIdle(func() bool { return tc.link }, func() bool { return tc.direct })()
+		if got != tc.want {
+			t.Errorf("link=%v direct=%v: idle=%v", tc.link, tc.direct, got)
+		}
+	}
+	// With no extension running, the real link reports not connected.
+	if spicetifyConnected(testLink(t))() {
+		t.Fatal("connected with no server")
+	}
+}
+
+func TestDirectProbeRetriesAFailedSessionOnlyOncePerMinute(t *testing.T) {
+	calls := 0
+	old := newSystemPlayer
+	newSystemPlayer = func(string) (media.Player, error) { calls++; return nil, errors.New("no session") }
+	t.Cleanup(func() { newSystemPlayer = old })
+	d := newDirectLink(func(string, ...any) {})
+	t.Cleanup(d.Shutdown)
+	for range 5 {
+		if d.Playing() {
+			t.Fatal("playing without a session")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("the session was opened %d times", calls)
 	}
 }

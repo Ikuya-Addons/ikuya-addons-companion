@@ -44,12 +44,39 @@ type fakeLauncher struct {
 	kill     func()        // closes exit once, whoever asks first
 	peerW    *io.PipeWriter
 	starts   int
+	// closeGate, when set, makes Close block until it is closed, or, through
+	// CloseContext, until the context ends.
+	closeGate chan struct{}
+	told      atomic.Bool // CloseContext was told to stop
+	exitNow   bool        // the started process exits before Start returns
+	onStart   func()      // runs inside Start
 }
 
 func (f *fakeLauncher) Running(string) ([]uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]uint32(nil), f.running...), f.runErr
+}
+
+// CloseContext is what a launcher that can be told to stop looks like.
+func (f *fakeLauncher) CloseContext(ctx context.Context, exe string, d time.Duration) error {
+	f.mu.Lock()
+	gate := f.closeGate
+	f.mu.Unlock()
+	if gate != nil {
+		f.ord.add("close")
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			f.told.Store(true)
+			return ctx.Err()
+		}
+		f.mu.Lock()
+		f.running = nil
+		f.mu.Unlock()
+		return f.closeErr
+	}
+	return f.Close(exe, d)
 }
 
 func (f *fakeLauncher) Close(string, time.Duration) error {
@@ -77,6 +104,13 @@ func (f *fakeLauncher) Start(string) (io.ReadCloser, io.WriteCloser, func() erro
 	appToUs, peerW := io.Pipe()
 	peerR, usToApp := io.Pipe()
 	f.peerW = peerW
+	if f.onStart != nil {
+		f.onStart()
+	}
+	if f.exitNow {
+		f.kill()
+		_ = peerW.Close()
+	}
 	go func() {
 		// The app reads nothing; it exits when we close our end or when told.
 		_, _ = io.Copy(io.Discard, peerR)
@@ -143,6 +177,17 @@ type linkRig struct {
 	exeOK     bool
 	store     bool
 	now       atomic.Int64
+	connMu    sync.Mutex
+	conns     []*fakeConn
+}
+
+func (r *linkRig) lastConn() *fakeConn {
+	r.connMu.Lock()
+	defer r.connMu.Unlock()
+	if len(r.conns) == 0 {
+		return nil
+	}
+	return r.conns[len(r.conns)-1]
 }
 
 func newRig(t *testing.T) *linkRig {
@@ -167,13 +212,18 @@ func newRig(t *testing.T) *linkRig {
 		if r.attachErr != nil {
 			return nil, r.attachErr
 		}
-		return newFakeConn(), nil
+		c := newFakeConn()
+		r.connMu.Lock()
+		r.conns = append(r.conns, c)
+		r.connMu.Unlock()
+		return c, nil
 	}
 	r.l.serve = func(_ *spicetify.Source, c spicetify.MessageConn, _ func(string, ...any)) error {
 		r.ord.add("serve")
 		_, err := c.ReadTextIdle(0)
 		return err
 	}
+	r.l.Enable()
 	r.l.connected = r.connected.Load
 	r.l.storeBuild = func() bool { return r.store }
 	r.l.pollEvery = 2 * time.Millisecond
@@ -510,4 +560,248 @@ func TestStrayNeverWhileOpeningOrWithoutExe(t *testing.T) {
 		t.Fatal("stray while opening")
 	}
 	r.l.opening.Store(false)
+}
+
+func timed(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { f(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s took more than 2 s", what)
+	}
+}
+
+func isClosed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestCloseWhileClosingARunningSpotify(t *testing.T) {
+	r := newRig(t)
+	r.f.running = []uint32{1}
+	r.f.closeGate = make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- r.l.Open(context.Background()) }()
+	waitFor(t, "the close stage", func() bool { return len(r.ord.list()) == 1 })
+	timed(t, "Close", func() { _ = r.l.Close() })
+	if err := <-done; err == nil {
+		t.Fatal("Open succeeded")
+	}
+	if !r.f.told.Load() {
+		t.Fatal("the launcher was not told to stop")
+	}
+	if s, _ := r.l.State(); s != StateOff {
+		t.Fatalf("state = %s", s)
+	}
+	if got := strings.Join(r.ord.list(), ","); got != "close" {
+		t.Fatalf("order = %s: nothing may be started", got)
+	}
+}
+
+func TestCloseWhileStarting(t *testing.T) {
+	r := newRig(t)
+	closed := make(chan struct{})
+	r.f.onStart = func() {
+		go func() { _ = r.l.Close(); close(closed) }()
+		// Close cancels the Open before it can take the lock Open holds.
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := r.l.Open(context.Background()); err == nil {
+		t.Fatal("Open succeeded although it was closed while starting")
+	}
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if s, _ := r.l.State(); s != StateOff {
+		t.Fatalf("state = %s", s)
+	}
+	if !isClosed(r.f.exit) {
+		t.Fatal("the pipes were left open")
+	}
+}
+
+func TestCloseWhileAttachingReleasesThePipe(t *testing.T) {
+	r := newRig(t)
+	attaching := make(chan struct{})
+	r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+		close(attaching)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.l.Open(context.Background()) }()
+	<-attaching
+	timed(t, "Close", func() { _ = r.l.Close() })
+	if err := <-done; err == nil {
+		t.Fatal("Open succeeded")
+	}
+	if s, _ := r.l.State(); s != StateOff || !isClosed(r.f.exit) {
+		t.Fatalf("state = %s, released = %v", s, isClosed(r.f.exit))
+	}
+}
+
+func TestCloseWhileWaitingForTheExtension(t *testing.T) {
+	r := newRig(t)
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	timed(t, "Close", func() { _ = r.l.Close() })
+	if s, _ := r.l.State(); s != StateOff || !isClosed(r.f.exit) || !isClosed(r.lastConn().closed) {
+		t.Fatalf("state = %s", s)
+	}
+}
+
+func TestOpenAfterShutdownStartsNothing(t *testing.T) {
+	r := newRig(t)
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.l.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	r.l.Enable() // has no effect
+	if err := r.l.Open(context.Background()); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("Open after Shutdown: %v", err)
+	}
+	if r.f.starts != 1 {
+		t.Fatalf("Spotify started %d times", r.f.starts)
+	}
+	if s, _ := r.l.State(); s != StateOff {
+		t.Fatalf("state = %s", s)
+	}
+}
+
+func TestAnOpenRequestedBeforeTurnOffStartsNothing(t *testing.T) {
+	r := newRig(t)
+	r.l.Disable() // the switch went off; an Open queued earlier now runs
+	if err := r.l.Open(context.Background()); !errors.Is(err, ErrDisabled) {
+		t.Fatalf("Open: %v", err)
+	}
+	if len(r.ord.list()) != 0 {
+		t.Fatalf("something ran: %v", r.ord.list())
+	}
+}
+
+func TestOnThenOffThenOnWorks(t *testing.T) {
+	r := newRig(t)
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.l.Disable()
+	_ = r.l.Close()
+	if s, _ := r.l.State(); s != StateOff {
+		t.Fatalf("state = %s", s)
+	}
+	r.l.Enable()
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatalf("Open after on again: %v", err)
+	}
+	if r.f.starts != 2 {
+		t.Fatalf("starts = %d", r.f.starts)
+	}
+	if s, _ := r.l.State(); s != StateStarting {
+		t.Fatalf("state = %s", s)
+	}
+}
+
+func TestSpotifyExitingAtAnyPointOfOpenNeverLeavesStarting(t *testing.T) {
+	t.Run("before the page answers", func(t *testing.T) {
+		r := newRig(t)
+		r.f.exitNow = true
+		r.attachErr = ErrNoPage
+		_ = r.l.Open(context.Background())
+		if s, why := r.l.State(); s != StateFailed || why != MsgNoAnswer {
+			t.Fatalf("state = %s %q", s, why)
+		}
+		if !isClosed(r.f.exit) {
+			t.Fatal("pipes left open")
+		}
+	})
+	t.Run("exited although the page answered", func(t *testing.T) {
+		r := newRig(t)
+		r.f.exitNow = true
+		_ = r.l.Open(context.Background()) // either order of the exit and the answer is possible
+		stateIs(t, r.l, StateNeedsReopen)
+		waitFor(t, "the connection to close", func() bool { c := r.lastConn(); return c != nil && isClosed(c.closed) })
+	})
+	t.Run("while attaching", func(t *testing.T) {
+		r := newRig(t)
+		r.l.attach = func(ctx context.Context, p *Pipe, scripts []string) (spicetify.MessageConn, error) {
+			r.f.crash()
+			time.Sleep(20 * time.Millisecond) // the exit is seen before attach returns
+			c := newFakeConn()
+			r.connMu.Lock()
+			r.conns = append(r.conns, c)
+			r.connMu.Unlock()
+			return c, nil
+		}
+		_ = r.l.Open(context.Background())
+		if s, _ := r.l.State(); s != StateNeedsReopen {
+			t.Fatalf("state = %s", s)
+		}
+		if c := r.lastConn(); c == nil || !isClosed(c.closed) {
+			t.Fatal("the connection was left open")
+		}
+		if got := countLogs(r, "spotify: direct connection ended"); got != 1 {
+			t.Fatalf("ended logged %d times", got)
+		}
+	})
+}
+
+func countLogs(r *linkRig, line string) int {
+	n := 0
+	for _, l := range r.logged() {
+		if l == line {
+			n++
+		}
+	}
+	return n
+}
+
+func TestALateConnectStillShows(t *testing.T) {
+	r := newRig(t)
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.advance(61 * time.Second)
+	stateIs(t, r.l, StateFailed)
+	r.connected.Store(true)
+	if s, why := r.l.State(); s != StateConnected || why != "" {
+		t.Fatalf("after a late connect: %s %q", s, why)
+	}
+	r.f.crash()
+	stateIs(t, r.l, StateNeedsReopen)
+}
+
+func TestEndedIsLoggedOncePerRun(t *testing.T) {
+	r := newRig(t)
+	if err := r.l.Open(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	r.f.crash()
+	stateIs(t, r.l, StateNeedsReopen)
+	_ = r.l.Close()
+	if got := countLogs(r, "spotify: direct connection ended"); got != 1 {
+		t.Fatalf("ended logged %d times", got)
+	}
+}
+
+func TestListingProcessesFailsWithItsOwnWord(t *testing.T) {
+	r := newRig(t)
+	r.f.runErr = errors.New("denied")
+	_ = r.l.Open(context.Background())
+	if s, why := r.l.State(); s != StateFailed || why != MsgNotStarted {
+		t.Fatalf("state = %s %q", s, why)
+	}
+	if !r.hasLog("spotify: direct connection failed: list") {
+		t.Fatalf("log = %v", r.logged())
+	}
 }

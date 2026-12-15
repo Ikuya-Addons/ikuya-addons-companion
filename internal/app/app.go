@@ -121,6 +121,9 @@ type Snapshot struct {
 		Error        string      `json:"error"`
 		PageURL      string      `json:"pageUrl"`
 		NeedsConfirm bool        `json:"needsConfirm"`
+		// ConfirmNote is the sentence the page adds to its own, when going on
+		// closes something besides the game link.
+		ConfirmNote string `json:"confirmNote"`
 	} `json:"update"`
 	Spotify SpotifyView `json:"spotify"`
 	Direct  DirectView  `json:"direct"`
@@ -183,11 +186,12 @@ type App struct {
 	nextCheck time.Time
 
 	// The direct Spotify connection's automatic reopening.
-	directOpening  int       // Open calls the App has running
-	directChecking bool      // a look for a Spotify to reopen is running
-	directCheckAt  time.Time // not looked at before this
-	directRetryAt  time.Time // no automatic reopening before this, after a failure
-	autoPlayCheck  bool      // the automatic update is asking whether music plays
+	directOpening  int           // Open calls the App has running
+	directChecking bool          // a look for a Spotify to reopen is running
+	directCheckAt  time.Time     // not looked at before this
+	directRetryAt  time.Time     // no automatic reopening before this, after a failure
+	autoPlayCheck  bool          // the automatic update is asking whether music plays
+	directTail     chan struct{} // closed when the last queued direct job has finished
 }
 
 // UpdateState is where the app is with a newer release. The values are the
@@ -368,7 +372,11 @@ func (a *App) Snapshot() Snapshot {
 		u.Notes = truncate(r.Notes, notesLimit)
 		u.PageURL = r.PageURL
 	}
-	u.NeedsConfirm = a.upd.needsConfirm && linked
+	closesSpotify := a.closesSpotify(cfg)
+	u.NeedsConfirm = a.upd.needsConfirm && (linked || closesSpotify)
+	if u.NeedsConfirm && closesSpotify {
+		u.ConfirmNote = msgSpotifyWillClose
+	}
 
 	s.Spotify = a.spotifyView(cfg.Spicetify, spotSt, spotRunning)
 	s.Direct = direct

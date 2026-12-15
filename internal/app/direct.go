@@ -15,6 +15,10 @@ import (
 // its owner implements it. Open, Close and Stray may block, so the App calls
 // them on workers only.
 type DirectLink interface {
+	// Enable lets Open start Spotify; Disable ends an Open that is running and
+	// makes later ones do nothing, until Enable. Both return at once.
+	Enable()
+	Disable()
 	// Open closes a running Spotify, starts it and connects to it.
 	Open(ctx context.Context) error
 	// Close closes the connection, which closes Spotify.
@@ -68,6 +72,19 @@ func directView(cfg config.Config, link DirectLink) DirectView {
 	return v
 }
 
+// directLinkState is the link's own state while the switch is on, else "".
+func (a *App) directLinkState(cfg config.Config) string {
+	if a.d.Direct == nil || !cfg.SpotifyDirect {
+		return ""
+	}
+	state, _ := a.d.Direct.State()
+	return state
+}
+
+// closesSpotify reports whether the companion's own update would close a
+// Spotify this program started.
+func (a *App) closesSpotify(cfg config.Config) bool { return directAttached(a.directLinkState(cfg)) }
+
 func directAttached(state string) bool { return state == directStarting || state == directConnected }
 
 // StartDirect opens the direct connection when the switch was left on. It
@@ -76,6 +93,7 @@ func (a *App) StartDirect() {
 	if a.d.Direct == nil || !a.d.Store.Get().SpotifyDirect {
 		return
 	}
+	a.d.Direct.Enable()
 	a.openDirect()
 }
 
@@ -84,7 +102,24 @@ func (a *App) openDirect() {
 	a.mu.Lock()
 	a.directOpening++
 	a.mu.Unlock()
-	a.spawn(a.openNow)
+	a.directJob(a.openNow)
+}
+
+// directJob runs fn on a worker after every earlier direct job has finished,
+// so that turning the switch off and on again is carried out in that order.
+func (a *App) directJob(fn func()) {
+	a.mu.Lock()
+	prev := a.directTail
+	done := make(chan struct{})
+	a.directTail = done
+	a.mu.Unlock()
+	a.spawn(func() {
+		if prev != nil {
+			<-prev
+		}
+		defer close(done)
+		fn()
+	})
 }
 
 // openNow runs Open and waits for it; the caller has counted it in
@@ -121,6 +156,7 @@ func (a *App) doDirect(action string, arg json.RawMessage) error {
 		if !a.d.Store.Get().SpotifyDirect {
 			return errors.New("the direct Spotify connection is off")
 		}
+		l.Enable()
 		a.openDirect()
 		return nil
 	default: // setSpotifyDirectAutoReopen
@@ -162,6 +198,7 @@ func (a *App) turnDirectOn(l DirectLink) error {
 	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = true }); err != nil {
 		return err
 	}
+	l.Enable()
 	a.d.Restart() // the engine reopens its player with the direct connection
 	a.openDirect()
 	return nil
@@ -177,8 +214,9 @@ func (a *App) turnDirectOff(l DirectLink, confirm bool) error {
 	if _, err := a.d.Store.Update(func(c *config.Config) { c.SpotifyDirect = false }); err != nil {
 		return err
 	}
+	l.Disable()   // at once: an Open still queued must not start Spotify
 	a.d.Restart() // the engine reopens its player without it
-	a.spawn(func() { _ = l.Close() })
+	a.directJob(func() { _ = l.Close() })
 	return nil
 }
 

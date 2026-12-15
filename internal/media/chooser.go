@@ -65,13 +65,13 @@ const (
 )
 
 // chooser answers from the direct connection, or else from the extension, while
-// one is connected, unless another
-// app is the system session, is playing, and Spotify is not. Another app that
-// merely becomes the system session (a browser tab, a paused video) does not
-// take over: that used to drop the library and the like button for a moment
-// every time Windows changed its mind about which session is current.
+// one is connected, unless another app is the system session, is playing, and
+// Spotify is not. Another app that merely becomes the system session (a
+// browser tab, a paused video) does not take over: that used to drop the
+// library and the like button for a moment every time Windows changed its
+// mind about which session is current.
 //
-// When the extension does not answer, the Spotify account connection does
+// When neither extension answers, the Spotify account connection does
 // while it is usable: in the "this PC" way only while the system session is
 // Spotify, merged with it; in the follow-any way while it is playing or while
 // nothing local is. Otherwise the system session answers.

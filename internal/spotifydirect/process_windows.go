@@ -165,8 +165,9 @@ func terminate(pid uint32, exe string) error {
 	return nil
 }
 
-// waitGone polls until no process of exe is left or the limit passes.
-func waitGone(exe string, limit time.Duration) (bool, error) {
+// waitGoneCtx polls until no process of exe is left, the limit passes, or ctx
+// ends (with its error).
+func waitGoneCtx(ctx context.Context, exe string, limit time.Duration) (bool, error) {
 	deadline := time.Now().Add(limit)
 	for {
 		pids, err := runningPIDs(exe)
@@ -179,11 +180,21 @@ func waitGone(exe string, limit time.Duration) (bool, error) {
 		if !time.Now().Before(deadline) {
 			return false, nil
 		}
-		time.Sleep(processPollStep)
+		select {
+		case <-time.After(processPollStep):
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
 	}
 }
 
-func (systemLauncher) Close(exe string, graceful time.Duration) error {
+func (s systemLauncher) Close(exe string, graceful time.Duration) error {
+	return s.CloseContext(context.Background(), exe, graceful)
+}
+
+// CloseContext is Close that stops early, with ctx's error, when ctx ends. It
+// never leaves a process half-terminated: it checks ctx between processes.
+func (systemLauncher) CloseContext(ctx context.Context, exe string, graceful time.Duration) error {
 	pids, err := runningPIDs(exe)
 	if err != nil || len(pids) == 0 {
 		return err
@@ -191,7 +202,7 @@ func (systemLauncher) Close(exe string, graceful time.Duration) error {
 	// UNVERIFIED: whether WM_CLOSE makes Spotify exit or only hides it to the
 	// tray. Termination below is the guaranteed path.
 	postClose(exe, pids)
-	if gone, err := waitGone(exe, graceful); gone || err != nil {
+	if gone, err := waitGoneCtx(ctx, exe, graceful); gone || err != nil {
 		return err
 	}
 	// Look again just before terminating, so that only processes that are
@@ -202,11 +213,14 @@ func (systemLauncher) Close(exe string, graceful time.Duration) error {
 	}
 	var first error
 	for _, pid := range pids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := terminate(pid, exe); err != nil && first == nil {
 			first = err
 		}
 	}
-	gone, err := waitGone(exe, goneLimit)
+	gone, err := waitGoneCtx(ctx, exe, goneLimit)
 	if err != nil {
 		return err
 	}

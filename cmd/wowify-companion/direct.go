@@ -17,9 +17,10 @@ type directLink struct {
 	link *spotifydirect.Link
 	src  *spicetify.Source
 
-	mu     sync.Mutex
-	probe  media.Player // the Windows session, opened on first use
-	closed bool
+	mu        sync.Mutex
+	probe     media.Player // the Windows session, opened on first use
+	probeNext time.Time    // not opened again before this
+	closed    bool
 }
 
 func newDirectLink(logf func(string, ...any)) *directLink {
@@ -37,18 +38,28 @@ func newDirectLink(logf func(string, ...any)) *directLink {
 	}
 }
 
+func (d *directLink) Enable()                        { d.link.Enable() }
+func (d *directLink) Disable()                       { d.link.Disable() }
 func (d *directLink) Open(ctx context.Context) error { return d.link.Open(ctx) }
 func (d *directLink) State() (string, string)        { return d.link.State() }
 func (d *directLink) Stray() bool                    { return d.link.Stray() }
 
-// Close closes Spotify and releases what the link held.
+// Close closes Spotify. Open works again after Enable.
 func (d *directLink) Close() error { return d.link.Close() }
 
-// Shutdown ends the link and then the source's own work. The link may be opened
-// again until this is called.
+// shutdownWait bounds how long Shutdown waits for the source's own work.
+const shutdownWait = 2 * time.Second
+
+// Shutdown ends the link for good, which closes Spotify, and then the source's
+// own work, for at most a moment. Nothing can start Spotify afterwards.
 func (d *directLink) Shutdown() {
-	_ = d.link.Close()
-	_ = d.src.Close()
+	_ = d.link.Shutdown()
+	done := make(chan struct{})
+	go func() { _ = d.src.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(shutdownWait):
+	}
 	d.mu.Lock()
 	d.closed = true
 	p := d.probe
@@ -68,25 +79,64 @@ func (d *directLink) Connected() bool {
 // Player is the source the chooser tries first.
 func (d *directLink) Player() media.Player { return d.src }
 
-// Playing reports whether the direct connection or the Windows media session's
-// Spotify is playing. It may open the media session on first use, so it is
-// called from workers only.
+// probeRetry is how long a failed open of the media session rests.
+const probeRetry = time.Minute
+
+// session is the Windows media session used to see whether anything plays, or
+// nil. It is opened on first use; a failure is not retried for a minute.
+func (d *directLink) session() media.Player {
+	now := time.Now()
+	d.mu.Lock()
+	if d.closed || now.Before(d.probeNext) {
+		d.mu.Unlock()
+		return nil
+	}
+	if d.probe != nil {
+		p := d.probe
+		d.mu.Unlock()
+		return p
+	}
+	d.probeNext = now.Add(probeRetry)
+	d.mu.Unlock()
+	p, err := newSystemPlayer("")
+	if err != nil {
+		return nil
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		_ = p.Close()
+		return nil
+	}
+	d.probe = p
+	d.probeNext = time.Time{}
+	d.mu.Unlock()
+	return p
+}
+
+// Playing reports whether music is playing: the direct connection's Spotify, or
+// the Windows media session, which is Spotify's own while it has one and
+// otherwise whichever app is playing. It may open the media session on first
+// use, so it is called from workers only.
 func (d *directLink) Playing() bool {
 	now := time.Now()
 	if d.src.State(now).Playing {
 		return true
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.closed {
-		return false
+	p := d.session()
+	return p != nil && p.State(now).Playing
+}
+
+// accountIdle says the account connection should stand by: an extension, the
+// Spicetify link's or the direct connection's, answers instead.
+func accountIdle(spicetifyConnected, directConnected func() bool) func() bool {
+	return func() bool { return spicetifyConnected() || directConnected() }
+}
+
+// spicetifyConnected says the Spicetify link's extension is connected.
+func spicetifyConnected(spot *spotifyLink) func() bool {
+	return func() bool {
+		srv := spot.server()
+		return srv != nil && srv.Player().Connected()
 	}
-	if d.probe == nil {
-		p, err := newSystemPlayer("")
-		if err != nil {
-			return false
-		}
-		d.probe = p
-	}
-	return d.probe.State(now).Playing
 }
