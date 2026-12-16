@@ -81,6 +81,7 @@ const (
 	hintWoWifyFirst  = "Update the WoWify addon first"
 	hintWoWifyNewer  = "The WoWify addon is newer than this release"
 	hintNoAddonAsset = "This release has no addon"
+	hintBusy         = "Another update is running"
 )
 
 // Job values on a row beyond the states of partJob.
@@ -208,9 +209,33 @@ func compareInstalled(latest, installed string) (string, partPlan) {
 	return partUpToDate, partPlan{}
 }
 
+// runningLocked reports whether a part's own job is downloading or installing.
+// a.mu is held.
+func (a *App) runningLocked(p part) bool {
+	if j := a.jobLocked(p); j != nil {
+		return j.state == jobDownloading || j.state == jobInstalling
+	}
+	return a.upd.state == updDownloading || a.upd.state == updInstalling
+}
+
+// otherRunningLocked reports whether a job of any part but p is running.
+// a.mu is held.
+func (a *App) otherRunningLocked(p part) bool {
+	for _, q := range runOrder {
+		if q != p && a.runningLocked(q) {
+			return true
+		}
+	}
+	return false
+}
+
 // partViewLocked is one row of a snapshot. a.mu is held.
 func (a *App) partViewLocked(p part, cfg config.Config) PartView {
 	status, plan := a.judgeLocked(p)
+	// Only one job runs at a time: a button on another row waits for it.
+	if plan.action != "" && a.otherRunningLocked(p) {
+		plan.disabled = hintBusy
+	}
 	v := PartView{
 		ID:       string(p),
 		Status:   status,

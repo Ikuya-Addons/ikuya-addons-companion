@@ -1,10 +1,14 @@
 package ui
 
 import (
+	"encoding/json"
 	"io/fs"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
+
+	"github.com/wowify/wowify/companion/internal/app"
 )
 
 func readAsset(t *testing.T, name string) string {
@@ -81,13 +85,45 @@ func TestPartRowsAreWiredEndToEnd(t *testing.T) {
 		"parts-full-greyed-newer", "parts-working-addon", "parts-failed", "parts-dev",
 		"parts-no-game", "parts-no-release", "notice-older", "notice-newer",
 		"update-ask-all", "setup-self",
+		// A greyed button's reason is announced, a switch keeps the value just
+		// clicked until the app agrees, and the release page is linked whenever
+		// the snapshot has its address.
+		"setAttribute('aria-describedby'", "function switchValue(", "show($('upd-release'), !!u.pageUrl);",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
 	}
-	if strings.Contains(js, "Update the WoWify addon first") {
-		t.Error("the reason a button is greyed comes from the snapshot, not from the page")
+}
+
+// renderCode is the part of app.js that draws the Updates page: the rows, the
+// lead, the question and the buttons. The fixtures before it and the transport
+// after it are not part of it.
+func renderCode(t *testing.T, js string) string {
+	t.Helper()
+	from, to := strings.Index(js, "function renderPart("), strings.Index(js, "function renderToast(")
+	if from < 0 || to < from {
+		t.Fatal("cannot find the render functions of the Updates page in app.js")
+	}
+	return js[from:to]
+}
+
+// Every sentence the app decides is shown as the snapshot carries it: the page
+// writes none of them, so it cannot drift from the app.
+func TestPageWritesNoSentenceTheAppOwns(t *testing.T) {
+	code := renderCode(t, readAsset(t, "app.js"))
+	for _, owned := range []string{
+		"Update the WoWify addon first", "The WoWify addon is newer than this release", "Another update is running",
+		"Choose the game folder first", "This release has no addon", "Development install",
+		"restarts when", "Update anyway", "/reload", "Spotify will", "The game is linked",
+	} {
+		if strings.Contains(code, owned) {
+			t.Errorf("the render code writes %q itself", owned)
+		}
+	}
+	// A button is greyed exactly when the snapshot gives a reason, by no rule of the page.
+	if !strings.Contains(code, "go.disabled = !!v.disabled;") {
+		t.Error("a part's button is not greyed by the reason the snapshot carries alone")
 	}
 }
 
@@ -105,11 +141,114 @@ func TestRemovedSettingsSwitchesAreGone(t *testing.T) {
 	}
 }
 
+// jsonKeys is every object key, at any depth, of a value as it is sent to the page.
+func jsonKeys(t *testing.T, v any) map[string]bool {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree any
+	if err := json.Unmarshal(b, &tree); err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	var walk func(n any)
+	walk = func(n any) {
+		switch n := n.(type) {
+		case map[string]any:
+			for k, c := range n {
+				keys[k] = true
+				walk(c)
+			}
+		case []any:
+			for _, c := range n {
+				walk(c)
+			}
+		}
+	}
+	walk(tree)
+	return keys
+}
+
 func TestPageReadsOnlyKeysTheSnapshotHas(t *testing.T) {
 	js := readAsset(t, "app.js")
-	for _, key := range []string{"parts", "allParts", "confirmFor", "notice", "autoUpdate", "canRemove", "disabled", "job"} {
-		if !strings.Contains(js, key) {
-			t.Errorf("app.js never reads %q", key)
+	have := jsonKeys(t, app.Snapshot{})
+	reads := map[string]bool{}
+	for _, re := range []string{
+		`\b(?:v|u|s)\.([A-Za-z]\w*)`,  // a row, the update view or the snapshot
+		`\bparts\.([A-Za-z]\w*)`,      // a row by name
+		`\bparts\.\w+\.([A-Za-z]\w*)`, // a key of that row
+	} {
+		for _, m := range regexp.MustCompile(re).FindAllStringSubmatch(renderCode(t, js), -1) {
+			reads[m[1]] = true
+		}
+	}
+	for _, must := range []string{"parts", "allParts", "confirmText", "restartNote", "notice", "autoUpdate", "canRemove", "disabled", "job"} {
+		if !reads[must] {
+			t.Errorf("the render code never reads %q", must)
+		}
+	}
+	var missing []string
+	for k := range reads {
+		if !have[k] {
+			missing = append(missing, k)
+		}
+	}
+	sort.Strings(missing)
+	if len(missing) > 0 {
+		t.Errorf("the render code reads keys the snapshot does not have: %v", missing)
+	}
+
+	// The fixtures' rows carry exactly the keys of a row the app sends.
+	m := regexp.MustCompile(`(?s)function pv\(id, over\) \{\s*var v = \{(.*?)\};`).FindStringSubmatch(js)
+	if m == nil {
+		t.Fatal("cannot find the fixture row in app.js")
+	}
+	fixture := map[string]bool{}
+	for _, k := range regexp.MustCompile(`(\w+):`).FindAllStringSubmatch(m[1], -1) {
+		fixture[k[1]] = true
+	}
+	row := jsonKeys(t, app.PartView{})
+	for k := range row {
+		if !fixture[k] {
+			t.Errorf("the fixture row lacks %q", k)
+		}
+	}
+	for k := range fixture {
+		if !row[k] {
+			t.Errorf("the fixture row has %q, which the app does not send", k)
+		}
+	}
+}
+
+func TestEveryElementTheScriptLooksUpIsInThePage(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	ids := map[string]bool{}
+	for _, m := range regexp.MustCompile(`\bid="([^"]+)"`).FindAllStringSubmatch(html, -1) {
+		ids[m[1]] = true
+	}
+	var used []string
+	for _, m := range regexp.MustCompile(`\$\('([^']+)'\)`).FindAllStringSubmatch(js, -1) {
+		used = append(used, m[1])
+	}
+	for _, id := range []string{"companion", "addon", "full"} {
+		for _, pre := range []string{"auto-", "part-"} {
+			if pre == "auto-" {
+				used = append(used, pre+id)
+				continue
+			}
+			for _, suffix := range []string{"have", "status", "go", "line"} {
+				used = append(used, pre+id+"-"+suffix)
+			}
+		}
+	}
+	if len(used) < 40 {
+		t.Fatalf("found only %d lookups; the pattern is wrong", len(used))
+	}
+	for _, id := range used {
+		if !ids[id] {
+			t.Errorf("app.js looks up %q, which index.html does not have", id)
 		}
 	}
 }
@@ -182,5 +321,44 @@ func TestServe(t *testing.T) {
 		if st, _, _, _ := serve(u); st == 200 {
 			t.Errorf("%q must not be served", u)
 		}
+	}
+}
+
+// A row of the Updates list is built the way the Settings rows are: a div in
+// the list that holds a term, a description and wrapper divs, and nothing else.
+func TestPartRowsHoldOnlyWhatARowMayHold(t *testing.T) {
+	html := readAsset(t, "index.html")
+	start := strings.Index(html, `<dl class="set" id="upd-parts">`)
+	end := strings.Index(html[start:], "</dl>")
+	if start < 0 || end < 0 {
+		t.Fatal("cannot find the list of parts")
+	}
+	void := map[string]bool{"input": true, "br": true, "img": true}
+	var stack []string // tag names; a row is recorded as "row"
+	rows := 0
+	for _, m := range regexp.MustCompile(`<(/?)([a-z0-9]+)([^>]*)>`).FindAllStringSubmatch(html[start:start+end+5], -1) {
+		closing, tag, attrs := m[1] == "/", m[2], m[3]
+		if closing {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		parent := ""
+		if n := len(stack); n > 0 {
+			parent = stack[n-1]
+		}
+		if parent == "row" && tag != "dt" && tag != "dd" && tag != "div" {
+			t.Errorf("a <%s> sits directly in a row", tag)
+		}
+		name := tag
+		if tag == "div" && parent == "dl" && strings.Contains(attrs, `class="part"`) {
+			name = "row"
+			rows++
+		}
+		if !void[tag] {
+			stack = append(stack, name)
+		}
+	}
+	if rows != 3 {
+		t.Errorf("found %d rows, want 3", rows)
 	}
 }

@@ -418,3 +418,110 @@ func TestUpdateAllIsOneJob(t *testing.T) {
 		t.Errorf("the run did not finish: %s", f.order())
 	}
 }
+
+func TestUpdateQuestionIsWrittenByTheApp(t *testing.T) {
+	const linkedCompanion = `The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds. Update anyway?`
+	const linkedAll = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards. Update anyway?`
+	t.Run("linked, the companion alone", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("startUpdate", nil); err != nil {
+			t.Fatal(err)
+		}
+		if u := a.Snapshot().Update; u.ConfirmText != linkedCompanion {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+	t.Run("linked, all", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		if u := a.Snapshot().Update; u.ConfirmText != linkedAll {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+	t.Run("not linked, a Spotify the companion started", func(t *testing.T) {
+		r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
+		r.f.bothArchives()
+		r.f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+		r.f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+		r.f.status = engine.Status{Phase: engine.Asleep}
+		r.tick()
+		if err := r.a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		if u := r.a.Snapshot().Update; u.ConfirmText != "Spotify will close. Update anyway?" {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+	t.Run("no question, no text", func(t *testing.T) {
+		a := allApp(t, autoFake())
+		if u := a.Snapshot().Update; u.ConfirmText != "" {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+}
+
+// The line under the lead says the companion restarts only when the companion
+// is what is offered or what is running.
+func TestUpdateRestartNoteFollowsTheCompanionRow(t *testing.T) {
+	const later, now = "The companion restarts when it is updated.", "The companion restarts when this is done."
+	t.Run("companion offered", func(t *testing.T) {
+		a := allApp(t, autoFake())
+		if got := a.Snapshot().Update.RestartNote; got != later {
+			t.Errorf("note = %q", got)
+		}
+	})
+	t.Run("companion offered while an addon job runs", func(t *testing.T) {
+		a := allApp(t, autoFake())
+		a.mu.Lock()
+		a.addonJob = partJob{state: jobDownloading}
+		a.mu.Unlock()
+		if got := a.Snapshot().Update.RestartNote; got != later {
+			t.Errorf("note = %q", got)
+		}
+	})
+	t.Run("companion running", func(t *testing.T) {
+		a := allApp(t, autoFake())
+		a.mu.Lock()
+		a.upd.state = updInstalling
+		a.mu.Unlock()
+		if got := a.Snapshot().Update.RestartNote; got != now {
+			t.Errorf("note = %q", got)
+		}
+	})
+	t.Run("only an addon is behind", func(t *testing.T) {
+		f := autoFake()
+		f.latest.Version = "1.0.0"
+		a := checkedApp(t, f, config.Config{}, nil)
+		a.mu.Lock()
+		a.addonJob = partJob{state: jobDownloading}
+		a.mu.Unlock()
+		if got := a.Snapshot().Update.RestartNote; got != "" {
+			t.Errorf("note = %q", got)
+		}
+	})
+}
+
+func TestUpdatePageLinkIsGivenWheneverAReleaseIsKnown(t *testing.T) {
+	f := newFake()
+	f.latest.Version = "1.0.0" // nothing newer: the state is idle
+	a := checkedApp(t, f, config.Config{}, nil)
+	u := a.Snapshot().Update
+	if u.State != "idle" || u.PageURL != "https://example.test/r" {
+		t.Errorf("update = %+v", u)
+	}
+	f = newFake()
+	f.latestErr = errors.New("offline")
+	if u := checkedApp(t, f, config.Config{}, nil).Snapshot().Update; u.PageURL != "" {
+		t.Errorf("a link without a release: %+v", u)
+	}
+}

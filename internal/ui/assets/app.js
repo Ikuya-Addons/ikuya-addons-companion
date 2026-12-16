@@ -62,7 +62,7 @@
         addon: pv('addon', { version: '0.1.0' }),
         full: pv('full', { installed: false, version: '', status: 'missing', action: 'install' })
       },
-      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmFor: '', confirmNote: '', allParts: [], latest: '', addonLatest: '' },
+      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmFor: '', confirmNote: '', confirmText: '', restartNote: '', allParts: [], latest: '', addonLatest: '' },
       direct: { state: 'off', error: '', autoReopen: true, armed: false },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
         redirectUri: 'http://127.0.0.1:47620/callback' },
@@ -90,7 +90,14 @@
     s.update.state = state || 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
   }
   // The reason the app gives for the Full Player's greyed button while the WoWify addon is behind.
-  var wowifyFirst = ['Update the WoWify addon', 'first'].join(' ');
+  var wowifyFirst = 'Update the WoWify addon first';
+  // The reason every other button gets while one job runs.
+  var anotherRuns = 'Another update is running';
+  // What the app says about the companion restarting, and the question before an update that closes something.
+  var restartLater = 'The companion restarts when it is updated.';
+  var restartNow = 'The companion restarts when this is done.';
+  var askLinked = 'The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds.';
+  var askLinkedAll = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards.';
   // All three parts have a newer release.
   function behind(s) {
     releaseOut(s); s.update.latest = '0.2.0'; s.update.addonLatest = '0.2.0'; s.update.allParts = ['addon', 'full', 'companion'];
@@ -322,6 +329,33 @@
     bridge.postMessage(JSON.stringify(req));
   }
 
+  // What the app works out and the real snapshot carries, for a fixture that changes as it is clicked: the
+  // reason every button waits while another job runs, the restart line, and the whole question.
+  function fixtureDerive(s) {
+    var ids = ['companion', 'addon', 'full'], i, j, v, other;
+    for (i = 0; i < ids.length; i++) {
+      other = false;
+      for (j = 0; j < ids.length; j++) { if (j !== i && isRunning(s.parts[ids[j]])) { other = true; } }
+      v = s.parts[ids[i]];
+      if (other && v.action) {
+        if (v.disabled !== anotherRuns) { v.was = v.disabled; v.disabled = anotherRuns; }
+      } else if (v.disabled === anotherRuns) {
+        v.disabled = v.was || '';
+      }
+    }
+    var u = s.update, c = s.parts.companion;
+    u.restartNote = isRunning(c) ? restartNow : (c.action === 'update' ? restartLater : '');
+    u.confirmText = '';
+    if (u.needsConfirm) {
+      var asked = [];
+      if (s.linked || !u.confirmNote) { asked.push(u.confirmFor === 'all' ? askLinkedAll : askLinked); }
+      if (u.confirmNote) { asked.push(u.confirmNote); }
+      asked.push('Update anyway?');
+      u.confirmText = asked.join(' ');
+    }
+  }
+  function renderFixture(s) { fixtureDerive(s); render(s); }
+
   // A part's job the way the real app plays it: the row is downloading at once, then it settles.
   function fixtureJob(s, id) {
     var v = s.parts[id];
@@ -336,9 +370,9 @@
       s.update.allParts = [];
       if (s.update.state === 'available') { s.update.state = 'idle'; }
       s.notice = '';
-      render(s);
+      renderFixture(s);
     };
-    setTimeout(function () { v.job = 'installing'; render(s); }, 1000);
+    setTimeout(function () { v.job = 'installing'; renderFixture(s); }, 1000);
     setTimeout(settle, 1800);
   }
   function fixtureAll(s) {
@@ -379,7 +413,7 @@
     fixtureSpotify(s.spotify, action, arg);
     fixtureDirect(s.direct, action, arg);
     fixtureAccount(s.account, action, arg);
-    render(s);
+    renderFixture(s);
   }
 
   // The Go side's setSpotifyMode, including the two refusals, so the question can be tried in a browser.
@@ -1235,9 +1269,30 @@
     return v.total > 0 ? 'Downloading, ' + megabytes(v.done) + ' of ' + megabytes(v.total) + ' MB' : 'Downloading';
   }
 
+  // Sentences one after the other; one that already ends in a stop is not given a second.
+  function joinSentences(list) {
+    var out = '';
+    for (var i = 0; i < list.length; i++) {
+      if (out) { out += (/[.!?]$/.test(out) ? ' ' : '. '); }
+      out += list[i];
+    }
+    return out;
+  }
+
+  // The value a switch was just given stays on screen until a snapshot agrees
+  // with it, or two seconds pass, so a snapshot that was already on its way
+  // does not flip it back.
+  var autoWant = {};
+  function switchValue(id, actual) {
+    var w = autoWant[id];
+    if (w && w.on !== actual && Date.now() - w.at < 2000) { return w.on; }
+    delete autoWant[id];
+    return actual;
+  }
+
   // One row of the Updates list. The snapshot says what is offered and why a
   // button is greyed; the row only draws it.
-  function renderPart(id, v, running) {
+  function renderPart(id, v) {
     var ownRunning = isRunning(v);
     var have = v.status === 'dev' ? 'Development copy, left as it is'
       : v.installed ? 'Installed' + (v.version ? ' ' + v.version : '')
@@ -1251,16 +1306,18 @@
     setText($('part-' + id + '-status'), status);
 
     var go = $('part-' + id + '-go');
-    var other = running && !ownRunning;
     show(go, !!v.action && !ownRunning);
     setText(go, v.action === 'install' ? 'Install' : 'Update');
-    go.disabled = !!v.disabled || other;
-    if (v.disabled) { go.title = v.disabled; }
-    else if (other) { go.title = 'Another update is running'; }
-    else { go.removeAttribute('title'); }
+    go.disabled = !!v.disabled;
+    if (v.disabled) {
+      go.title = v.disabled;
+      go.setAttribute('aria-describedby', 'part-' + id + '-line');
+    } else {
+      go.removeAttribute('title');
+      go.removeAttribute('aria-describedby');
+    }
 
-    var box = $('auto-' + id);
-    box.checked = !!v.autoUpdate;
+    $('auto-' + id).checked = switchValue(id, !!v.autoUpdate);
 
     var lines = [];
     if (!ownRunning) {
@@ -1268,7 +1325,7 @@
       if (v.note) { lines.push(v.note); }
     }
     var line = $('part-' + id + '-line');
-    setText(line, lines.join('. '));
+    setText(line, joinSentences(lines));
     line.classList.toggle('bad', v.job === 'failed');
   }
 
@@ -1286,7 +1343,7 @@
       if (isRunning(parts[partIds[i]])) { running = true; }
     }
     for (var j = 0; j < partIds.length; j++) {
-      renderPart(partIds[j], parts[partIds[j]], running);
+      renderPart(partIds[j], parts[partIds[j]]);
     }
     var rm = $('part-full-remove');
     show(rm, !!parts.full.canRemove && !isRunning(parts.full));
@@ -1310,11 +1367,11 @@
       case 'unconfigured': lead = 'Updates are not set up in this build'; break;
       case 'idle': lead = running || partsOffered(s) ? 'You have ' + s.version + '.' : 'You have the latest version'; break;
       case 'checking': lead = 'Checking for updates'; break;
-      case 'available': lead = 'You have ' + s.version + '.'; line = 'The companion restarts when it is updated.'; break;
+      case 'available':
       case 'downloading':
       case 'installing':
         lead = 'You have ' + s.version + '.';
-        line = 'The companion restarts when this is done.';
+        line = u.restartNote || '';
         break;
       case 'failed': lead = hasVersion ? 'The update did not finish' : 'WoWify could not check for updates'; line = u.error || ''; break;
       case 'notWritable':
@@ -1402,15 +1459,8 @@
 
     var confirm = $('upd-confirm');
     show(confirm, !!u.needsConfirm);
-    // What updating interrupts: the game's link, an attached Spotify, or both.
-    var warn = [];
-    if (u.needsConfirm && (s.linked || !u.confirmNote)) {
-      warn.push(u.confirmFor === 'all'
-        ? 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards.'
-        : 'The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds.');
-    }
-    if (u.needsConfirm && u.confirmNote) { warn.push(u.confirmNote); }
-    setText(confirm, u.needsConfirm ? warn.join(' ') + ' Update anyway?' : '');
+    // What updating interrupts, and the question, as the app words them.
+    setText(confirm, u.needsConfirm ? u.confirmText : '');
     var asking = u.needsConfirm && !confirm.hasAttribute('data-asked');
     if (asking) { confirm.setAttribute('data-asked', ''); }
     else if (!u.needsConfirm) { confirm.removeAttribute('data-asked'); }
@@ -1432,7 +1482,7 @@
     var idle = !running && state !== 'checking' && state !== 'downloading' && state !== 'installing';
     var all = u.allParts || [];
     var asked = !!u.needsConfirm;
-    show($('upd-release'), !!u.pageUrl && (state === 'available' || state === 'failed' || state === 'notWritable'));
+    show($('upd-release'), !!u.pageUrl);
     show($('upd-yes'), asked);
     show($('upd-no'), asked);
     show($('upd-all'), all.length >= 2 && idle && !asked);
@@ -1515,7 +1565,10 @@
   }
 
   function wirePart(id) {
-    $('auto-' + id).addEventListener('change', function (e) { send('setPartAutoUpdate', { part: id, on: e.target.checked }); });
+    $('auto-' + id).addEventListener('change', function (e) {
+      autoWant[id] = { on: e.target.checked, at: Date.now() };
+      send('setPartAutoUpdate', { part: id, on: e.target.checked });
+    });
     $('part-' + id + '-go').addEventListener('click', function () { send('updatePart', id); });
   }
 
@@ -1635,7 +1688,7 @@
     wire();
     if (!bridge) {
       fixtureState = fixture(fixtureName);
-      render(fixtureState);
+      renderFixture(fixtureState);
       if (fixtureName === 'mode-native-ask') { modeAsk = 'spicetify'; render(last); }
       if (params.get('walk') && walk) { walk.step = Math.max(1, Math.min(4, Number(params.get('walk')) || 1)); if (walk.step === 4) { beginSignIn(); } render(last); syncCid(); }
       return;

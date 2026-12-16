@@ -313,3 +313,79 @@ func TestRunOrderPutsTheAddonsBeforeTheCompanion(t *testing.T) {
 		}
 	}
 }
+
+// While one part's job runs, every other row that has a button carries the
+// reason it is greyed, written by the app so the page only shows it.
+func TestPartsOtherRowsAreGreyedWhileOneJobRuns(t *testing.T) {
+	const busy = "Another update is running"
+	tests := []struct {
+		name    string
+		working string // companion, addon or full; "" for no job
+		set     func(a *App)
+	}{
+		{name: "no job"},
+		{name: "a failed job is not running", working: "", set: func(a *App) { a.addonJob = partJob{state: jobFailed, err: "The download failed."} }},
+		{name: "companion downloading", working: "companion", set: func(a *App) { a.upd.state = updDownloading }},
+		{name: "companion installing", working: "companion", set: func(a *App) { a.upd.state = updInstalling }},
+		{name: "addon downloading", working: "addon", set: func(a *App) { a.addonJob = partJob{state: jobDownloading} }},
+		{name: "addon installing", working: "addon", set: func(a *App) { a.addonJob = partJob{state: jobInstalling} }},
+		{name: "full player downloading", working: "full", set: func(a *App) { a.fullJob = partJob{state: jobDownloading} }},
+		{name: "full player being removed", working: "full", set: func(a *App) { a.fullJob = partJob{state: jobInstalling, removing: true} }},
+	}
+	rows := func(p Parts) map[string]PartView {
+		return map[string]PartView{"companion": p.Companion, "addon": p.Addon, "full": p.Full}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake()
+			f.bothArchives()
+			f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+			f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+			a := checkedApp(t, f, config.Config{}, nil)
+			before := rows(a.Snapshot().Parts)
+			if tt.set != nil {
+				a.mu.Lock()
+				tt.set(a)
+				a.mu.Unlock()
+			}
+			for id, got := range rows(a.Snapshot().Parts) {
+				was := before[id]
+				switch {
+				case tt.working == "" || id == tt.working:
+					if got.Disabled != was.Disabled {
+						t.Errorf("%s row: disabled = %q, want %q", id, got.Disabled, was.Disabled)
+					}
+				case was.Action == "":
+					t.Errorf("setup: %s row has no button", id)
+				case got.Disabled != busy:
+					t.Errorf("%s row: disabled = %q, want %q", id, got.Disabled, busy)
+				}
+			}
+		})
+	}
+	t.Run("a row without a button carries no reason", func(t *testing.T) {
+		f := newFake()
+		f.bothArchives()
+		f.latest.Version = "1.0.0" // the companion is current
+		f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+		f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+		a := checkedApp(t, f, config.Config{}, nil)
+		a.mu.Lock()
+		a.addonJob = partJob{state: jobDownloading}
+		a.mu.Unlock()
+		if got := a.Snapshot().Parts.Companion; got.Action != "" || got.Disabled != "" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+}
+
+func TestPartsFullPlayerWaitsForTheWoWifyAddon(t *testing.T) {
+	f := newFake()
+	f.bothArchives()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	a := checkedApp(t, f, config.Config{}, nil)
+	if got := a.Snapshot().Parts.Full; got.Action != "update" || got.Disabled != "Update the WoWify addon first" {
+		t.Errorf("full row = %+v", got)
+	}
+}

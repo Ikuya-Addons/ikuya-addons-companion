@@ -162,6 +162,12 @@ type Snapshot struct {
 		// ConfirmNote is the sentence the page adds to its own, when going on
 		// closes something besides the game link.
 		ConfirmNote string `json:"confirmNote"`
+		// ConfirmText is the whole question the page shows while NeedsConfirm:
+		// what going on interrupts, then "Update anyway?".
+		ConfirmText string `json:"confirmText"`
+		// RestartNote says when the companion restarts, while the companion's own
+		// update is offered or running; "" otherwise.
+		RestartNote string `json:"restartNote"`
 		// Latest is the newest released companion version the last check found,
 		// "" before any check answered. AddonLatest is the addon version that
 		// release carries, or the one this build expects while none is known.
@@ -469,10 +475,10 @@ func (a *App) Snapshot() Snapshot {
 	if r := a.upd.rel; r != nil && u.State != updUnconfigured && u.State != updIdle && u.State != updChecking {
 		u.Version = r.Version
 		u.Notes = truncate(r.Notes, notesLimit)
-		u.PageURL = r.PageURL
 	}
 	u.AddonLatest = a.d.AddonVersion
 	if r := a.upd.rel; r != nil && u.State != updUnconfigured {
+		u.PageURL = r.PageURL
 		u.Latest = r.Version
 		if r.AddonVersion != "" {
 			u.AddonLatest = r.AddonVersion
@@ -488,6 +494,15 @@ func (a *App) Snapshot() Snapshot {
 		if a.upd.confirmAll {
 			u.ConfirmFor = "all"
 		}
+	}
+	if u.NeedsConfirm {
+		u.ConfirmText = confirmText(u.ConfirmFor, linked, u.ConfirmNote)
+	}
+	switch {
+	case a.runningLocked(partCompanion):
+		u.RestartNote = msgRestartRunning
+	case a.planLocked(partCompanion).action == actionUpdate:
+		u.RestartNote = msgRestartOffered
 	}
 	u.AllParts = []string{}
 	if all := a.allPlanLocked(); len(all) >= 2 {
@@ -507,6 +522,30 @@ func (a *App) Snapshot() Snapshot {
 		s.Toast = &t
 	}
 	return s
+}
+
+const (
+	msgRestartOffered  = "The companion restarts when it is updated."
+	msgRestartRunning  = "The companion restarts when this is done."
+	msgLinkedCompanion = `The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds.`
+	msgLinkedAll       = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards.`
+)
+
+// confirmText is the question asked before an update that closes the game link
+// or Spotify: what it interrupts, then the question. confirmFor is Update.ConfirmFor.
+func confirmText(confirmFor string, linked bool, spotifyNote string) string {
+	var parts []string
+	if linked || spotifyNote == "" {
+		if confirmFor == "all" {
+			parts = append(parts, msgLinkedAll)
+		} else {
+			parts = append(parts, msgLinkedCompanion)
+		}
+	}
+	if spotifyNote != "" {
+		parts = append(parts, spotifyNote)
+	}
+	return strings.Join(append(parts, "Update anyway?"), " ")
 }
 
 func (a *App) pageLocked(setupDone bool) string {
