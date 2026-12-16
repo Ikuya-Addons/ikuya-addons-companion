@@ -89,6 +89,8 @@ func ServeTrusted(src *Source, conn MessageConn, logf func(string, ...any)) erro
 	for {
 		text, err := conn.ReadTextIdle(idleTimeout)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// A session whose page still answers is kept even if the script's own loop is
+			// silent; a reloaded page says hello again and replaces it.
 			if p, ok := conn.(Prober); ok && sess != nil && p.Probe() == nil {
 				continue
 			}
