@@ -98,3 +98,29 @@ func TestTooltipTextWithMultiUnitRunes(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestMenuTextIsNeverShortened(t *testing.T) {
+	long := statusText(engine.Status{Phase: engine.Linked, Title: strings.Repeat("Z", 60)}, testNotice)
+	if got := menuText(long, false); got != long {
+		t.Fatalf("no update: %q", got)
+	}
+	if got := menuText(long, true); got != long+" (update available)" {
+		t.Fatalf("update: %q", got)
+	}
+	if units(menuText(long, true)) <= tray.TooltipMax {
+		t.Fatal("the case must be longer than a tooltip to prove anything")
+	}
+}
+
+func TestStatusTextDoesNotDoubleThePunctuation(t *testing.T) {
+	for title, want := range map[string]string{
+		"What?": "Linked — What? " + testNotice,
+		"Stop!": "Linked — Stop! " + testNotice,
+		"End.":  "Linked — End. " + testNotice,
+		"Song":  "Linked — Song. " + testNotice,
+	} {
+		if got := statusText(engine.Status{Phase: engine.Linked, Title: title}, testNotice); got != want {
+			t.Errorf("%q: got %q, want %q", title, got, want)
+		}
+	}
+}

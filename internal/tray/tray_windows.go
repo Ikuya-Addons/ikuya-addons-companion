@@ -171,6 +171,7 @@ type tray struct {
 	icon       uintptr
 	ownIcon    bool
 	status     func() string
+	menuStatus func() string
 	items      []Item
 	lastTip    string
 	added      bool
@@ -190,6 +191,10 @@ type Options struct {
 	// OnReady runs once, on its own goroutine, after the icon has been added
 	// to the notification area. Notify does nothing before that point.
 	OnReady func()
+	// MenuStatus is the first line of the menu. A menu line has no length
+	// limit, so it can say in full what the tooltip had to shorten. When
+	// nil, the menu shows the same text as the tooltip.
+	MenuStatus func() string
 }
 
 // Notify shows a balloon from the tray icon. It is safe from any goroutine and
@@ -269,7 +274,7 @@ func loadIcon(ico []byte) (h uintptr, own bool) {
 }
 
 func run(icon []byte, status func() string, items []Item, o Options) error {
-	t := &tray{status: status, items: items, onActivate: o.OnActivate, onReady: o.OnReady}
+	t := &tray{status: status, items: items, menuStatus: o.MenuStatus, onActivate: o.OnActivate, onReady: o.OnReady}
 	wndProcOnce.Do(func() { wndProcPtr = syscall.NewCallback(wndProc) })
 
 	hinst, _, _ := procGetModuleHandleW.Call(0)
@@ -402,6 +407,14 @@ func (t *tray) currentStatus() string {
 	return t.status()
 }
 
+func (t *tray) menuText() string {
+	defer func() { _ = recover() }()
+	if t.menuStatus == nil {
+		return t.currentStatus()
+	}
+	return t.menuStatus()
+}
+
 func (t *tray) onTimer() {
 	if !t.added {
 		t.notify(nimAdd)
@@ -418,7 +431,7 @@ func (t *tray) showMenu() {
 		return
 	}
 	defer procDestroyMenu.Call(menu)
-	procAppendMenuW.Call(menu, mfString|mfGrayed|mfDisabled, 0, uintptr(unsafe.Pointer(utf16z(t.currentStatus()))))
+	procAppendMenuW.Call(menu, mfString|mfGrayed|mfDisabled, 0, uintptr(unsafe.Pointer(utf16z(t.menuText()))))
 	procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	for i, it := range t.items {
 		procAppendMenuW.Call(menu, mfString, uintptr(i+1), uintptr(unsafe.Pointer(utf16z(it.Label))))

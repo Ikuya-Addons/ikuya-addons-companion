@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"unicode/utf16"
 
 	"github.com/wowify/wowify/companion/internal/engine"
@@ -16,13 +17,16 @@ const (
 )
 
 // statusText is the one-line status shown in the tray tooltip and menu. A
-// notice about the addon being out of step follows it.
+// notice about the addon being out of step follows it as its own sentence.
 func statusText(s engine.Status, notice string) string {
 	text := phaseText(s)
-	if notice != "" {
-		text += ". " + notice
+	if notice == "" {
+		return text
 	}
-	return text
+	if strings.HasSuffix(text, ".") || strings.HasSuffix(text, "!") || strings.HasSuffix(text, "?") {
+		return text + " " + notice
+	}
+	return text + ". " + notice
 }
 
 func phaseText(s engine.Status) string {
@@ -67,6 +71,15 @@ func tooltipText(status string, updateAvailable bool) string {
 			used += w
 		}
 		status = string(out) + "…"
+	}
+	return status + updateSuffix
+}
+
+// menuText is the tray menu's first line: the same status and note as the
+// tooltip, never shortened, because a menu line has no length limit.
+func menuText(status string, updateAvailable bool) string {
+	if !updateAvailable {
+		return status
 	}
 	return status + updateSuffix
 }

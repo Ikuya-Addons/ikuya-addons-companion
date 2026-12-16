@@ -316,19 +316,19 @@ func run() int {
 			go quit()
 		}},
 	}
-	status := func() string {
-		var s string
+	line := func() string {
 		switch st, ok := host.Status(); {
 		case ok:
-			s = statusText(st, a.AddonNotice())
+			return statusText(st, a.AddonNotice())
 		case host.Unavailable():
-			s = statusUnavailable
+			return statusUnavailable
 		default:
-			s = statusText(engine.Status{}, a.AddonNotice())
+			return statusText(engine.Status{}, a.AddonNotice())
 		}
-		return tooltipText(s, a.UpdateAvailable())
 	}
-	trayErr := tray.RunWith(iconICO, status, items, tray.Options{OnReady: func() {
+	status := func() string { return tooltipText(line(), a.UpdateAvailable()) }
+	menuStatus := func() string { return menuText(line(), a.UpdateAvailable()) }
+	trayErr := tray.RunWith(iconICO, status, items, tray.Options{MenuStatus: menuStatus, OnReady: func() {
 		if *updated {
 			if store.Get().Notifications() {
 				tray.Notify(updatedNotice(version.String(), *restartGame, *addonUpdated))
