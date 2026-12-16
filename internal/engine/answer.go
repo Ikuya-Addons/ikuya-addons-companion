@@ -178,7 +178,7 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 // tick or two.
 func waitsForPage(kind byte) bool {
 	switch kind {
-	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearch, protocol.ListSearchTracks, protocol.ListLyrics:
+	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearchTrackID, protocol.ListSearch, protocol.ListSearchTracks, protocol.ListLyrics:
 		return true
 	}
 	return false

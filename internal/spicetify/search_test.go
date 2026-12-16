@@ -1011,3 +1011,46 @@ func TestSearchBackAsksNothingAndKeepsTheSheets(t *testing.T) {
 	}
 	recvCmd(t, c, "search")
 }
+
+// A song of the search results is asked for by id: a song row answers with its
+// own, a list row with the song at the index, and everything else with a
+// refusal or "not ready".
+func TestSearchTrackIDLists(t *testing.T) {
+	ts, c, p := searchUp(t)
+	rev := resultsFor(t, ts, c, p, "ids", sampleResults()...)
+	req := func(item, offset uint16) protocol.ListRequest {
+		return searchReq(protocol.ListSearchTrackID, rev, item, offset)
+	}
+	if l := p.List(searchReq(protocol.ListSearchTrackID, rev+1, 0, 0)); l.Status != protocol.ListStale || l.Rev != rev {
+		t.Fatalf("stale: %+v", l)
+	}
+	for name, tc := range map[string]struct {
+		req    protocol.ListRequest
+		status byte
+		id     string
+	}{
+		"song row":               {req(0, 0), protocol.ListOK, sid(1)},
+		"song row ignores index": {req(0, 7), protocol.ListOK, sid(1)},
+		"artist":                 {req(1, 0), protocol.ListFailed, ""},
+		"row out of range":       {req(9, 0), protocol.ListFailed, ""},
+		"album not loaded":       {req(2, 5), protocol.ListLoading, ""},
+	} {
+		l := p.List(tc.req)
+		if l.Status != tc.status || l.TrackID != tc.id || l.Kind != protocol.ListSearchTrackID || l.Item != tc.req.Item {
+			t.Errorf("%s: %+v", name, l)
+		}
+	}
+	cmd := recvCmd(t, c, "tracks")
+	reply := tracksReply(cmd["id"], 100, 5, 40)
+	for i, row := range reply["tracks"].([]map[string]any) {
+		row["uri"] = "spotify:track:" + sid(500+i)
+	}
+	c.sendJSON(reply)
+	waitUntil(t, func() bool { return p.List(req(2, 5)).Status == protocol.ListOK }, "page")
+	if l := p.List(req(2, 7)); l.TrackID != sid(502) {
+		t.Fatalf("album song: %+v", l)
+	}
+	if l := p.List(req(2, 100)); l.Status != protocol.ListFailed {
+		t.Fatalf("past the end: %+v", l)
+	}
+}

@@ -50,7 +50,7 @@
    "offset": 40,
    "hex": "12345678020700000028"
   },
-  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678080701020014"],
+  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678090701020014"],
   "covers": {
    "_doc": "MsgList kind 2: the usual 10-byte header, then one byte per row, the pool file number (0 for none). total is the number of rows still being fetched.",
    "rev": 3,
@@ -458,6 +458,29 @@
     0,
     0
    ]
+  },
+  "searchRequest": {
+   "slot": 305419896,
+   "kind": 8,
+   "rev": 7,
+   "item": 258,
+   "offset": 20,
+   "hex": "12345678080701020014"
+  },
+  "searchAnswer": {
+   "rev": 3,
+   "item": 258,
+   "offset": 20,
+   "total": 42,
+   "trackId": "4uLU6hMCjMI75M1A2tKUQC",
+   "bytes": [8, 0, 3, 1, 2, 0, 20, 0, 42, 1, 0, 22, 52, 117, 76, 85, 54, 104, 77, 67, 106, 77, 73, 55, 53, 77, 49, 65, 50, 116, 75, 85, 81, 67]
+  },
+  "searchAnswerNone": {
+   "rev": 3,
+   "item": 258,
+   "offset": 20,
+   "total": 42,
+   "bytes": [8, 0, 3, 1, 2, 0, 20, 0, 42, 0]
   }
  },
  "search": {
@@ -642,7 +665,7 @@
    }
   ],
   "requestRejects": [
-   "12345678080700000000",
+   "12345678090700000000",
    "12345678ff0700000000"
   ],
   "indexAnswer": {

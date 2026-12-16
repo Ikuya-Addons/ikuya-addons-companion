@@ -52,6 +52,29 @@ type listenGolden struct {
 			Total  uint16 `json:"total"`
 			Bytes  []int  `json:"bytes"`
 		} `json:"answerLoading"`
+		SearchRequest struct {
+			Slot   uint32 `json:"slot"`
+			Kind   byte   `json:"kind"`
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Hex    string `json:"hex"`
+		} `json:"searchRequest"`
+		SearchAnswer struct {
+			Rev     byte   `json:"rev"`
+			Item    uint16 `json:"item"`
+			Offset  uint16 `json:"offset"`
+			Total   uint16 `json:"total"`
+			TrackID string `json:"trackId"`
+			Bytes   []int  `json:"bytes"`
+		} `json:"searchAnswer"`
+		SearchAnswerNone struct {
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Total  uint16 `json:"total"`
+			Bytes  []int  `json:"bytes"`
+		} `json:"searchAnswerNone"`
 	} `json:"listen"`
 }
 
@@ -163,5 +186,36 @@ func TestEncodeListTrackIDGolden(t *testing.T) {
 		Total: l.Total, TrackID: g.Answer.TrackID})
 	if want := toBytes(l.Bytes); !bytes.Equal(got, want) {
 		t.Fatalf("loading answer got % d\nwant % d", got, want)
+	}
+}
+
+func TestListSearchTrackIDGolden(t *testing.T) {
+	g := loadListenGolden(t).Listen
+	if ListSearchTrackID != 8 {
+		t.Fatalf("kind %d", ListSearchTrackID)
+	}
+	r := g.SearchRequest
+	raw, _ := hex.DecodeString(r.Hex)
+	slot, req, err := ParseListRequest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) || req.Kind != ListSearchTrackID {
+		t.Fatalf("got slot %d %+v", slot, req)
+	}
+	raw[4] = ListSearchTrackID + 1
+	if _, _, err := ParseListRequest(raw); err == nil {
+		t.Fatal("kind 9 accepted")
+	}
+	a := g.SearchAnswer
+	got := EncodeList(List{Kind: ListSearchTrackID, Status: ListOK, Rev: a.Rev, Item: a.Item,
+		Offset: a.Offset, Total: a.Total, TrackID: a.TrackID})
+	if want := toBytes(a.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("answer got % d\nwant % d", got, want)
+	}
+	n := g.SearchAnswerNone
+	got = EncodeList(List{Kind: ListSearchTrackID, Status: ListOK, Rev: n.Rev, Item: n.Item, Offset: n.Offset, Total: n.Total})
+	if want := toBytes(n.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("empty answer got % d\nwant % d", got, want)
 	}
 }

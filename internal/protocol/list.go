@@ -31,6 +31,11 @@ const (
 	// current revision (the answer's Rev is), ListNone that there is no lyrics
 	// source and ListFailed that Offset is beyond the lines.
 	ListLyrics byte = 7
+	// ListSearchTrackID asks for the Spotify id of one song of the search
+	// results: Rev is the search revision, Item the result row, Offset the
+	// song's index in that row when it is an album or playlist (0 when the row
+	// is itself a song). The answer has the body of ListTrackID.
+	ListSearchTrackID byte = 8
 
 	// SearchWithCovers, as the item of a ListSearch request, says the game
 	// wants the rows' covers with them: the answer then names the cover files
@@ -105,7 +110,7 @@ func ParseListRequest(payload []byte) (slot uint32, req ListRequest, err error) 
 	if len(payload) != listRequestBytes {
 		return 0, ListRequest{}, fmt.Errorf("list request: %d bytes, want %d", len(payload), listRequestBytes)
 	}
-	if payload[4] > ListLyrics {
+	if payload[4] > ListSearchTrackID {
 		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", payload[4])
 	}
 	return binary.BigEndian.Uint32(payload), ListRequest{
@@ -139,7 +144,7 @@ type List struct {
 	Index               []IndexRow   // when Kind == ListIndex or ListSearch
 	Tracks              []QueueTrack // when Kind == ListTracks or ListSearchTracks
 	Covers              []byte       // when Kind == ListCovers or ListSearchCovers: one pool file number per row, 0 for none
-	TrackID             string       // when Kind == ListTrackID: the one row, if not empty
+	TrackID             string       // when Kind == ListTrackID or ListSearchTrackID: the one row, if not empty
 	Lines               []LyricLine  // when Kind == ListLyrics
 	// IndexCovers is for a player to hand the engine: the prepared cover of each
 	// index row, nil for none, in the order of Index. The engine turns each into
@@ -181,7 +186,7 @@ func EncodeList(l List) []byte {
 		switch l.Kind {
 		case ListLyrics:
 			lines = l.Lines[:min(len(l.Lines), MaxLyricRows)]
-		case ListTrackID:
+		case ListTrackID, ListSearchTrackID:
 			trackID = l.TrackID
 		case ListIndex, ListSearch:
 			index = l.Index[:min(len(l.Index), MaxListRows)]

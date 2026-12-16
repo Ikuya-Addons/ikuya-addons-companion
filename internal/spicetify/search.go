@@ -306,7 +306,7 @@ func (s *Source) knownTotal(uri string) (int, bool) {
 	return 0, false
 }
 
-// searchList answers a ListSearch or ListSearchTracks request from the current
+// searchList answers a ListSearch, ListSearchTracks or ListSearchTrackID request from the current
 // set; it never waits for the extension. Callers hold mu.
 func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protocol.List {
 	set, status := s.searchSetFor(req.Rev, &out.Rev)
@@ -349,6 +349,22 @@ func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protoco
 			return out
 		}
 		return s.pageList(out, set.items[req.Item].uri)
+	case protocol.ListSearchTrackID:
+		if int(req.Item) >= len(set.items) {
+			out.Status = protocol.ListFailed
+			return out
+		}
+		it := set.items[req.Item]
+		switch {
+		case it.kind == protocol.RowSong:
+			// A song row is the song: its own id (none when it has no address),
+			// whatever the offset.
+			out.TrackID = trackIDOf(it.uri)
+		case protocol.RowIsAlbum(it.kind) || it.kind == protocol.RowPlaylist:
+			return s.listTrackID(out, it.uri, int(req.Offset))
+		default:
+			out.Status = protocol.ListFailed
+		}
 	default:
 		out.Status = protocol.ListNone
 	}
