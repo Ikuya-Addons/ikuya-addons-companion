@@ -124,3 +124,70 @@ func TestStatusTextDoesNotDoubleThePunctuation(t *testing.T) {
 		}
 	}
 }
+
+// When the song title makes the line too long, the title gives way and the
+// notice about the addon stays whole.
+func TestTooltipLineShortensTheTitleAndKeepsTheNotice(t *testing.T) {
+	long := engine.Status{Phase: engine.Linked, Title: "A very long song title that goes on and on and on and on and on and on"}
+	for _, update := range []bool{false, true} {
+		got := tooltipLine(long, testNotice, update)
+		if units(got) > tray.TooltipMax {
+			t.Fatalf("update %v: %d units: %q", update, units(got), got)
+		}
+		if !strings.Contains(got, testNotice) {
+			t.Errorf("update %v: the notice was cut: %q", update, got)
+		}
+		if strings.HasSuffix(got, updateSuffix) != update {
+			t.Errorf("update %v: suffix wrong: %q", update, got)
+		}
+		if !strings.HasPrefix(got, "Linked — A very long") || !strings.Contains(got, "… "+testNotice) {
+			t.Errorf("update %v: the title was not what gave way: %q", update, got)
+		}
+	}
+}
+
+func TestTooltipLineCutsTheTitleAtAWordWhenOneIsNear(t *testing.T) {
+	st := engine.Status{Phase: engine.Linked, Title: "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu"}
+	got := tooltipLine(st, testNotice, false)
+	i := strings.Index(got, "… "+testNotice)
+	if i < 0 {
+		t.Fatalf("no cut in %q", got)
+	}
+	cut := strings.TrimPrefix(got[:i], statusLinked)
+	for _, word := range strings.Fields(cut) {
+		if !strings.Contains(st.Title, word+" ") && word != "Mu" {
+			t.Errorf("the cut split a word: %q in %q", word, got)
+		}
+	}
+	// No word is cut when the title is one long word.
+	one := tooltipLine(engine.Status{Phase: engine.Linked, Title: strings.Repeat("Z", 300)}, testNotice, false)
+	if units(one) > tray.TooltipMax || !strings.Contains(one, "… "+testNotice) {
+		t.Errorf("one long word: %q", one)
+	}
+}
+
+func TestTooltipLineLeavesWhatFitsAlone(t *testing.T) {
+	st := engine.Status{Phase: engine.Linked, Title: "Song"}
+	if got, want := tooltipLine(st, testNotice, true), "Linked — Song. "+testNotice+updateSuffix; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+	if got, want := tooltipLine(st, "", false), "Linked — Song"; got != want {
+		t.Errorf("got %q want %q", got, want)
+	}
+}
+
+// With no title to give way, the line is cut as before.
+func TestTooltipLineWithoutATitleStillFitsTheLimit(t *testing.T) {
+	st := engine.Status{Phase: engine.Listening}
+	got := tooltipLine(st, "The WoWify addon is older than this companion. Some things may not work until it is updated.", true)
+	if units(got) > tray.TooltipMax || !strings.HasSuffix(got, updateSuffix) {
+		t.Errorf("%d units: %q", units(got), got)
+	}
+}
+
+func TestStatusTextDoesNotDoubleAnEllipsis(t *testing.T) {
+	got := statusText(engine.Status{Phase: engine.Linked, Title: "Wait…"}, testNotice)
+	if got != "Linked — Wait… "+testNotice {
+		t.Errorf("got %q", got)
+	}
+}

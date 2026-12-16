@@ -19,12 +19,19 @@ const (
 // statusText is the one-line status shown in the tray tooltip and menu. A
 // notice about the addon being out of step follows it as its own sentence.
 func statusText(s engine.Status, notice string) string {
-	text := phaseText(s)
+	return joinNotice(phaseText(s), notice)
+}
+
+// joinNotice puts the notice after the status as its own sentence. A status
+// that already ends a sentence, or ends in an ellipsis, gets no second stop.
+func joinNotice(text, notice string) string {
 	if notice == "" {
 		return text
 	}
-	if strings.HasSuffix(text, ".") || strings.HasSuffix(text, "!") || strings.HasSuffix(text, "?") {
-		return text + " " + notice
+	for _, end := range []string{".", "!", "?", "…"} {
+		if strings.HasSuffix(text, end) {
+			return text + " " + notice
+		}
 	}
 	return text + ". " + notice
 }
@@ -73,6 +80,56 @@ func tooltipText(status string, updateAvailable bool) string {
 		status = string(out) + "…"
 	}
 	return status + updateSuffix
+}
+
+// titleNear is how far back from the end of a shortened song title a space is
+// looked for, so that the cut lands between words and not inside one.
+const titleNear = 12
+
+// tooltipLine is the tray tooltip for a status and the addon notice. When the
+// whole line is too long, the song title is what gives way: the notice stays
+// whole, and the cut lands on a space when one is near. A line with no title to
+// shorten, or one where the notice itself leaves no room, is cut at its end as
+// tooltipText does.
+func tooltipLine(s engine.Status, notice string, updateAvailable bool) string {
+	line := statusText(s, notice)
+	room := tray.TooltipMax
+	if updateAvailable {
+		room -= units(updateSuffix)
+	}
+	if units(line) > room && notice != "" && strings.HasPrefix(phaseText(s), statusLinked) && s.Title != "" {
+		// "Linked — ", the shortened title, "…", " " and the notice.
+		budget := room - units(statusLinked) - units("…") - units(" ") - units(notice)
+		if budget >= 1 {
+			return tooltipText(joinNotice(statusLinked+shortenTitle(s.Title, budget)+"…", notice), updateAvailable)
+		}
+	}
+	return tooltipText(line, updateAvailable)
+}
+
+// shortenTitle is the start of title that fits in budget UTF-16 units, cut at a
+// space when one lies within titleNear units of the end.
+func shortenTitle(title string, budget int) string {
+	used := 0
+	var kept []rune
+	for _, r := range title {
+		w := units(string(r))
+		if used+w > budget {
+			break
+		}
+		kept = append(kept, r)
+		used += w
+	}
+	if len(kept) == len([]rune(title)) {
+		return title
+	}
+	for i := len(kept) - 1; i > 0 && len(kept)-i <= titleNear; i-- {
+		if kept[i] == ' ' {
+			kept = kept[:i]
+			break
+		}
+	}
+	return strings.TrimRight(string(kept), " ")
 }
 
 // menuText is the tray menu's first line: the same status and note as the

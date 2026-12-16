@@ -326,7 +326,16 @@ func run() int {
 			return statusText(engine.Status{}, a.AddonNotice())
 		}
 	}
-	status := func() string { return tooltipText(line(), a.UpdateAvailable()) }
+	status := func() string {
+		switch st, ok := host.Status(); {
+		case ok:
+			return tooltipLine(st, a.AddonNotice(), a.UpdateAvailable())
+		case host.Unavailable():
+			return tooltipText(statusUnavailable, a.UpdateAvailable())
+		default:
+			return tooltipLine(engine.Status{}, a.AddonNotice(), a.UpdateAvailable())
+		}
+	}
 	menuStatus := func() string { return menuText(line(), a.UpdateAvailable()) }
 	trayErr := tray.RunWith(iconICO, status, items, tray.Options{MenuStatus: menuStatus, OnReady: func() {
 		if *updated {
