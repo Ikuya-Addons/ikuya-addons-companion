@@ -159,10 +159,10 @@ func TestUpdateSequenceOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.wait()
-	if got := f.order(); got != "Writable,Fetch,Install,Swap,RemoveAll,Quit" {
+	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
 		t.Errorf("order = %s", got)
 	}
-	if got := strings.Join(f.swapArgs, " "); got != "-updated -addon-updated" {
+	if got := strings.Join(f.swapArgs, " "); got != "-updated" {
 		t.Errorf("swap args %q", got)
 	}
 	if len(f.removed) != 1 {
@@ -173,31 +173,10 @@ func TestUpdateSequenceOrder(t *testing.T) {
 	}
 }
 
-func TestUpdateSkipsAddonForDevAndMissingFolder(t *testing.T) {
-	f := newFake()
-	f.addonState = addon.State{Installed: true, Dev: true}
-	a := availableApp(t, f, config.Config{})
-	_ = a.Do("startUpdate", nil)
-	a.wait()
-	if f.count("Install") != 0 || f.quits != 1 {
-		t.Errorf("dev: %s", f.order())
-	}
-
-	f = newFake()
-	f.rootOK = false
-	a = availableApp(t, f, config.Config{})
-	_ = a.Do("startUpdate", nil)
-	a.wait()
-	if f.count("Install") != 0 || f.quits != 1 {
-		t.Errorf("no folder: %s", f.order())
-	}
-}
-
 func TestUpdateFailureLeavesStateFailed(t *testing.T) {
 	for name, set := range map[string]func(*fake){
-		"fetch":   func(f *fake) { f.fetchErr = errors.New("checksum does not match") },
-		"install": func(f *fake) { f.installErr = errors.New("file is locked") },
-		"swap":    func(f *fake) { f.swapErr = errors.New("cannot start new version") },
+		"fetch": func(f *fake) { f.fetchErr = errors.New("checksum does not match") },
+		"swap":  func(f *fake) { f.swapErr = errors.New("cannot start new version") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFake()
@@ -312,7 +291,8 @@ func TestFailedCheckRetriesAfterAnHour(t *testing.T) {
 
 func TestSecondLongActionRefused(t *testing.T) {
 	f := newFake()
-	f.fetchGate = make(chan struct{})
+	f.withAddonAsset()
+	f.assetGate = make(chan struct{})
 	a, _ := newApp(t, f, config.Config{})
 	if err := a.Do("installAddon", nil); err != nil {
 		t.Fatal(err)
@@ -322,7 +302,7 @@ func TestSecondLongActionRefused(t *testing.T) {
 			t.Errorf("%s: %v", act, err)
 		}
 	}
-	close(f.fetchGate)
+	close(f.assetGate)
 	a.wait()
 	if err := a.Do("checkUpdate", nil); err != nil {
 		t.Errorf("refused after the first finished: %v", err)
@@ -332,7 +312,8 @@ func TestSecondLongActionRefused(t *testing.T) {
 
 func TestTickDoesNotBlockOnLongWork(t *testing.T) {
 	f := newFake()
-	f.fetchGate = make(chan struct{})
+	f.withAddonAsset()
+	f.assetGate = make(chan struct{})
 	a, _ := newApp(t, f, config.Config{})
 	_ = a.Do("installAddon", nil)
 	done := make(chan struct{})
@@ -342,7 +323,7 @@ func TestTickDoesNotBlockOnLongWork(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Tick or Snapshot blocked")
 	}
-	close(f.fetchGate)
+	close(f.assetGate)
 	a.wait()
 }
 
@@ -451,42 +432,10 @@ func TestCheckKeepsKnownReleaseAvailable(t *testing.T) {
 	b.wait()
 }
 
-func TestAddonUpdatedThenSwapFailed(t *testing.T) {
-	f := newFake()
-	f.swapErr = errors.New("cannot start new version")
-	a := availableApp(t, f, config.Config{})
-	if a.Snapshot().Addon.State != "missing" {
-		t.Fatal("setup: addon not missing")
-	}
-	f.mu.Lock()
-	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
-	f.mu.Unlock()
-	_ = a.Do("startUpdate", nil)
-	a.wait()
-	s := a.Snapshot()
-	if s.Update.State != "failed" || !strings.HasSuffix(s.Update.Error, ". The addon was already updated.") {
-		t.Errorf("update = %+v", s.Update)
-	}
-	// The fake install leaves the release's addon version behind, which is newer
-	// than this app's own.
-	if s.Addon.State != "newer" {
-		t.Errorf("addon cache not refreshed: %q", s.Addon.State)
-	}
-
-	// A failed install says nothing about the addon.
-	g := newFake()
-	g.installErr = errors.New("file is locked")
-	b := availableApp(t, g, config.Config{})
-	_ = b.Do("startUpdate", nil)
-	b.wait()
-	if e := b.Snapshot().Update.Error; strings.Contains(e, "already updated") {
-		t.Errorf("error = %q", e)
-	}
-}
-
 func TestUpdateToastReplacesToastWithoutAction(t *testing.T) {
 	f := newFake()
 	f.windowOpen = true
+	f.withAddonAsset()
 	f.installErr = errors.New("disk is full")
 	a, _ := newApp(t, f, config.Config{})
 	_ = a.Do("installAddon", nil)
@@ -526,30 +475,6 @@ func TestRetryWhileLinkedStillNeedsConfirm(t *testing.T) {
 	a.wait()
 	if f.quits != 1 {
 		t.Errorf("calls %s", f.order())
-	}
-}
-
-func TestUpdateSwapArgs(t *testing.T) {
-	for name, tc := range map[string]struct {
-		set  func(*fake)
-		want string
-	}{
-		"addon with new files": {func(f *fake) { f.installRes.NewFiles = true }, "-updated -addon-updated -restart-game"},
-		"addon":                {func(f *fake) {}, "-updated -addon-updated"},
-		"dev addon":            {func(f *fake) { f.addonState = addon.State{Installed: true, Dev: true} }, "-updated"},
-		"install says dev":     {func(f *fake) { f.installErr = addon.ErrDevInstall }, "-updated"},
-		"no game folder":       {func(f *fake) { f.rootOK = false }, "-updated"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newFake()
-			tc.set(f)
-			a := availableApp(t, f, config.Config{})
-			_ = a.Do("startUpdate", nil)
-			a.wait()
-			if got := strings.Join(f.swapArgs, " "); got != tc.want {
-				t.Errorf("swap args %q, want %q", got, tc.want)
-			}
-		})
 	}
 }
 
@@ -688,65 +613,6 @@ func TestUpdateAsksForMemoryToBeReturnedAfterTheDownload(t *testing.T) {
 		if got := f.order(); !strings.HasPrefix(got, "Writable,Fetch,Trim") {
 			t.Errorf("fetch error %v: order %s", fetchErr, got)
 		}
-	}
-}
-
-func TestCompanionOnlyUpdateLeavesTheAddonAlone(t *testing.T) {
-	f := newFake()
-	f.latest.AddonVersion = "1.0.0" // the release is 2.0.0; the addon did not change
-	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
-	a := availableApp(t, f, config.Config{})
-	f.reset()
-	if err := a.Do("startUpdate", nil); err != nil {
-		t.Fatal(err)
-	}
-	a.wait()
-	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
-		t.Errorf("order = %s", got)
-	}
-	if !f.fetchSkipAddon {
-		t.Error("the addon archive was downloaded")
-	}
-	if got := strings.Join(f.swapArgs, " "); got != "-updated" {
-		t.Errorf("swap args %q: no addon or restart hint expected", got)
-	}
-}
-
-func TestUpdateWithNewerAddonInstallsIt(t *testing.T) {
-	f := newFake()
-	f.latest.AddonVersion = "1.5.0"
-	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
-	a := availableApp(t, f, config.Config{})
-	f.reset()
-	_ = a.Do("startUpdate", nil)
-	a.wait()
-	if got := f.order(); got != "Writable,Fetch,Install,Swap,RemoveAll,Quit" {
-		t.Errorf("order = %s", got)
-	}
-	if f.fetchSkipAddon {
-		t.Error("the addon archive was skipped")
-	}
-	if got := strings.Join(f.swapArgs, " "); got != "-updated -addon-updated" {
-		t.Errorf("swap args %q", got)
-	}
-}
-
-func TestCompanionOnlyUpdateSkipsCurrentFullPlayer(t *testing.T) {
-	f := newFake()
-	f.withFullAsset()
-	f.latest.AddonVersion = "1.0.0"
-	f.latest.Assets = map[string]string{"WoWify_FullPlayer-1.0.0.zip": "https://example.test/fp.zip"}
-	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
-	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
-	a := availableApp(t, f, config.Config{FullPlayer: true})
-	f.reset()
-	_ = a.Do("startUpdate", nil)
-	a.wait()
-	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
-		t.Errorf("order = %s", got)
-	}
-	if got := strings.Join(f.swapArgs, " "); got != "-updated" {
-		t.Errorf("swap args %q", got)
 	}
 }
 

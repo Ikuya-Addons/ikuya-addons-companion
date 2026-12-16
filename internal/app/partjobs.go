@@ -1,0 +1,311 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/update"
+)
+
+// The three parts are updated by three separate jobs. Each runs behind the one
+// busy gate, touches only its own part and leaves its outcome on its own row.
+
+// Sentences a failed addon job shows: plain words, never a path. The error with
+// the detail goes to the log.
+const (
+	hintLookupFailed    = "The newest release could not be looked up. Try again later."
+	hintAddonFetch      = "The addon could not be downloaded. See the log for the reason."
+	hintAddonFailed     = "The addon could not be installed. See the log for the reason."
+	hintAddonStaging    = "A leftover folder next to the addon is in the way. Delete it, then try again."
+	hintAddonBadArchive = "The addon download was not in the expected form."
+	hintNothingToDo     = "there is nothing to install"
+)
+
+// errNoUpdates is what releaseFor returns in a build that has no release source.
+var errNoUpdates = errors.New(hintNoUpdates)
+
+// startPart is a player's click on a part's button. The companion asks its own
+// question first when going on would close something.
+func (a *App) startPart(p part, confirmed bool) error {
+	switch p {
+	case partCompanion:
+		return a.startUpdate(confirmed)
+	case partAddon, partFull:
+		return a.beginPart(p, true)
+	}
+	return fmt.Errorf("unknown part %q", p)
+}
+
+// beginPart starts the job of an addon part when its row offers one. user says
+// the player asked: only then does an earlier failure stop counting.
+func (a *App) beginPart(p part, user bool) error {
+	if p != partAddon && p != partFull {
+		return fmt.Errorf("unknown part %q", p)
+	}
+	return a.begin(func() error {
+		plan := a.planLocked(p)
+		switch {
+		case plan.disabled != "":
+			return errors.New(plan.disabled)
+		case plan.action == "" && plan.note != "":
+			return errors.New(plan.note)
+		case plan.action == "":
+			return errors.New(hintNothingToDo)
+		}
+		j := a.jobLocked(p)
+		failedFor := j.failedFor
+		if user {
+			failedFor = ""
+		}
+		*j = partJob{state: jobDownloading, failedFor: failedFor}
+		if p == partAddon {
+			a.installHint = ""
+		}
+		return nil
+	}, func(ctx context.Context) {
+		if p == partAddon {
+			a.runAddon(ctx)
+		} else {
+			a.runFull(ctx)
+		}
+	})
+}
+
+// removeFullPlayer takes the Full Player away. The row shows the work as
+// installing: it has no state of its own for removing.
+func (a *App) removeFullPlayer() error {
+	return a.begin(func() error {
+		a.fullJob = partJob{state: jobInstalling, failedFor: a.fullJob.failedFor}
+		return nil
+	}, func(context.Context) { a.disableFullPlayer() })
+}
+
+// releaseFor is the release the jobs work from: the cached one, or the newest
+// one looked up now and then cached.
+func (a *App) releaseFor(ctx context.Context) (update.Release, error) {
+	a.mu.Lock()
+	if a.upd.rel != nil {
+		rel := *a.upd.rel
+		a.mu.Unlock()
+		return rel, nil
+	}
+	a.mu.Unlock()
+	rel, err := a.d.Latest(ctx)
+	if errors.Is(err, update.ErrNotConfigured) {
+		a.mu.Lock()
+		a.upd.state = updUnconfigured
+		a.mu.Unlock()
+		return update.Release{}, errNoUpdates
+	}
+	if err != nil {
+		return update.Release{}, fmt.Errorf("look up the newest release: %w", err)
+	}
+	a.mu.Lock()
+	a.upd.rel = &rel
+	a.mu.Unlock()
+	return rel, nil
+}
+
+// failLookup fails a part whose release could not be found out.
+func (a *App) failLookup(p part, err error) {
+	sentence := hintLookupFailed
+	if errors.Is(err, errNoUpdates) {
+		sentence = hintNoUpdates
+	}
+	a.failPart(p, sentence, err)
+	if p == partAddon && sentence == hintNoUpdates {
+		a.mu.Lock()
+		a.installHint = sentence
+		a.mu.Unlock()
+	}
+}
+
+// failPartLocked marks a part's job failed. a.mu is held.
+func (a *App) failPartLocked(p part, sentence string) {
+	j := a.jobLocked(p)
+	j.state, j.err, j.hint = jobFailed, sentence, ""
+	if a.upd.rel != nil {
+		j.failedFor = a.upd.rel.Version
+	}
+	a.setToastLocked(Toast{Text: sentence}, "", true)
+}
+
+// failPart records a failed job in plain words and logs the reason.
+func (a *App) failPart(p part, sentence string, err error) {
+	a.mu.Lock()
+	a.failPartLocked(p, sentence)
+	a.mu.Unlock()
+	a.d.Log("%s update failed: %v", p, err)
+}
+
+// finishPart records a job that worked: the row is idle again and carries hint.
+func (a *App) finishPart(p part, hint string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	j := a.jobLocked(p)
+	*j = partJob{hint: hint}
+	if p == partAddon && hint != "" {
+		a.installHint = hint
+		a.setToastLocked(Toast{Text: hint}, "", true)
+	}
+}
+
+// setJobState moves a running job on to its next state.
+func (a *App) setJobState(p part, s jobState) {
+	a.mu.Lock()
+	a.jobLocked(p).state = s
+	a.mu.Unlock()
+}
+
+// partProgress records the download progress of a part's job.
+func (a *App) partProgress(p part) update.Progress {
+	return func(done, total int64) {
+		if total > 0 && done > total {
+			done = total
+		}
+		a.mu.Lock()
+		j := a.jobLocked(p)
+		j.done, j.total = done, total
+		a.mu.Unlock()
+	}
+}
+
+// reloadHint says what the player does next after files were put in place.
+func reloadHint(newFiles bool) string {
+	if newFiles {
+		return hintRestart
+	}
+	return hintReload
+}
+
+// addonInstallHint is the plain-words reason an addon install failed.
+func addonInstallHint(err error) string {
+	switch {
+	case errors.Is(err, addon.ErrDevInstall):
+		return hintDev
+	case errors.Is(err, addon.ErrStagingInTheWay):
+		return hintAddonStaging
+	case errors.Is(err, addon.ErrBadArchive):
+		return hintAddonBadArchive
+	}
+	return hintAddonFailed
+}
+
+// runAddon downloads the WoWify addon archive of the release and installs it.
+// It reports whether the install worked.
+func (a *App) runAddon(ctx context.Context) bool {
+	a.d.Log("addon update started")
+	rel, err := a.releaseFor(ctx)
+	if err != nil {
+		a.failLookup(partAddon, err)
+		return false
+	}
+	name, _, ok := rel.AddonAsset()
+	if !ok {
+		a.failPart(partAddon, hintNoAddonAsset, errors.New("the release has no addon archive"))
+		return false
+	}
+	a.mu.Lock()
+	dir := a.addonDir
+	a.mu.Unlock()
+	if dir == "" {
+		a.failPart(partAddon, hintChooseGame, errors.New("no game folder"))
+		return false
+	}
+	tmp, err := a.d.TempDir()
+	if err != nil {
+		a.failPart(partAddon, hintAddonFailed, err)
+		return false
+	}
+	defer func() { _ = a.d.RemoveAll(tmp) }()
+	zip, err := a.d.FetchAsset(ctx, rel, name, tmp, a.partProgress(partAddon))
+	a.trim()
+	if err != nil {
+		a.failPart(partAddon, hintAddonFetch, err)
+		return false
+	}
+	a.setJobState(partAddon, jobInstalling)
+	res, err := a.d.Install(zip, dir)
+	if err != nil {
+		a.failPart(partAddon, addonInstallHint(err), err)
+		return false
+	}
+	a.d.Log("addon %s installed", res.Version)
+	a.refresh()
+	a.finishPart(partAddon, reloadHint(res.NewFiles))
+	return true
+}
+
+// woWifyBehind is the reason the Full Player may not be installed against the
+// WoWify addon that is in place, or "" when the two match. The Full Player runs
+// against the addon of its own release, so any other version blocks it, and the
+// sentence points at the side that has to move.
+func woWifyBehind(wow addon.State, releaseAddon string) string {
+	if releaseAddon == "" || (wow.Installed && wow.Version == releaseAddon) {
+		return ""
+	}
+	if wow.Installed {
+		if cmp, ok := addon.Compare(wow.Version, releaseAddon); ok && cmp > 0 {
+			return hintWoWifyNewer
+		}
+	}
+	return hintWoWifyFirst
+}
+
+// runFull downloads the Full Player archive of the release and installs it,
+// but only against the WoWify addon of that same release. It reports whether
+// the install worked.
+func (a *App) runFull(ctx context.Context) bool {
+	a.d.Log("full player update started")
+	rel, err := a.releaseFor(ctx)
+	if err != nil {
+		a.failLookup(partFull, err)
+		return false
+	}
+	a.refreshWith(false)
+	a.mu.Lock()
+	fdir, fst, wow := a.fullDir, a.fullSt, a.ast
+	a.mu.Unlock()
+	switch {
+	case fdir == "":
+		a.failPart(partFull, hintChooseGame, errors.New("no game folder"))
+		return false
+	case wow.Dev || fst.Dev:
+		a.failPart(partFull, hintFullDev, errors.New("a development install is in place"))
+		return false
+	}
+	if reason := woWifyBehind(wow, rel.AddonVersion); reason != "" {
+		a.failPart(partFull, reason, errors.New("the WoWify addon does not match the release"))
+		return false
+	}
+	name, _, has := rel.FullPlayerAsset()
+	if !has {
+		a.failPart(partFull, hintFullNoAsset, errors.New("the release has no Full Player archive"))
+		return false
+	}
+	tmp, err := a.d.TempDir()
+	if err != nil {
+		a.failPart(partFull, hintFullFailed, err)
+		return false
+	}
+	defer func() { _ = a.d.RemoveAll(tmp) }()
+	zip, err := a.d.FetchAsset(ctx, rel, name, tmp, a.partProgress(partFull))
+	a.trim()
+	if err != nil {
+		a.failPart(partFull, hintFullFetch, err)
+		return false
+	}
+	a.setJobState(partFull, jobInstalling)
+	return a.installFull(fdir, zip)
+}
+
+// saveFullPlayer stores the old Full Player setting. The folder, not the
+// setting, decides what the row shows, so a failed save is only logged.
+func (a *App) saveFullPlayer(on bool) {
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
+		a.d.Log("full player setting not saved: %v", err)
+	}
+}

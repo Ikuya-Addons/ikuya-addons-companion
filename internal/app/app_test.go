@@ -68,6 +68,8 @@ type fake struct {
 	fullRemoveErr  error
 	fullAssetErr   error
 	assetGate      chan struct{} // when set, FetchAsset waits for it to close
+	assetPanic     bool          // FetchAsset panics
+	assetNames     []string      // the archives FetchAsset was asked for, in order
 	fullInstalls   []string
 	fullRemoved    []string
 }
@@ -253,6 +255,13 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		FetchAsset: func(_ context.Context, _ update.Release, name, dir string, _ update.Progress) (string, error) {
 			f.fullCall("FetchAsset")
 			f.rec("FetchAsset")
+			f.mu.Lock()
+			f.assetNames = append(f.assetNames, name)
+			boom := f.assetPanic
+			f.mu.Unlock()
+			if boom {
+				panic("boom")
+			}
 			if f.assetGate != nil {
 				<-f.assetGate
 			}
@@ -448,6 +457,7 @@ func TestInstallAddonHintByNewFiles(t *testing.T) {
 		hint     string
 	}{{false, "Type /reload in game"}, {true, "Restart the game to load the new files"}} {
 		f := newFake()
+		f.withAddonAsset()
 		f.installRes = addon.InstallResult{Version: "2.0.0", NewFiles: tc.newFiles}
 		a, _ := newApp(t, f, config.Config{})
 		if err := a.Do("installAddon", nil); err != nil {
@@ -458,10 +468,10 @@ func TestInstallAddonHintByNewFiles(t *testing.T) {
 		if s.Addon.Hint != tc.hint || s.Toast == nil || s.Toast.Text != tc.hint || s.Toast.Action != "" {
 			t.Errorf("newFiles %v: hint %q toast %+v", tc.newFiles, s.Addon.Hint, s.Toast)
 		}
-		if f.order() != "Latest,Fetch,Install,RemoveAll" {
+		if f.order() != "Latest,FetchAsset,Install,RemoveAll" {
 			t.Errorf("order = %s", f.order())
 		}
-		if len(f.removed) != 1 || f.installs[0] != `T:\tmp\a.zip|`+filepath.Join(f.root, "WoWify") {
+		if len(f.removed) != 1 || f.installs[0] != filepath.Join(`T:\tmp`, "WoWify-2.0.0.zip")+"|"+filepath.Join(f.root, "WoWify") {
 			t.Errorf("removed %v installs %v", f.removed, f.installs)
 		}
 	}
@@ -469,6 +479,7 @@ func TestInstallAddonHintByNewFiles(t *testing.T) {
 
 func TestInstallAddonUsesCachedRelease(t *testing.T) {
 	f := newFake()
+	f.withAddonAsset()
 	a, _ := newApp(t, f, config.Config{})
 	a.Tick()
 	a.wait()
@@ -483,11 +494,12 @@ func TestInstallAddonUsesCachedRelease(t *testing.T) {
 
 func TestInstallAddonFailureToast(t *testing.T) {
 	f := newFake()
+	f.withAddonAsset()
 	f.installErr = errors.New("disk is full")
 	a, _ := newApp(t, f, config.Config{})
 	_ = a.Do("installAddon", nil)
 	a.wait()
-	if s := a.Snapshot(); s.Toast == nil || s.Toast.Text != "Disk is full." {
+	if s := a.Snapshot(); s.Toast == nil || s.Toast.Text != hintAddonFailed {
 		t.Errorf("toast = %+v", s.Toast)
 	}
 	if len(f.removed) != 1 {
@@ -508,8 +520,8 @@ func TestUnconfiguredUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.wait()
-	if s := a.Snapshot(); s.Addon.Hint != "Updates are not set up in this build" || f.count("Fetch") != 0 {
-		t.Errorf("hint %q fetches %d", s.Addon.Hint, f.count("Fetch"))
+	if s := a.Snapshot(); s.Addon.Hint != "Updates are not set up in this build" || f.count("FetchAsset") != 0 {
+		t.Errorf("hint %q fetches %d", s.Addon.Hint, f.count("FetchAsset"))
 	}
 }
 

@@ -48,7 +48,7 @@ func TestPartsAddonRow(t *testing.T) {
 		{name: "installed unreadable version", rootOK: true, state: addon.State{Installed: true, Version: "abc"}, wantStatus: "unknown", wantLatest: "2.0.0", wantVersion: "abc"},
 		{name: "not installed, release without an addon archive", rootOK: true, noArchive: true, wantStatus: "unavailable", wantNote: "This release has no addon", wantLatest: "2.0.0"},
 		{name: "installed, release without an addon archive", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0"}, noArchive: true, wantStatus: "unavailable", wantNote: "This release has no addon", wantLatest: "2.0.0", wantVersion: "1.0.0"},
-		{name: "not installed, no release known",rootOK: true, noRelease: true, wantStatus: "missing", wantAction: "install"},
+		{name: "not installed, no release known", rootOK: true, noRelease: true, wantStatus: "missing", wantAction: "install"},
 		{name: "installed, no release known", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0"}, noRelease: true, wantStatus: "unknown", wantVersion: "1.0.0"},
 	}
 	for _, tt := range tests {

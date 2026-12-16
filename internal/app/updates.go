@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/update"
@@ -59,10 +58,17 @@ func (a *App) begin(pre func() error, fn func(ctx context.Context)) error {
 
 // stoppedLocked puts the update state right after a job panicked: a lookup
 // ends as idle (or available when a newer release is known), a download as
-// failed, and the next check waits an hour.
+// failed, and the next check waits an hour. A job of an addon fails only its
+// own row.
 func (a *App) stoppedLocked(now time.Time) {
 	a.nextCheck = now.Add(retryAfter)
 	text := "Something went wrong."
+	for _, p := range []part{partAddon, partFull} {
+		if j := a.jobLocked(p); j.state == jobDownloading || j.state == jobInstalling {
+			a.failPartLocked(p, text)
+			return
+		}
+	}
 	switch a.upd.state {
 	case updChecking:
 		a.upd.state = updIdle
@@ -301,12 +307,12 @@ func (a *App) beginUpdate(retry bool) error {
 		a.upd.done, a.upd.total, a.upd.err = 0, 0, ""
 		a.upd.needsConfirm = false
 		return nil
-	}, a.runUpdate)
+	}, func(ctx context.Context) { a.runCompanion(ctx) })
 }
 
-func (a *App) failUpdate(state UpdateState, err error, suffix string, cleanup func()) {
+func (a *App) failUpdate(state UpdateState, err error, cleanup func()) {
 	cleanup()
-	text := errText(err) + suffix
+	text := errText(err)
 	a.mu.Lock()
 	a.upd.state, a.upd.err = state, text
 	a.setToastLocked(Toast{Text: text}, "", true)
@@ -314,17 +320,19 @@ func (a *App) failUpdate(state UpdateState, err error, suffix string, cleanup fu
 	a.d.Log("update failed: %v", err)
 }
 
-func (a *App) runUpdate(ctx context.Context) {
+// runCompanion replaces the companion's own program and quits. It reports
+// whether the swap worked, which means the process is about to end. Neither
+// addon is downloaded or installed: each has its own job.
+func (a *App) runCompanion(ctx context.Context) bool {
 	a.mu.Lock()
+	if a.upd.rel == nil {
+		a.mu.Unlock()
+		a.failUpdate(updFailed, errors.New("no release is known"), func() {})
+		return false
+	}
 	rel := *a.upd.rel
-	skipAddon := a.ast.Dev || a.addonDir == ""
-	addonDir := a.addonDir
-	// A companion-only release ships the addons the player already has: no
-	// download, no install and no restart hint for them.
-	addonCurrent := rel.AddonVersion != "" && a.ast.Installed && a.ast.Version == rel.AddonVersion
-	fullCurrent := rel.AddonVersion != "" && a.fullSt.Installed && a.fullSt.Version == rel.AddonVersion
-	rel.SkipAddon = skipAddon || addonCurrent
 	a.mu.Unlock()
+	rel.SkipAddon = true
 	a.d.Log("update to %s started", rel.Version)
 
 	cleanup := func() {}
@@ -333,13 +341,13 @@ func (a *App) runUpdate(ctx context.Context) {
 		if errors.Is(err, update.ErrNotWritable) {
 			state = updNotWritable
 		}
-		a.failUpdate(state, err, "", cleanup)
-		return
+		a.failUpdate(state, err, cleanup)
+		return false
 	}
 	dir, err := a.d.TempDir()
 	if err != nil {
-		a.failUpdate(updFailed, err, "", cleanup)
-		return
+		a.failUpdate(updFailed, err, cleanup)
+		return false
 	}
 	cleanup = func() { _ = a.d.RemoveAll(dir) }
 	defer func() {
@@ -349,57 +357,24 @@ func (a *App) runUpdate(ctx context.Context) {
 		}
 	}()
 
-	exe, zip, err := a.d.Fetch(ctx, rel, dir, a.progress)
+	exe, _, err := a.d.Fetch(ctx, rel, dir, a.progress)
 	a.trim()
 	if err != nil {
-		a.failUpdate(updFailed, err, "", cleanup)
-		return
-	}
-	// The optional Full Player is fetched too, and a failure there never holds
-	// the companion's own update back.
-	fullZip := ""
-	if !skipAddon && !fullCurrent {
-		fullZip = a.fetchFull(ctx, rel, dir)
+		a.failUpdate(updFailed, err, cleanup)
+		return false
 	}
 	a.mu.Lock()
 	a.upd.state = updInstalling
 	a.mu.Unlock()
-	installed, newFiles := false, false
-	if !skipAddon && addonCurrent && fullZip != "" {
-		newFiles = a.installFullIfFetched(fullZip)
-	}
-	if !skipAddon && !addonCurrent {
-		res, err := a.d.Install(zip, addonDir)
-		if err != nil && !errors.Is(err, addon.ErrDevInstall) {
-			a.failUpdate(updFailed, err, "", cleanup)
-			return
-		}
-		installed = err == nil
-		newFiles = installed && res.NewFiles
-		if installed && a.installFullIfFetched(fullZip) {
-			newFiles = true
-		}
-	}
-	// The new process tells the user what to do next.
-	args := []string{"-updated"}
-	if installed {
-		args = append(args, "-addon-updated")
-	}
-	if newFiles {
-		args = append(args, "-restart-game")
-	}
-	if err := a.d.Swap(exe, args); err != nil {
-		suffix := ""
-		if installed {
-			a.refresh()
-			suffix = " The addon was already updated."
-		}
-		a.failUpdate(updFailed, err, suffix, cleanup)
-		return
+	// The new process tells the player what to do next.
+	if err := a.d.Swap(exe, []string{"-updated"}); err != nil {
+		a.failUpdate(updFailed, err, cleanup)
+		return false
 	}
 	a.d.Log("update to %s installed", rel.Version)
 	cleanup() // Swap moved the new program out of the folder
 	a.d.Quit()
+	return true
 }
 
 // progress records download progress; done never exceeds a known total.
@@ -409,89 +384,5 @@ func (a *App) progress(done, total int64) {
 	}
 	a.mu.Lock()
 	a.upd.done, a.upd.total = done, total
-	a.mu.Unlock()
-}
-
-func (a *App) installAddon() error {
-	a.mu.Lock()
-	dir, dev := a.addonDir, a.ast.Dev
-	a.mu.Unlock()
-	if dir == "" {
-		return errors.New(hintChooseGame)
-	}
-	if dev {
-		return errors.New(hintDev)
-	}
-	return a.begin(func() error {
-		a.installHint = ""
-		return nil
-	}, a.runInstallAddon)
-}
-
-func (a *App) runInstallAddon(ctx context.Context) {
-	fail := func(err error) {
-		a.mu.Lock()
-		a.setToastLocked(Toast{Text: errText(err)}, "", true)
-		a.mu.Unlock()
-		a.d.Log("addon install failed: %v", err)
-	}
-
-	a.mu.Lock()
-	var rel update.Release
-	have := a.upd.rel != nil
-	if have {
-		rel = *a.upd.rel
-	}
-	dir := a.addonDir
-	a.mu.Unlock()
-
-	if !have {
-		var err error
-		rel, err = a.d.Latest(ctx)
-		if errors.Is(err, update.ErrNotConfigured) {
-			a.mu.Lock()
-			a.upd.state = updUnconfigured
-			a.installHint = hintNoUpdates
-			a.setToastLocked(Toast{Text: hintNoUpdates}, "", true)
-			a.mu.Unlock()
-			return
-		}
-		if err != nil {
-			fail(err)
-			return
-		}
-		a.mu.Lock()
-		a.upd.rel = &rel
-		a.mu.Unlock()
-	}
-
-	tmp, err := a.d.TempDir()
-	if err != nil {
-		fail(err)
-		return
-	}
-	defer func() { _ = a.d.RemoveAll(tmp) }()
-	_, zip, err := a.d.Fetch(ctx, rel, tmp, func(int64, int64) {})
-	a.trim()
-	if err != nil {
-		fail(err)
-		return
-	}
-	res, err := a.d.Install(zip, dir)
-	if err != nil {
-		fail(err)
-		return
-	}
-	a.d.Log("addon %s installed", res.Version)
-	// The Full Player rides along when it is on; its failure is its own.
-	fullNew := a.installFullIfFetched(a.fetchFull(ctx, rel, tmp))
-	a.refresh()
-	hint := hintReload
-	if res.NewFiles || fullNew {
-		hint = hintRestart
-	}
-	a.mu.Lock()
-	a.installHint = hint
-	a.setToastLocked(Toast{Text: hint}, "", true)
 	a.mu.Unlock()
 }

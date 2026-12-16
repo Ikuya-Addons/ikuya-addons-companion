@@ -188,14 +188,8 @@ func (a *App) judgeFullLocked() (string, partPlan) {
 		}
 	}
 	// The Full Player runs against the WoWify addon of the same release.
-	if plan.action != "" && rel != nil && rel.AddonVersion != "" &&
-		(!a.ast.Installed || a.ast.Version != rel.AddonVersion) {
-		plan.disabled = hintWoWifyFirst
-		if a.ast.Installed {
-			if cmp, ok := addon.Compare(a.ast.Version, rel.AddonVersion); ok && cmp > 0 {
-				plan.disabled = hintWoWifyNewer
-			}
-		}
+	if plan.action != "" && rel != nil {
+		plan.disabled = woWifyBehind(a.ast, rel.AddonVersion)
 	}
 	return status, plan
 }

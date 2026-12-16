@@ -216,7 +216,6 @@ type App struct {
 	// build has the Full Player and a game folder is known.
 	fullDir string
 	fullSt  addon.State
-	fp      fullPlayerState
 	// The jobs of the two addons, shown on their rows; the companion's row reads
 	// upd.
 	addonJob, fullJob partJob
@@ -450,9 +449,6 @@ func (a *App) Snapshot() Snapshot {
 	s.Settings.Notifications = cfg.Notifications()
 	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
 	s.Settings.FullPlayer = cfg.FullPlayer
-	if a.fp.running {
-		s.Settings.FullPlayer = a.fp.want
-	}
 	s.FullPlayer = a.fullPlayerViewLocked(cfg)
 	s.Parts = a.partsLocked(cfg)
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
@@ -569,7 +565,19 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 	case "pickFolder":
 		return a.pickFolder()
 	case "installAddon":
-		return a.installAddon()
+		return a.startPart(partAddon, false)
+	case "updatePart":
+		var name string
+		if err := json.Unmarshal(arg, &name); err != nil {
+			return errors.New("updatePart needs a part name")
+		}
+		switch p := part(name); p {
+		case partCompanion, partAddon, partFull:
+			return a.startPart(p, false)
+		}
+		return fmt.Errorf("unknown part %q", name)
+	case "removeFullPlayer":
+		return a.removeFullPlayer()
 	case "setMusicApp":
 		var v string
 		if err := json.Unmarshal(arg, &v); err != nil {

@@ -1149,14 +1149,14 @@
       case 'unconfigured': lead = 'Updates are not set up in this build'; break;
       case 'idle': lead = 'You have the latest version'; break;
       case 'checking': lead = 'Checking for updates'; break;
-      case 'available': lead = 'You have ' + s.version + '. This updates the companion and the addon together.'; line = 'Afterwards, type /reload in game.'; break;
+      case 'available': lead = 'You have ' + s.version + '. This updates the companion.'; line = 'Afterwards, type /reload in game.'; break;
       case 'downloading':
-        lead = 'You have ' + s.version + '. This updates the companion and the addon together.';
+        lead = 'You have ' + s.version + '. This updates the companion.';
         line = u.total > 0
           ? 'Downloading, ' + megabytes(u.done) + ' of ' + megabytes(u.total) + ' MB. Afterwards, type /reload in game.'
           : 'Downloading. Afterwards, type /reload in game.';
         break;
-      case 'installing': lead = 'You have ' + s.version + '. This updates the companion and the addon together.'; line = 'Installing. WoWify restarts when this is done.'; break;
+      case 'installing': lead = 'You have ' + s.version + '. This updates the companion.'; line = 'Installing. WoWify restarts when this is done.'; break;
       case 'failed': lead = hasVersion ? 'The update did not finish' : 'WoWify could not check for updates'; line = u.error || ''; break;
       case 'notWritable':
         lead = 'WoWify cannot change its own folder, so it cannot update itself.';
