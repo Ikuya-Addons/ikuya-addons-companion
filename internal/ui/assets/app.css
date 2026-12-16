@@ -279,6 +279,10 @@ select:hover { border-color: var(--soft); }
 ul.notes { margin: 0 0 12px; padding-left: 17px; max-height: 11em; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; overflow-wrap: anywhere; }
 ul.notes li { margin: 3px 0; }
 ul.notes li::marker { color: var(--arcane); }
+ul.notes li.head, ul.notes li.plain { list-style: none; margin-left: -17px; }
+ul.notes li.head { margin-top: 10px; font-weight: 600; }
+ul.notes li.head:first-child { margin-top: 0; }
+ul.notes li.plain { color: var(--soft); font-size: 12.5px; }
 .confirm { margin: 0 0 8px; font-weight: 600; animation: page-in .28s var(--out) both; }
 .meter { height: 3px; border-radius: 2px; background: var(--rule); margin: 6px 0 7px; overflow: hidden; animation: page-in .28s var(--out) both; }
 .meter i { display: block; width: 100%; height: 100%; border-radius: 2px; background: var(--arcane); transform-origin: left center;

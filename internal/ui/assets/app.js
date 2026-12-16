@@ -56,7 +56,7 @@
       toast: null
     };
   }
-  var notes = 'Seeking answers in under half a second\nOutlines stay sharp at every player size\nFinds the game on more installs';
+  var notes = 'Addon version: 0.2.0\n\n## Addon\n\n- Seeking answers in under half a second\n- Outlines stay sharp at every player size\n\n## Companion\n\n- Finds the game on more installs';
   var fakeId = '0123456789abcdef0123456789abcdef'; // a made-up value for the fixtures
   var releaseUrl = 'https://github.com/example/wowify/releases/tag/v0.2.0';
 
@@ -1162,7 +1162,8 @@
     setText($('upd-lead'), lead);
     setText($('upd-line'), line);
 
-    // Notes are plain text, one line each; a leading list marker is dropped.
+    // Notes come as the release's Markdown. A "## Title" line is a small heading, a
+    // "- " line a bullet, any other line plain text; the marks themselves are dropped.
     var list = $('upd-notes');
     var showNotes = hasVersion && u.notes && (state === 'available' || state === 'downloading' || state === 'installing' || state === 'failed' || state === 'notWritable');
     show(list, !!showNotes);
@@ -1172,9 +1173,13 @@
       list.textContent = '';
       var lines = key.split(/\r?\n/);
       for (var i = 0; i < lines.length; i++) {
-        var t = lines[i].replace(/^\s*[-*]\s+/, '').trim();
+        var raw = lines[i].trim();
+        if (!raw) { continue; }
+        var kind = /^#+\s/.test(raw) ? 'head' : (/^[-*]\s+/.test(raw) ? '' : 'plain');
+        var t = raw.replace(/^#+\s+/, '').replace(/^[-*]\s+/, '').replace(/\*\*|__|`/g, '').trim();
         if (!t) { continue; }
         var li = document.createElement('li');
+        if (kind) { li.className = kind; }
         li.textContent = t;
         list.appendChild(li);
       }
