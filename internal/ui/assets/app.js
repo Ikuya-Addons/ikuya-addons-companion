@@ -535,9 +535,12 @@
       line = own && d.error ? d.error : (directLines[d.state] || '');
     }
     setText($('direct-line'), line);
+    // Something the player has to act on reads as that, not as a status.
+    var stuck = d.state === 'failed' || d.state === 'unsupported';
+    $('direct-line').classList.toggle('strong', stuck);
     var act = $('direct-reopen');
-    show(act, !directAsk && (d.state === 'needsReopen' || d.state === 'failed'));
-    setText(act, d.state === 'failed' ? 'Try again' : 'Reopen Spotify');
+    show(act, !directAsk && (d.state === 'needsReopen' || stuck));
+    setText(act, stuck ? 'Try again' : 'Reopen Spotify');
     show($('direct-off'), !directAsk);
     show($('direct-auto-set'), on && d.state !== 'unsupported');
     $('set-direct-auto').checked = !!d.autoReopen;

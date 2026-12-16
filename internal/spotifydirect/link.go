@@ -322,12 +322,12 @@ func (l *Link) Open(ctx context.Context) error {
 	l.teardown(ctx, true)
 	exe, ok := l.o.Exe()
 	if !ok {
-		reason := MsgNotFound
+		reason, why := MsgNotFound, "no Spotify desktop app found"
 		if l.storeBuild() {
-			reason = MsgStoreBuild
+			reason, why = MsgStoreBuild, "Spotify is the Microsoft Store version"
 		}
 		l.set(StateUnsupported, reason)
-		l.o.Logf("spotify: direct connection failed: unsupported")
+		l.o.Logf("spotify: direct connection failed: unsupported (%s)", why)
 		return errUnsupported
 	}
 	l.set(StateStarting, "")
