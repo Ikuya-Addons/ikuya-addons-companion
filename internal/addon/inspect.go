@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-const versionKey = "## Version:"
-
 // State describes the addon folder as found on disk.
 type State struct {
 	// Installed is true when the folder exists and contains the package's manifest.
