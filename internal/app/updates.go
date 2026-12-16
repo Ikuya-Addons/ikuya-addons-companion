@@ -121,10 +121,12 @@ func (a *App) Tick() {
 		a.upd.needsConfirm = false
 	}
 	doCheck := !a.busy && !now.Before(a.nextCheck)
-	doAuto := cfg.AutoUpdate && !a.busy && a.upd.state == updAvailable && st.Phase == engine.Asleep
+	due := a.autoPartLocked(cfg, st)
+	doAuto := due == partCompanion
 	doDirect, waitPlaying := a.directTickLocked(now, cfg, directState)
-	// Installing closes Spotify, so the automatic update waits until nothing is
-	// playing. The answer may take a moment, so a worker asks.
+	// Installing closes Spotify, so the companion's automatic update waits until
+	// nothing is playing. The answer may take a moment, so a worker asks. The
+	// addons do not touch Spotify and do not wait.
 	askPlaying := doAuto && waitPlaying && !a.autoPlayCheck
 	if doAuto && waitPlaying {
 		doAuto = false
@@ -170,12 +172,55 @@ func (a *App) Tick() {
 		})
 	}
 	switch {
+	case due == partAddon || due == partFull:
+		_ = a.beginPart(due, false)
 	case doAuto:
 		_ = a.beginUpdate(false)
 	case doCheck:
 		_ = a.startCheck(false)
 	}
 	a.cliTick(cfg, now)
+}
+
+// autoPartLocked is the part whose automatic update is due now, or "" when none
+// is. Only the first in runOrder is named: the next one waits for a later tick.
+// A part is due when its own switch is on, no job runs, the game is closed and
+// its row offers an action that is not greyed. A part whose job failed for the
+// cached release is not due again until another release is cached or the player
+// clicks its button. The Full Player is only ever updated, never installed.
+// a.mu is held.
+func (a *App) autoPartLocked(cfg config.Config, st engine.Status) part {
+	if a.busy {
+		return ""
+	}
+	for _, p := range runOrder {
+		switch p {
+		case partCompanion:
+			if cfg.AutoUpdate && a.upd.state == updAvailable && st.Phase == engine.Asleep {
+				return p
+			}
+		case partAddon, partFull:
+			if a.addonDueLocked(p, cfg, st) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// addonDueLocked reports whether an addon part's automatic update is due. a.mu
+// is held.
+func (a *App) addonDueLocked(p part, cfg config.Config, st engine.Status) bool {
+	on := cfg.AutoUpdateAddon
+	if p == partFull {
+		on = cfg.AutoUpdateFullPlayer && a.fullSt.Installed
+	}
+	rel := a.upd.rel
+	if !on || rel == nil || st.Phase != engine.Asleep || a.jobLocked(p).failedFor == rel.Version {
+		return false
+	}
+	plan := a.planLocked(p)
+	return plan.action != "" && plan.disabled == ""
 }
 
 // trim says a download is over, so its memory can be returned to the system.

@@ -623,6 +623,27 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		}
 		_, err := a.d.Store.Update(func(c *config.Config) { c.AutoUpdate = on })
 		return err
+	case "setPartAutoUpdate":
+		var req struct {
+			Part string `json:"part"`
+			On   bool   `json:"on"`
+		}
+		if err := json.Unmarshal(arg, &req); err != nil {
+			return errors.New("setPartAutoUpdate needs a part and true or false")
+		}
+		var set func(*config.Config)
+		switch part(req.Part) {
+		case partCompanion:
+			set = func(c *config.Config) { c.AutoUpdate = req.On }
+		case partAddon:
+			set = func(c *config.Config) { c.AutoUpdateAddon = req.On }
+		case partFull:
+			set = func(c *config.Config) { c.AutoUpdateFullPlayer = req.On }
+		default:
+			return fmt.Errorf("unknown part %q", req.Part)
+		}
+		_, err := a.d.Store.Update(set)
+		return err
 	case "setOnlineLyrics":
 		var on bool
 		if err := json.Unmarshal(arg, &on); err != nil {
