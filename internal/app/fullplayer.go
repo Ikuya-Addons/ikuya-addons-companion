@@ -164,6 +164,6 @@ func (a *App) installFull(dir, zip string) bool {
 	a.d.Log("full player %s installed", res.Version)
 	a.saveFullPlayer(true)
 	a.refreshWith(false)
-	a.finishPart(partFull, reloadHint(res.NewFiles))
+	a.finishInstall(partFull, reloadHint(res.NewFiles))
 	return true
 }

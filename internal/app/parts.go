@@ -41,6 +41,7 @@ type partJob struct {
 	done, total int64
 	err, hint   string
 	failedFor   string
+	removing    bool // the Full Player's removal, which is not an update
 }
 
 // jobLocked returns the job of an addon part, or nil for the companion.

@@ -73,6 +73,10 @@ type fake struct {
 	assetNames     []string      // the archives FetchAsset was asked for, in order
 	fullInstalls   []string
 	fullRemoved    []string
+
+	// installNoEffect makes Install succeed without changing what Inspect reads,
+	// as when something else puts the old files back.
+	installNoEffect bool
 }
 
 // fullCall records a Full Player dependency being used and fails the test when
@@ -163,7 +167,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			}
 			f.mu.Lock()
 			f.installs = append(f.installs, zip+"|"+dir)
-			if f.installErr == nil {
+			if f.installErr == nil && !f.installNoEffect {
 				f.addonState = addon.State{Installed: true, Version: f.latest.AddonVersion}
 			}
 			f.mu.Unlock()

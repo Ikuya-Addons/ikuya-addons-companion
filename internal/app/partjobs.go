@@ -79,7 +79,7 @@ func (a *App) beginPart(p part, user bool) error {
 // whatever an earlier failed install held back.
 func (a *App) removeFullPlayer() error {
 	return a.begin(func() error {
-		a.fullJob = partJob{state: jobInstalling}
+		a.fullJob = partJob{state: jobInstalling, removing: true}
 		return nil
 	}, func(context.Context) { a.disableFullPlayer() })
 }
@@ -152,10 +152,28 @@ func (a *App) failRemoval(sentence string, err error) {
 	a.d.Log("full player removal failed: %v", err)
 }
 
+// finishInstall records an install that worked. When the row still offers an
+// action afterwards (the version read back is behind the release, or cannot be
+// read), the part counts as failed for this release: Tick does not try again
+// until a newer release or a click.
+func (a *App) finishInstall(p part, hint string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.finishPartLocked(p, hint)
+	if a.upd.rel != nil && a.planLocked(p).action != "" {
+		a.jobLocked(p).failedFor = a.upd.rel.Version
+	}
+}
+
 // finishPart records a job that worked: the row is idle again and carries hint.
 func (a *App) finishPart(p part, hint string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.finishPartLocked(p, hint)
+}
+
+// finishPartLocked is finishPart with a.mu held.
+func (a *App) finishPartLocked(p part, hint string) {
 	j := a.jobLocked(p)
 	*j = partJob{hint: hint}
 	if p == partAddon && hint != "" {
@@ -246,7 +264,7 @@ func (a *App) runAddon(ctx context.Context) bool {
 	}
 	a.d.Log("addon %s installed", res.Version)
 	a.refresh()
-	a.finishPart(partAddon, reloadHint(res.NewFiles))
+	a.finishInstall(partAddon, reloadHint(res.NewFiles))
 	return true
 }
 

@@ -66,6 +66,9 @@ func (a *App) stoppedLocked(now time.Time) {
 	for _, p := range []part{partAddon, partFull} {
 		if j := a.jobLocked(p); j.state == jobDownloading || j.state == jobInstalling {
 			a.failPartLocked(p, text)
+			if j.removing {
+				j.failedFor = "" // a removal is not an update that failed
+			}
 			return
 		}
 	}

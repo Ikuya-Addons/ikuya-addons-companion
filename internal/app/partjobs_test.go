@@ -140,6 +140,9 @@ func TestAddonUpdateShowsInstallingWhileInstallRuns(t *testing.T) {
 	f.withAddonAsset()
 	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 	f.installGate = make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(f.installGate) }) }
+	t.Cleanup(release)
 	a := availableApp(t, f, config.Config{})
 	if err := a.Do("updatePart", raw("addon")); err != nil {
 		t.Fatal(err)
@@ -148,7 +151,7 @@ func TestAddonUpdateShowsInstallingWhileInstallRuns(t *testing.T) {
 	if j := a.Snapshot().Parts.Addon.Job; j != "installing" {
 		t.Errorf("job = %q while the install waits", j)
 	}
-	close(f.installGate)
+	release()
 	a.wait()
 	if j := a.Snapshot().Parts.Addon.Job; j != "" {
 		t.Errorf("job = %q after the install", j)

@@ -107,6 +107,10 @@ func TestNoSwitchNeverFetchesAnything(t *testing.T) {
 	// So does an app object that is built again over the same files.
 	d := f.deps(t, config.Config{})
 	b := New(d)
+	autoTicks(b, 2) // the new object checks and learns the release
+	if row := b.Snapshot().Parts.Addon; row.Action != "update" || row.Latest != "2.0.0" {
+		t.Fatalf("setup: the rebuilt app does not know the release: %+v", row)
+	}
 	autoTicks(b, 10)
 	check(t, f)
 }
@@ -286,8 +290,8 @@ func TestSetPartAutoUpdateSavesEachKey(t *testing.T) {
 	}
 	for name, read := range get {
 		t.Run(name, func(t *testing.T) {
-			a, store := newApp(t, newFake(), config.Config{})
-			for _, on := range []bool{true, false} {
+			a, store := newApp(t, newFake(), config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+			for _, on := range []bool{false, true} {
 				if err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": name, "on": on})); err != nil {
 					t.Fatal(err)
 				}
@@ -296,7 +300,7 @@ func TestSetPartAutoUpdateSavesEachKey(t *testing.T) {
 					t.Errorf("on=%v: saved %+v", on, cfg)
 				}
 				for other, readOther := range get {
-					if other != name && readOther(cfg) {
+					if other != name && !readOther(cfg) {
 						t.Errorf("on=%v: %s switched too", on, other)
 					}
 				}
@@ -322,4 +326,57 @@ func TestSetPartAutoUpdateSavesEachKey(t *testing.T) {
 			t.Errorf("no argument: err = %v", err)
 		}
 	})
+}
+
+func TestAnInstallThatChangesNothingIsNotTriedAgainEverySecond(t *testing.T) {
+	f := autoFake()
+	f.installNoEffect = true
+	a, _ := newApp(t, f, config.Config{AutoUpdateAddon: true})
+	autoTicks(a, 12)
+	if n := f.count("Install"); n != 1 {
+		t.Fatalf("installs = %d, want 1: %s", n, f.order())
+	}
+
+	// A newer release is a new chance, and a click is one at once.
+	f.mu.Lock()
+	f.latest.Version, f.latest.AddonVersion = "2.1.0", "2.1.0"
+	f.withAddonAsset()
+	f.mu.Unlock()
+	if err := a.Do("checkUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	autoTicks(a, 6)
+	if n := f.count("Install"); n != 2 {
+		t.Errorf("installs = %d after a newer release, want 2: %s", n, f.order())
+	}
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatalf("the click was refused: %v", err)
+	}
+	a.wait()
+	if n := f.count("Install"); n != 3 {
+		t.Errorf("installs = %d after a click, want 3: %s", n, f.order())
+	}
+}
+
+func TestAFullPlayerRemovalThatPanicsDoesNotHoldBackItsUpdate(t *testing.T) {
+	f := autoFake()
+	d := f.deps(t, config.Config{})
+	d.RemoveFull = func(string) error { panic("boom") }
+	a := New(d)
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if err := a.Do("removeFullPlayer", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if row := a.Snapshot().Parts.Full; row.Job != "failed" {
+		t.Fatalf("setup: full row = %+v", row)
+	}
+	a.mu.Lock()
+	failedFor := a.fullJob.failedFor
+	a.mu.Unlock()
+	if failedFor != "" {
+		t.Errorf("failedFor = %q: a removal is not a failed update", failedFor)
+	}
 }
