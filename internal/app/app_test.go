@@ -30,6 +30,7 @@ type fake struct {
 	addonState  addon.State
 	installRes  addon.InstallResult
 	installErr  error
+	installGate chan struct{} // when set, Install waits for it to close
 	latest      update.Release
 	latestErr   error
 	tempErr     error
@@ -157,6 +158,9 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		},
 		Install: func(zip, dir string) (addon.InstallResult, error) {
 			f.rec("Install")
+			if f.installGate != nil {
+				<-f.installGate
+			}
 			f.mu.Lock()
 			f.installs = append(f.installs, zip+"|"+dir)
 			if f.installErr == nil {

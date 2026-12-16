@@ -110,7 +110,7 @@ func (a *App) disableFullPlayer() {
 	hint, sentence, err := a.removeFullFolder()
 	a.refreshWith(false)
 	if sentence != "" {
-		a.failPart(partFull, sentence, err)
+		a.failRemoval(sentence, err)
 		return
 	}
 	a.saveFullPlayer(false)

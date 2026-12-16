@@ -75,10 +75,11 @@ func (a *App) beginPart(p part, user bool) error {
 }
 
 // removeFullPlayer takes the Full Player away. The row shows the work as
-// installing: it has no state of its own for removing.
+// installing: it has no state of its own for removing. A click on Remove ends
+// whatever an earlier failed install held back.
 func (a *App) removeFullPlayer() error {
 	return a.begin(func() error {
-		a.fullJob = partJob{state: jobInstalling, failedFor: a.fullJob.failedFor}
+		a.fullJob = partJob{state: jobInstalling}
 		return nil
 	}, func(context.Context) { a.disableFullPlayer() })
 }
@@ -139,6 +140,16 @@ func (a *App) failPart(p part, sentence string, err error) {
 	a.failPartLocked(p, sentence)
 	a.mu.Unlock()
 	a.d.Log("%s update failed: %v", p, err)
+}
+
+// failRemoval records a Full Player removal that did not work. It is not a
+// failed update, so it holds nothing back for the release.
+func (a *App) failRemoval(sentence string, err error) {
+	a.mu.Lock()
+	a.failPartLocked(partFull, sentence)
+	a.fullJob.failedFor = ""
+	a.mu.Unlock()
+	a.d.Log("full player removal failed: %v", err)
 }
 
 // finishPart records a job that worked: the row is idle again and carries hint.

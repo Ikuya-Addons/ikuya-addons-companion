@@ -2,9 +2,11 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,6 +132,26 @@ func TestAddonUpdateFetchesOnlyItsArchive(t *testing.T) {
 				t.Errorf("another row changed:\n%+v\n%+v", before, after.Parts)
 			}
 		})
+	}
+}
+
+func TestAddonUpdateShowsInstallingWhileInstallRuns(t *testing.T) {
+	f := newFake()
+	f.withAddonAsset()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.installGate = make(chan struct{})
+	a := availableApp(t, f, config.Config{})
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	waitForCall(t, f, "Install")
+	if j := a.Snapshot().Parts.Addon.Job; j != "installing" {
+		t.Errorf("job = %q while the install waits", j)
+	}
+	close(f.installGate)
+	a.wait()
+	if j := a.Snapshot().Parts.Addon.Job; j != "" {
+		t.Errorf("job = %q after the install", j)
 	}
 }
 
@@ -508,6 +530,53 @@ func TestFullPlayerRemove(t *testing.T) {
 				t.Error("the note shows a path")
 			}
 		})
+	}
+}
+
+func TestFailedFullPlayerRemovalIsNotAFailedUpdate(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	f.fullRemoveErr = errors.New(`remove C:\secret: in use`)
+	d := f.deps(t, config.Config{FullPlayer: true})
+	var logMu sync.Mutex
+	var lines []string
+	d.Log = func(format string, args ...any) {
+		logMu.Lock()
+		lines = append(lines, fmt.Sprintf(format, args...))
+		logMu.Unlock()
+	}
+	a := New(d)
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	// An earlier failed install of the same release is on the row.
+	a.mu.Lock()
+	a.fullJob.failedFor = "2.0.0"
+	a.mu.Unlock()
+	if err := a.Do("removeFullPlayer", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if row := a.Snapshot().Parts.Full; row.Job != "failed" || row.Note != hintFullRemoveFailed {
+		t.Fatalf("full row = %+v", row)
+	}
+	a.mu.Lock()
+	failedFor := a.fullJob.failedFor
+	a.mu.Unlock()
+	if failedFor != "" {
+		t.Errorf("failedFor = %q: a failed removal is not a failed update", failedFor)
+	}
+	logMu.Lock()
+	defer logMu.Unlock()
+	var got string
+	for _, l := range lines {
+		if strings.Contains(l, "failed") {
+			got = l
+		}
+	}
+	if !strings.Contains(got, "removal") || strings.Contains(got, "update") {
+		t.Errorf("log line = %q, want one that says removal", got)
 	}
 }
 
