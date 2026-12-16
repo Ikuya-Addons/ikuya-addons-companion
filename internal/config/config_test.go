@@ -286,14 +286,17 @@ func TestMigrateAutoUpdate(t *testing.T) {
 		file    string // empty: no file
 		on      bool   // Config.AutoUpdate as loaded
 		changed bool
+		failed  bool // the file could not be read as settings
 	}{
-		{"old switch on, no part keys", `{"autoUpdate":true}`, true, true},
-		{"addon key present", `{"autoUpdate":true,"autoUpdateAddon":false}`, true, false},
-		{"full player key present", `{"autoUpdate":true,"autoUpdateFullPlayer":false}`, true, false},
-		{"both keys present", `{"autoUpdate":true,"autoUpdateAddon":false,"autoUpdateFullPlayer":false}`, true, false},
-		{"old switch off", `{"autoUpdate":false}`, false, false},
-		{"byte order mark", "\xEF\xBB\xBF" + `{"autoUpdate":true}`, true, true},
-		{"no file", "", true, false},
+		{"old switch on, no part keys", `{"autoUpdate":true}`, true, true, false},
+		{"addon key present", `{"autoUpdate":true,"autoUpdateAddon":false}`, true, false, false},
+		{"full player key present", `{"autoUpdate":true,"autoUpdateFullPlayer":false}`, true, false, false},
+		{"both keys present", `{"autoUpdate":true,"autoUpdateAddon":false,"autoUpdateFullPlayer":false}`, true, false, false},
+		{"old switch off", `{"autoUpdate":false}`, false, false, false},
+		{"byte order mark", "\xEF\xBB\xBF" + `{"autoUpdate":true}`, true, true, false},
+		{"no file", "", true, false, false},
+		{"malformed file", `{"autoUpdate":tru`, true, false, true},
+		{"not an object", `[1,2]`, true, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -302,7 +305,10 @@ func TestMigrateAutoUpdate(t *testing.T) {
 				write(t, p, []byte(tt.file))
 			}
 			in := Config{AutoUpdate: tt.on}
-			got, changed := MigrateAutoUpdate(p, in)
+			got, changed, err := MigrateAutoUpdate(p, in)
+			if (err != nil) != tt.failed {
+				t.Fatalf("err = %v, want failure %v", err, tt.failed)
+			}
 			if changed != tt.changed {
 				t.Fatalf("changed = %v, want %v", changed, tt.changed)
 			}
@@ -325,7 +331,7 @@ func TestMigrateAutoUpdateRunsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := NewStore(p, c)
-	next, changed := MigrateAutoUpdate(p, st.Get())
+	next, changed, _ := MigrateAutoUpdate(p, st.Get())
 	if !changed {
 		t.Fatal("first run did not migrate")
 	}
@@ -334,7 +340,18 @@ func TestMigrateAutoUpdateRunsOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, changed := MigrateAutoUpdate(p, st.Get()); changed {
+	if _, changed, _ := MigrateAutoUpdate(p, st.Get()); changed {
 		t.Fatal("second run migrated again")
+	}
+}
+
+// A file that cannot be read for a reason other than being absent migrates
+// nothing, and says why.
+func TestMigrateAutoUpdateUnreadableFileMigratesNothing(t *testing.T) {
+	p := t.TempDir() // a folder where the file should be: reading it fails, and not as "missing"
+	in := Config{AutoUpdate: true}
+	got, changed, err := MigrateAutoUpdate(p, in)
+	if err == nil || changed || got != in {
+		t.Fatalf("got %+v changed %v err %v", got, changed, err)
 	}
 }

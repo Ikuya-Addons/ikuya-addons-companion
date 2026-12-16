@@ -380,3 +380,25 @@ func TestAFullPlayerRemovalThatPanicsDoesNotHoldBackItsUpdate(t *testing.T) {
 		t.Errorf("failedFor = %q: a removal is not a failed update", failedFor)
 	}
 }
+
+// A request that does not say on or off is refused: it must not switch anything
+// off by leaving a field out.
+func TestSettingAPartSwitchNeedsAValue(t *testing.T) {
+	f := autoFake()
+	a, store := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+	for _, part := range []string{"companion", "addon", "full"} {
+		err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": part}))
+		if err == nil {
+			t.Errorf("%s: a request without a value was accepted", part)
+		}
+	}
+	if c := store.Get(); !c.AutoUpdate || !c.AutoUpdateAddon || !c.AutoUpdateFullPlayer {
+		t.Errorf("a switch changed: %+v", c)
+	}
+	if err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": "addon", "on": false})); err != nil {
+		t.Fatal(err)
+	}
+	if store.Get().AutoUpdateAddon {
+		t.Error("an explicit false was not saved")
+	}
+}

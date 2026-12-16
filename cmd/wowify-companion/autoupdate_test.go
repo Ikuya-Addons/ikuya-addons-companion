@@ -68,3 +68,16 @@ func TestMigrateAutoUpdateLogsAFailedSaveAndChangesNothing(t *testing.T) {
 		t.Fatalf("store changed after a failed save: %+v", got)
 	}
 }
+
+func TestMigrateAutoUpdateLogsAnUnreadableFileOnceAndChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	st := config.NewStore(filepath.Join(dir, "config.json"), config.Config{AutoUpdate: true})
+	logs := 0
+	migrateAutoUpdate(st, dir, func(string, ...any) { logs++ }) // a folder, not a file
+	if logs != 1 {
+		t.Fatalf("logged %d lines, want 1", logs)
+	}
+	if got := st.Get(); got.AutoUpdateAddon || got.AutoUpdateFullPlayer {
+		t.Fatalf("store changed: %+v", got)
+	}
+}

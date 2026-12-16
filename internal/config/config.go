@@ -139,28 +139,31 @@ func MigrateMode(c Config, signedIn bool) string {
 // part its two new switches, once: when AutoUpdate is on and the file at path has
 // neither autoUpdateAddon nor autoUpdateFullPlayer as a key, both parts come on
 // and the second result is true. Any key present means the player has chosen.
-// A missing file changes nothing; an unreadable or non-object file has no keys.
-// A leading BOM is ignored.
-func MigrateAutoUpdate(path string, c Config) (Config, bool) {
+// A missing file changes nothing. A file that cannot be read, or is not a JSON
+// object, changes nothing either, and the error says why: what the player chose
+// is not known, so the switches stay off. A leading BOM is ignored.
+func MigrateAutoUpdate(path string, c Config) (Config, bool, error) {
 	if !c.AutoUpdate || path == "" {
-		return c, false
+		return c, false, nil
 	}
 	b, err := os.ReadFile(path)
-	if err != nil && errors.Is(err, fs.ErrNotExist) {
-		return c, false
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return c, false, nil
+		}
+		return c, false, fmt.Errorf("read the settings to carry the update switch over: %w", err)
 	}
 	var keys map[string]json.RawMessage
-	if err == nil {
-		// A non-object file leaves keys nil: no key is present.
-		_ = json.Unmarshal(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}), &keys)
+	if err := json.Unmarshal(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}), &keys); err != nil {
+		return c, false, fmt.Errorf("read the settings to carry the update switch over: %w", err)
 	}
 	_, hasAddon := keys["autoUpdateAddon"]
 	_, hasPlayer := keys["autoUpdateFullPlayer"]
 	if hasAddon || hasPlayer {
-		return c, false
+		return c, false, nil
 	}
 	c.AutoUpdateAddon, c.AutoUpdateFullPlayer = true, true
-	return c, true
+	return c, true, nil
 }
 
 // Notifications reports whether the companion may send Windows notifications.

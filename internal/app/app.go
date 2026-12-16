@@ -698,19 +698,20 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 	case "setPartAutoUpdate":
 		var req struct {
 			Part string `json:"part"`
-			On   bool   `json:"on"`
+			On   *bool  `json:"on"`
 		}
-		if err := json.Unmarshal(arg, &req); err != nil {
+		if err := json.Unmarshal(arg, &req); err != nil || req.On == nil {
 			return errors.New("setPartAutoUpdate needs a part and true or false")
 		}
+		on := *req.On
 		var set func(*config.Config)
 		switch part(req.Part) {
 		case partCompanion:
-			set = func(c *config.Config) { c.AutoUpdate = req.On }
+			set = func(c *config.Config) { c.AutoUpdate = on }
 		case partAddon:
-			set = func(c *config.Config) { c.AutoUpdateAddon = req.On }
+			set = func(c *config.Config) { c.AutoUpdateAddon = on }
 		case partFull:
-			set = func(c *config.Config) { c.AutoUpdateFullPlayer = req.On }
+			set = func(c *config.Config) { c.AutoUpdateFullPlayer = on }
 		default:
 			return fmt.Errorf("unknown part %q", req.Part)
 		}
