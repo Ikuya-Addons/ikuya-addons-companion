@@ -100,7 +100,8 @@
   var spotifyCloses = 'Spotify will close.';
   // Set by the fixture whose question also names Spotify.
   var fixtureSpotifyCloses = false;
-  var askLinkedAll = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards.';
+  var askLinkedAllOnly = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds.';
+  var askLinkedAll = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds. Afterwards the Updates page says whether to type /reload or restart the game.';
   // All three parts have a newer release.
   function behind(s) {
     releaseOut(s); s.update.latest = '0.2.0'; s.update.addonLatest = '0.2.0'; s.update.allParts = ['addon', 'full', 'companion'];
@@ -344,7 +345,10 @@
     u.confirmText = '';
     if (u.needsConfirm) {
       var asked = [];
-      if (s.linked || !fixtureSpotifyCloses) { asked.push(u.confirmFor === 'all' ? askLinkedAll : askLinked); }
+      var addonInRun = u.allParts.indexOf('addon') >= 0 || u.allParts.indexOf('full') >= 0;
+      if (s.linked || !fixtureSpotifyCloses) {
+        asked.push(u.confirmFor === 'all' ? (addonInRun ? askLinkedAll : askLinkedAllOnly) : askLinked);
+      }
       if (fixtureSpotifyCloses) { asked.push(spotifyCloses); }
       asked.push('Update anyway?');
       u.confirmText = asked.join(' ');

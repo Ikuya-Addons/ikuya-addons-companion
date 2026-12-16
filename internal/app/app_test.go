@@ -72,6 +72,8 @@ type fake struct {
 	assetGate      chan struct{} // when set, FetchAsset waits for it to close
 	assetPanic     bool          // FetchAsset panics
 	assetNames     []string      // the archives FetchAsset was asked for, in order
+	deadlines      []time.Time   // the deadline of each Fetch and FetchAsset call, in order
+	stepPause      time.Duration // how long each Fetch and FetchAsset takes, so steps start apart
 	fullInstalls   []string
 	fullRemoved    []string
 
@@ -95,6 +97,13 @@ func (f *fake) withAddonAsset() {
 		f.latest.Assets = map[string]string{}
 	}
 	f.latest.Assets["WoWify-"+f.latest.AddonVersion+".zip"] = "https://example.test/addon.zip"
+}
+
+// noteDeadline records when ctx runs out. f.mu is held.
+func (f *fake) noteDeadline(ctx context.Context) {
+	d, _ := ctx.Deadline()
+	f.deadlines = append(f.deadlines, d)
+	time.Sleep(f.stepPause)
 }
 
 func (f *fake) rec(s string) {
@@ -184,9 +193,10 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			}
 			return f.latest, f.latestErr
 		},
-		Fetch: func(_ context.Context, rel update.Release, dir string, p update.Progress) (string, string, error) {
+		Fetch: func(ctx context.Context, rel update.Release, dir string, p update.Progress) (string, string, error) {
 			f.rec("Fetch")
 			f.mu.Lock()
+			f.noteDeadline(ctx)
 			f.fetchSkipAddon = rel.SkipAddon
 			boom := f.fetchPanic
 			f.mu.Unlock()
@@ -261,10 +271,11 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			}
 			return f.fullRemoveErr
 		},
-		FetchAsset: func(_ context.Context, _ update.Release, name, dir string, _ update.Progress) (string, error) {
+		FetchAsset: func(ctx context.Context, _ update.Release, name, dir string, _ update.Progress) (string, error) {
 			f.fullCall("FetchAsset")
 			f.rec("FetchAsset")
 			f.mu.Lock()
+			f.noteDeadline(ctx)
 			f.assetNames = append(f.assetNames, name)
 			boom := f.assetPanic
 			f.mu.Unlock()
@@ -991,13 +1002,14 @@ func TestFixtureSentencesEqualTheApps(t *testing.T) {
 	}
 	js := string(b)
 	for name, want := range map[string]string{
-		"wowifyFirst":   hintWoWifyFirst,
-		"anotherRuns":   hintBusy,
-		"restartLater":  msgRestartOffered,
-		"restartNow":    msgRestartRunning,
-		"askLinked":     msgLinkedCompanion,
-		"askLinkedAll":  msgLinkedAll,
-		"spotifyCloses": msgSpotifyWillClose,
+		"wowifyFirst":      hintWoWifyFirst,
+		"anotherRuns":      hintBusy,
+		"restartLater":     msgRestartOffered,
+		"restartNow":       msgRestartRunning,
+		"askLinked":        msgLinkedCompanion,
+		"askLinkedAll":     msgLinkedAll,
+		"askLinkedAllOnly": msgLinkedAllCompanionOnly,
+		"spotifyCloses":    msgSpotifyWillClose,
 	} {
 		if !strings.Contains(js, "var "+name+" = '"+want+"';") {
 			t.Errorf("the fixture sentence %s is not %q", name, want)

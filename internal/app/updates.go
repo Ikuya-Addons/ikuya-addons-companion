@@ -61,7 +61,6 @@ func (a *App) begin(pre func() error, fn func(ctx context.Context)) error {
 // failed, and the next check waits an hour. A job of an addon fails only its
 // own row.
 func (a *App) stoppedLocked(now time.Time) {
-	a.nextCheck = now.Add(retryAfter)
 	text := "Something went wrong."
 	for _, p := range []part{partAddon, partFull} {
 		if j := a.jobLocked(p); j.state == jobDownloading || j.state == jobInstalling {
@@ -72,6 +71,9 @@ func (a *App) stoppedLocked(now time.Time) {
 			return
 		}
 	}
+	// The next release check is only put back when the check or the companion's
+	// own job was what stopped.
+	a.nextCheck = now.Add(retryAfter)
 	switch a.upd.state {
 	case updChecking:
 		a.upd.state = updIdle
@@ -119,10 +121,15 @@ func (a *App) Tick() {
 	}
 	if linked {
 		a.installHint = ""
+		if !a.wasLinked {
+			// The game has linked since the files were put in place, so it has read them.
+			a.clearReloadHintsLocked()
+		}
 	} else if !directAttached(directState) {
 		// The question only makes sense while something would be closed.
 		a.clearConfirmLocked()
 	}
+	a.wasLinked = linked
 	doCheck := !a.busy && !now.Before(a.nextCheck)
 	due := a.autoPartLocked(cfg, st)
 	doAuto := due == partCompanion
@@ -183,6 +190,16 @@ func (a *App) Tick() {
 		_ = a.startCheck(false)
 	}
 	a.cliTick(cfg, now)
+}
+
+// clearReloadHintsLocked drops the rows' notes that say to type /reload or
+// restart the game; any other note stays. a.mu is held.
+func (a *App) clearReloadHintsLocked() {
+	for _, p := range []part{partAddon, partFull} {
+		if j := a.jobLocked(p); j.hint == hintReload || j.hint == hintRestart {
+			j.hint = ""
+		}
+	}
 }
 
 // autoPartLocked is the part whose automatic update is due now, or "" when none

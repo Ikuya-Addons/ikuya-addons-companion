@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
@@ -422,7 +423,8 @@ func TestUpdateAllIsOneJob(t *testing.T) {
 
 func TestUpdateQuestionIsWrittenByTheApp(t *testing.T) {
 	const linkedCompanion = `The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds. Update anyway?`
-	const linkedAll = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards. Update anyway?`
+	const linkedAll = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds. Afterwards the Updates page says whether to type /reload or restart the game. Update anyway?`
+	const linkedAllCompanion = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds. Update anyway?`
 	t.Run("linked, the companion alone", func(t *testing.T) {
 		f := autoFake()
 		a := allApp(t, f)
@@ -438,6 +440,35 @@ func TestUpdateQuestionIsWrittenByTheApp(t *testing.T) {
 	})
 	t.Run("linked, all", func(t *testing.T) {
 		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		if u := a.Snapshot().Update; u.ConfirmText != linkedAll {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+	t.Run("linked, all, the companion alone in the run", func(t *testing.T) {
+		f := autoFake()
+		f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+		f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		if u := a.Snapshot().Update; u.ConfirmText != linkedAllCompanion {
+			t.Errorf("text = %q", u.ConfirmText)
+		}
+	})
+	t.Run("linked, all, one addon and the companion", func(t *testing.T) {
+		f := autoFake()
+		f.fullState = addon.State{Installed: true, Version: "2.0.0"}
 		a := allApp(t, f)
 		f.mu.Lock()
 		f.status = engine.Status{Phase: engine.Linked}
@@ -524,5 +555,61 @@ func TestUpdatePageLinkIsGivenWheneverAReleaseIsKnown(t *testing.T) {
 	f.latestErr = errors.New("offline")
 	if u := checkedApp(t, f, config.Config{}, nil).Snapshot().Update; u.PageURL != "" {
 		t.Errorf("a link without a release: %+v", u)
+	}
+}
+
+// Each step of Update all has its own time to finish, so a slow download early
+// in the run does not use up what a later step has.
+func TestUpdateAllGivesEachStepItsOwnDeadline(t *testing.T) {
+	f := autoFake()
+	f.stepPause = 20 * time.Millisecond
+	a := allApp(t, f)
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if len(f.deadlines) != 3 {
+		t.Fatalf("deadlines = %v", f.deadlines)
+	}
+	for i := 1; i < len(f.deadlines); i++ {
+		if !f.deadlines[i].After(f.deadlines[i-1]) {
+			t.Errorf("step %d shares the deadline of step %d: %v", i, i-1, f.deadlines)
+		}
+	}
+}
+
+// A Yes that arrives when nothing is left to update is refused, and the open
+// question closes with it.
+func TestUpdateAllQuestionClosesWhenNothingIsLeftToUpdate(t *testing.T) {
+	f := autoFake()
+	a := allApp(t, f)
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatal(err)
+	}
+	if u := a.Snapshot().Update; !u.NeedsConfirm || u.ConfirmFor != "all" {
+		t.Fatalf("setup: update = %+v", u)
+	}
+	// Everything was brought up to date another way while the question was open.
+	f.mu.Lock()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	f.mu.Unlock()
+	a.mu.Lock()
+	a.upd.state = updIdle
+	a.mu.Unlock()
+	a.refresh()
+	err := a.Do("confirmUpdate", nil)
+	if !errors.Is(err, errNothingToUpdate) {
+		t.Fatalf("err = %v", err)
+	}
+	a.wait()
+	if u := a.Snapshot().Update; u.NeedsConfirm || u.ConfirmFor != "" {
+		t.Errorf("the question stayed open: %+v", u)
+	}
+	if got := f.order(); got != "" {
+		t.Errorf("a dependency was called: %s", got)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -239,6 +240,7 @@ type App struct {
 	notified     string // release version a notification was sent for
 
 	busy      bool
+	wasLinked bool // the game was linked at the last tick
 	upd       updateState
 	nextCheck time.Time
 
@@ -473,6 +475,7 @@ func (a *App) Snapshot() Snapshot {
 	}
 	closesSpotify := a.closesSpotify(cfg)
 	u.NeedsConfirm = a.upd.needsConfirm && (linked || closesSpotify)
+	all := a.allPlanLocked()
 	if u.NeedsConfirm {
 		u.ConfirmFor = string(partCompanion)
 		if a.upd.confirmAll {
@@ -482,7 +485,7 @@ func (a *App) Snapshot() Snapshot {
 		if closesSpotify {
 			spotifyNote = msgSpotifyWillClose
 		}
-		u.ConfirmText = confirmText(u.ConfirmFor, linked, spotifyNote)
+		u.ConfirmText = confirmText(u.ConfirmFor, linked, spotifyNote, slices.ContainsFunc(all, isAddonPart))
 	}
 	switch {
 	case a.runningLocked(partCompanion):
@@ -491,7 +494,7 @@ func (a *App) Snapshot() Snapshot {
 		u.RestartNote = msgRestartOffered
 	}
 	u.AllParts = []string{}
-	if all := a.allPlanLocked(); len(all) >= 2 {
+	if len(all) >= 2 {
 		for _, p := range all {
 			u.AllParts = append(u.AllParts, string(p))
 		}
@@ -514,17 +517,25 @@ const (
 	msgRestartOffered  = "The companion restarts when it is updated."
 	msgRestartRunning  = "The companion restarts when this is done."
 	msgLinkedCompanion = `The game is linked. Updating the companion restarts it, so the player shows "not connected" for a few seconds.`
-	msgLinkedAll       = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds, and you will need to type /reload afterwards.`
+	// Update all asks about the companion's restart. When an addon is in the run
+	// the page afterwards says whether /reload or a restart of the game is needed;
+	// that is only known once the files are in place.
+	msgLinkedAllCompanionOnly = `The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds.`
+	msgLinkedAll              = msgLinkedAllCompanionOnly + ` Afterwards the Updates page says whether to type /reload or restart the game.`
 )
 
 // confirmText is the question asked before an update that closes the game link
-// or Spotify: what it interrupts, then the question. confirmFor is Update.ConfirmFor.
-func confirmText(confirmFor string, linked bool, spotifyNote string) string {
+// or Spotify: what it interrupts, then the question. confirmFor is
+// Update.ConfirmFor; addons says an addon is in the run Update all asks about.
+func confirmText(confirmFor string, linked bool, spotifyNote string, addons bool) string {
 	var parts []string
 	if linked || spotifyNote == "" {
-		if confirmFor == "all" {
+		switch {
+		case confirmFor == "all" && addons:
 			parts = append(parts, msgLinkedAll)
-		} else {
+		case confirmFor == "all":
+			parts = append(parts, msgLinkedAllCompanionOnly)
+		default:
 			parts = append(parts, msgLinkedCompanion)
 		}
 	}

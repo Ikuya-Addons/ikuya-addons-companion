@@ -45,6 +45,14 @@ func (a *App) allPlanLocked() []part {
 	return parts
 }
 
+// clearAllQuestionLocked withdraws the Update all question when it is the one
+// that is open: an answer to it has nothing to run. a.mu is held.
+func (a *App) clearAllQuestionLocked() {
+	if a.upd.confirmAll {
+		a.clearConfirmLocked()
+	}
+}
+
 // startAll is a click on Update all. When the run includes the companion and
 // going on would close the game link or Spotify, it asks first and runs
 // nothing until confirmed.
@@ -54,6 +62,7 @@ func (a *App) startAll(confirmed bool) error {
 	a.mu.Lock()
 	parts := a.allPlanLocked()
 	if len(parts) == 0 {
+		a.clearAllQuestionLocked()
 		a.mu.Unlock()
 		return errNothingToUpdate
 	}
@@ -71,6 +80,7 @@ func (a *App) startAll(confirmed bool) error {
 		// The state may have moved since the list was made.
 		parts = a.allPlanLocked()
 		if len(parts) == 0 {
+			a.clearAllQuestionLocked()
 			return errNothingToUpdate
 		}
 		if slices.Contains(parts, partCompanion) && a.cli.job {
@@ -78,14 +88,15 @@ func (a *App) startAll(confirmed bool) error {
 		}
 		a.clearConfirmLocked()
 		return nil
-	}, func(ctx context.Context) { a.runAll(ctx, parts) })
+	}, func(context.Context) { a.runAll(parts) })
 }
 
 // runAll runs the jobs of parts one after another and stops at the first that
-// does not work. The parts after it are left as they were.
-func (a *App) runAll(ctx context.Context, parts []part) {
+// does not work. The parts after it are left as they were. Each step has the
+// whole time a single job has, not what the steps before it left over.
+func (a *App) runAll(parts []part) {
 	for _, p := range parts {
-		if !a.runStep(ctx, p) {
+		if !a.runStep(p) {
 			a.mu.Lock()
 			a.setToastLocked(Toast{Text: "Update all stopped. The " + partName(p) + " did not update."}, "", true)
 			a.mu.Unlock()
@@ -96,7 +107,9 @@ func (a *App) runAll(ctx context.Context, parts []part) {
 
 // runStep starts one part's job inside the run, checking again that its row
 // still offers it, and reports whether it worked.
-func (a *App) runStep(ctx context.Context, p part) bool {
+func (a *App) runStep(p part) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), workDeadline)
+	defer cancel()
 	a.mu.Lock()
 	var err error
 	if p == partCompanion {
@@ -130,6 +143,9 @@ func (a *App) partUpToDate(p part) bool {
 	defer a.mu.Unlock()
 	return a.planLocked(p).action == ""
 }
+
+// isAddonPart reports whether p is one of the two addons.
+func isAddonPart(p part) bool { return p == partAddon || p == partFull }
 
 // partName is what a part is called in a sentence.
 func partName(p part) string {

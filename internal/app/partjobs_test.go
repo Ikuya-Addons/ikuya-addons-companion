@@ -12,6 +12,7 @@ import (
 
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/update"
 )
 
@@ -768,5 +769,106 @@ func TestAReleaseFoundByAnAddonJobThatIsNotNewerLeavesTheCompanionAlone(t *testi
 	a.wait()
 	if s := a.Snapshot(); s.Update.State != "idle" || s.Parts.Companion.Action != "" {
 		t.Errorf("update %+v, companion row %+v", s.Update, s.Parts.Companion)
+	}
+}
+
+// The note that says to type /reload or restart the game goes once the game has
+// linked after the install. A game that was linked while the files changed has
+// not read them yet, so the note stays until the link has dropped and come back.
+func TestReloadHintOnARowClearsOnceTheGameHasLinkedAgain(t *testing.T) {
+	setStatus := func(f *fake, phase engine.Phase) {
+		f.mu.Lock()
+		f.status = engine.Status{Phase: phase}
+		f.mu.Unlock()
+	}
+	noteOf := func(a *App) string { return a.Snapshot().Parts.Addon.Note }
+	t.Run("installed while the game was closed", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		if err := a.Do("updatePart", raw("addon")); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		if noteOf(a) != hintReload {
+			t.Fatalf("setup: note = %q", noteOf(a))
+		}
+		autoTicks(a, 2)
+		if noteOf(a) != hintReload {
+			t.Fatalf("note = %q before the game linked", noteOf(a))
+		}
+		setStatus(f, engine.Linked)
+		autoTicks(a, 1)
+		if noteOf(a) != "" {
+			t.Errorf("note = %q after the game linked", noteOf(a))
+		}
+	})
+	t.Run("installed while the game was linked", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		setStatus(f, engine.Linked)
+		autoTicks(a, 1)
+		if err := a.Do("updatePart", raw("addon")); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		autoTicks(a, 2)
+		if noteOf(a) != hintReload {
+			t.Fatalf("note = %q while the old game is still linked", noteOf(a))
+		}
+		setStatus(f, engine.Listening) // after /reload the link drops ...
+		autoTicks(a, 1)
+		setStatus(f, engine.Linked) // ... and comes back with the new files
+		autoTicks(a, 1)
+		if noteOf(a) != "" {
+			t.Errorf("note = %q after the link came back", noteOf(a))
+		}
+	})
+	t.Run("a note that is not about reloading stays", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		a.mu.Lock()
+		a.fullJob = partJob{hint: hintFullKeptDev}
+		a.mu.Unlock()
+		setStatus(f, engine.Linked)
+		autoTicks(a, 1)
+		if got := a.Snapshot().Parts.Full.Note; got != hintFullKeptDev {
+			t.Errorf("note = %q", got)
+		}
+	})
+}
+
+// A job that panics fails its own row. The release check that is due is not
+// pushed back: nothing about the lookup went wrong.
+func TestAPanickingPartJobDoesNotDelayTheNextCheck(t *testing.T) {
+	for _, p := range []string{"addon", "full"} {
+		t.Run(p, func(t *testing.T) {
+			f := autoFake()
+			a := allApp(t, f)
+			a.mu.Lock()
+			before := a.nextCheck
+			a.mu.Unlock()
+			f.mu.Lock()
+			f.assetPanic = true
+			f.mu.Unlock()
+			if p == "full" {
+				f.mu.Lock()
+				f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+				f.mu.Unlock()
+				a.refresh()
+			}
+			if err := a.Do("updatePart", raw(p)); err != nil {
+				t.Fatal(err)
+			}
+			a.wait()
+			a.mu.Lock()
+			after := a.nextCheck
+			a.mu.Unlock()
+			if !after.Equal(before) {
+				t.Errorf("the next check moved from %v to %v", before, after)
+			}
+			if row := a.Snapshot().Parts; row.Addon.Job == "downloading" || row.Full.Job == "downloading" {
+				t.Errorf("rows = %+v", row)
+			}
+		})
 	}
 }
