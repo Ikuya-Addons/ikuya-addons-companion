@@ -114,6 +114,7 @@ func run() int {
 		migrateSpotifyMode(store, func(id string) bool {
 			return spotifyapi.NewTokenSource(spotifyapi.Default(), id, secret.System(), time.Now).SignedIn()
 		}, logger)
+		migrateAutoUpdate(store, cfgPath, logger)
 	}
 
 	// 5. the link engine, rebuilt by Restart when the settings change

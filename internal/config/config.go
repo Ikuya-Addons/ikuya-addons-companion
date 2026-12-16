@@ -20,8 +20,15 @@ type Config struct {
 	// CaptureMethod selects the strip capture method ("screen" or
 	// "printwindow"); empty means the default. Validated by capture.New.
 	CaptureMethod string `json:"captureMethod"`
-	// AutoUpdate lets the companion check for and install its own updates.
+	// AutoUpdate lets the companion check for and install its own updates. It
+	// covers the companion only; the two addons have their own switches.
 	AutoUpdate bool `json:"autoUpdate"`
+	// AutoUpdateAddon lets the companion replace the WoWify addon with a newer
+	// release by itself. Off by default.
+	AutoUpdateAddon bool `json:"autoUpdateAddon"`
+	// AutoUpdateFullPlayer lets the companion replace the Full Player addon with
+	// a newer release by itself. Off by default.
+	AutoUpdateFullPlayer bool `json:"autoUpdateFullPlayer"`
 	// Appearance is "system", "night" or "day"; empty means "system".
 	// See NormalAppearance.
 	Appearance string `json:"appearance"`
@@ -39,8 +46,8 @@ type Config struct {
 	// OnlineLyrics lets the companion look a song's lyrics up on lrclib.net,
 	// which is sent the song's title, artist, album and length. Off by default.
 	OnlineLyrics bool `json:"onlineLyrics"`
-	// FullPlayer lets the companion install and keep up to date the optional
-	// WoWify_FullPlayer addon beside WoWify. Off by default.
+	// FullPlayer is still written for older companions; nothing is decided from
+	// it any more. Off by default.
 	FullPlayer bool `json:"fullPlayer"`
 	// SpotifyClientID is the Client ID of the Spotify app the player made for
 	// the account connection. It is public, not a secret; the login itself
@@ -126,6 +133,34 @@ func MigrateMode(c Config, signedIn bool) string {
 	default:
 		return ModeNative
 	}
+}
+
+// MigrateAutoUpdate gives a settings file from before updating was chosen per
+// part its two new switches, once: when AutoUpdate is on and the file at path has
+// neither autoUpdateAddon nor autoUpdateFullPlayer as a key, both parts come on
+// and the second result is true. Any key present means the player has chosen.
+// A missing file changes nothing; an unreadable or non-object file has no keys.
+// A leading BOM is ignored.
+func MigrateAutoUpdate(path string, c Config) (Config, bool) {
+	if !c.AutoUpdate || path == "" {
+		return c, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil && errors.Is(err, fs.ErrNotExist) {
+		return c, false
+	}
+	var keys map[string]json.RawMessage
+	if err == nil {
+		// A non-object file leaves keys nil: no key is present.
+		_ = json.Unmarshal(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}), &keys)
+	}
+	_, hasAddon := keys["autoUpdateAddon"]
+	_, hasPlayer := keys["autoUpdateFullPlayer"]
+	if hasAddon || hasPlayer {
+		return c, false
+	}
+	c.AutoUpdateAddon, c.AutoUpdateFullPlayer = true, true
+	return c, true
 }
 
 // Notifications reports whether the companion may send Windows notifications.

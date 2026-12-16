@@ -255,3 +255,86 @@ func TestLoadKeepsEmptyMode(t *testing.T) {
 		t.Fatalf("mode %q err %v", c.SpotifyMode, err)
 	}
 }
+
+func TestAutoUpdatePartsDefaultToOffAndRoundTrip(t *testing.T) {
+	if z := (Config{}); z.AutoUpdate || z.AutoUpdateAddon || z.AutoUpdateFullPlayer {
+		t.Fatalf("zero config: %+v", z)
+	}
+	p := filepath.Join(t.TempDir(), "c.json")
+	if err := Save(p, Config{}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"autoUpdateAddon": false`) || !strings.Contains(string(b), `"autoUpdateFullPlayer": false`) {
+		t.Fatalf("file = %s", b)
+	}
+	if err := Save(p, Config{AutoUpdateAddon: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil || !got.AutoUpdateAddon || got.AutoUpdateFullPlayer || got.AutoUpdate {
+		t.Fatalf("round trip: %+v err=%v", got, err)
+	}
+}
+
+func TestMigrateAutoUpdate(t *testing.T) {
+	tests := []struct {
+		name    string
+		file    string // empty: no file
+		on      bool   // Config.AutoUpdate as loaded
+		changed bool
+	}{
+		{"old switch on, no part keys", `{"autoUpdate":true}`, true, true},
+		{"addon key present", `{"autoUpdate":true,"autoUpdateAddon":false}`, true, false},
+		{"full player key present", `{"autoUpdate":true,"autoUpdateFullPlayer":false}`, true, false},
+		{"both keys present", `{"autoUpdate":true,"autoUpdateAddon":false,"autoUpdateFullPlayer":false}`, true, false},
+		{"old switch off", `{"autoUpdate":false}`, false, false},
+		{"byte order mark", "\xEF\xBB\xBF" + `{"autoUpdate":true}`, true, true},
+		{"no file", "", true, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "c.json")
+			if tt.file != "" {
+				write(t, p, []byte(tt.file))
+			}
+			in := Config{AutoUpdate: tt.on}
+			got, changed := MigrateAutoUpdate(p, in)
+			if changed != tt.changed {
+				t.Fatalf("changed = %v, want %v", changed, tt.changed)
+			}
+			if tt.changed {
+				if !got.AutoUpdateAddon || !got.AutoUpdateFullPlayer || !got.AutoUpdate {
+					t.Fatalf("got %+v, want both parts on", got)
+				}
+			} else if got != in {
+				t.Fatalf("got %+v, want it unchanged", got)
+			}
+		})
+	}
+}
+
+func TestMigrateAutoUpdateRunsOnce(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	write(t, p, []byte(`{"autoUpdate":true}`))
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := NewStore(p, c)
+	next, changed := MigrateAutoUpdate(p, st.Get())
+	if !changed {
+		t.Fatal("first run did not migrate")
+	}
+	if _, err := st.Update(func(c *Config) {
+		c.AutoUpdateAddon, c.AutoUpdateFullPlayer = next.AutoUpdateAddon, next.AutoUpdateFullPlayer
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed := MigrateAutoUpdate(p, st.Get()); changed {
+		t.Fatal("second run migrated again")
+	}
+}
