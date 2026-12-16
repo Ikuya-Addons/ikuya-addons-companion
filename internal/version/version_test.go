@@ -10,3 +10,16 @@ func TestStringIsSemver(t *testing.T) {
 		t.Fatalf("version %q is not semver", String())
 	}
 }
+
+func TestAddonVersionFallsBackToTheProgramVersion(t *testing.T) {
+	old := Addon
+	defer func() { Addon = old }()
+	Addon = ""
+	if got := AddonVersion(); got != Version {
+		t.Errorf("AddonVersion = %q, want %q", got, Version)
+	}
+	Addon = "0.9.1"
+	if got := AddonVersion(); got != "0.9.1" {
+		t.Errorf("AddonVersion = %q", got)
+	}
+}

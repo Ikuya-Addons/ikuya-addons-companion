@@ -34,7 +34,10 @@ type Autostart interface {
 type Deps struct {
 	Store   *config.Store
 	Version string
-	Status  func() engine.Status
+	// AddonVersion is the version of the addons this build ships; it is older
+	// than Version when the newest releases changed only the companion.
+	AddonVersion string
+	Status       func() engine.Status
 	// Detect returns the game folder to use for a configuration.
 	Detect     func(config.Config) (root string, ok bool)
 	Validate   func(root string) error
@@ -523,7 +526,7 @@ func (a *App) addonViewLocked() (state, version, hint string) {
 	if a.ast.Dev {
 		return "dev", version, hintDev
 	}
-	switch addon.MatchVersions(a.d.Version, version) {
+	switch addon.MatchVersions(a.d.AddonVersion, version) {
 	case addon.MatchSame:
 		return "ok", version, ""
 	case addon.AddonOlder:

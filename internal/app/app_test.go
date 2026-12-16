@@ -52,10 +52,11 @@ type fake struct {
 	quits    int
 	notifies []string
 	// notifyPages is the page each notification opens, in step with notifies.
-	notifyPages []string
-	removed     []string
-	swapArgs    []string
-	installs    []string
+	notifyPages    []string
+	removed        []string
+	swapArgs       []string
+	fetchSkipAddon bool // the last Fetch was asked to leave out the addon archive
+	installs       []string
 
 	// The optional Full Player. fullForbid makes any call to its dependencies a
 	// test failure (the switch is off); fullT is the test that reports it.
@@ -120,7 +121,7 @@ func newFake() *fake {
 		root:   `C:\Games\WoW`,
 		rootOK: true,
 		now:    time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC),
-		latest: update.Release{Version: "2.0.0", Notes: "notes", PageURL: "https://example.test/r"},
+		latest: update.Release{Version: "2.0.0", AddonVersion: "2.0.0", Notes: "notes", PageURL: "https://example.test/r"},
 	}
 }
 
@@ -129,8 +130,8 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), cfg)
 	return Deps{
 		Store:   store,
-		Version: "1.0.0",
-		Status:  func() engine.Status { f.mu.Lock(); defer f.mu.Unlock(); return f.status },
+		Version: "1.0.0", AddonVersion: "1.0.0",
+		Status: func() engine.Status { f.mu.Lock(); defer f.mu.Unlock(); return f.status },
 		Detect: func(config.Config) (string, bool) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -160,9 +161,10 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			}
 			return f.latest, f.latestErr
 		},
-		Fetch: func(_ context.Context, _ update.Release, dir string, p update.Progress) (string, string, error) {
+		Fetch: func(_ context.Context, rel update.Release, dir string, p update.Progress) (string, string, error) {
 			f.rec("Fetch")
 			f.mu.Lock()
+			f.fetchSkipAddon = rel.SkipAddon
 			boom := f.fetchPanic
 			f.mu.Unlock()
 			if boom {
@@ -395,7 +397,7 @@ func TestAddonStates(t *testing.T) {
 			f := newFake()
 			f.addonState = tc.st
 			d := f.deps(t, config.Config{})
-			d.Version = tc.ver
+			d.Version, d.AddonVersion = tc.ver, tc.ver
 			s := New(d).Snapshot()
 			if s.Addon.State != tc.state || s.Addon.Hint != tc.hint {
 				t.Errorf("addon = %+v", s.Addon)

@@ -252,7 +252,7 @@ func (a *App) enableFullPlayer(ctx context.Context) {
 	}
 	defer func() { _ = a.d.RemoveAll(tmp) }()
 	var prior *addon.InstallResult
-	needWoWify := !wow.Installed || wow.Version != rel.Version
+	needWoWify := !wow.Installed || wow.Version != rel.AddonVersion
 	var wzip string
 	if needWoWify {
 		if _, wzip, err = a.d.Fetch(ctx, rel, tmp, func(int64, int64) {}); err != nil {

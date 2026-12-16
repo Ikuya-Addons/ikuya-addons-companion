@@ -91,7 +91,7 @@ func goodChecksums() string {
 }
 
 func release(c *Client) Release {
-	return Release{Version: "0.2.0", Assets: map[string]string{
+	return Release{Version: "0.2.0", AddonVersion: "0.2.0", Assets: map[string]string{
 		exeName:             c.BaseURL + "/dl/" + exeName,
 		zipName:             c.BaseURL + "/dl/" + zipName,
 		fpName:              c.BaseURL + "/dl/" + fpName,
@@ -209,7 +209,7 @@ func TestFetchRejectsUnsafeAssetName(t *testing.T) {
 	for _, v := range []string{"0.2.0/../x", `0.2.0\x`} {
 		c := setup(t, &dlServer{checksums: goodChecksums()})
 		r := release(c)
-		r.Version = v
+		r.AddonVersion = v
 		r.Assets["WoWify-"+v+".zip"] = c.BaseURL + "/dl/" + zipName
 		dir := t.TempDir()
 		if _, _, err := c.Fetch(context.Background(), r, dir, nil); err == nil {
@@ -401,7 +401,7 @@ func TestFetchRefusesForeignAssetHost(t *testing.T) {
 	} {
 		for _, key := range []string{exeName, zipName, "checksums.txt"} {
 			good := "https://github.com/o/r/releases/download/v0.2.0/"
-			r := Release{Version: "0.2.0", Assets: map[string]string{
+			r := Release{Version: "0.2.0", AddonVersion: "0.2.0", Assets: map[string]string{
 				exeName: good + exeName, zipName: good + zipName, "checksums.txt": good + "checksums.txt",
 			}}
 			r.Assets[key] = bad
@@ -705,7 +705,7 @@ func TestFetchAssetRefusesOffSiteURLs(t *testing.T) {
 		"https://github.com/other/repo/releases/download/v0.2.0/x"}
 	for _, key := range []string{fpName, "checksums.txt", "checksums.txt.sig"} {
 		for _, u := range bad {
-			r := Release{Version: "0.2.0", Assets: map[string]string{
+			r := Release{Version: "0.2.0", AddonVersion: "0.2.0", Assets: map[string]string{
 				fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
 			}}
 			r.Assets[key] = u
@@ -720,7 +720,7 @@ func TestFetchAssetRefusesOffSiteURLs(t *testing.T) {
 	}
 	// The same release with every address on site gets past the address check
 	// (and then fails on the transport), so the refusals above are that check's.
-	r := Release{Version: "0.2.0", Assets: map[string]string{
+	r := Release{Version: "0.2.0", AddonVersion: "0.2.0", Assets: map[string]string{
 		fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
 	}}
 	reached := false

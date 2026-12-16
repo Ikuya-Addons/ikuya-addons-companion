@@ -170,8 +170,9 @@ func run() int {
 	swapper := update.Swapper{}
 	client := &update.Client{}
 	a := app.New(app.Deps{
-		Store:   store,
-		Version: version.String(),
+		Store:        store,
+		Version:      version.String(),
+		AddonVersion: version.AddonVersion(),
 		Status: func() engine.Status {
 			st, ok := host.Status()
 			if !ok {

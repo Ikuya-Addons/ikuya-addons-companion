@@ -688,3 +688,62 @@ func TestUpdateAsksForMemoryToBeReturnedAfterTheDownload(t *testing.T) {
 		}
 	}
 }
+
+func TestCompanionOnlyUpdateLeavesTheAddonAlone(t *testing.T) {
+	f := newFake()
+	f.latest.AddonVersion = "1.0.0" // the release is 2.0.0; the addon did not change
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	a := availableApp(t, f, config.Config{})
+	f.reset()
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
+		t.Errorf("order = %s", got)
+	}
+	if !f.fetchSkipAddon {
+		t.Error("the addon archive was downloaded")
+	}
+	if got := strings.Join(f.swapArgs, " "); got != "-updated" {
+		t.Errorf("swap args %q: no addon or restart hint expected", got)
+	}
+}
+
+func TestUpdateWithNewerAddonInstallsIt(t *testing.T) {
+	f := newFake()
+	f.latest.AddonVersion = "1.5.0"
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	a := availableApp(t, f, config.Config{})
+	f.reset()
+	_ = a.Do("startUpdate", nil)
+	a.wait()
+	if got := f.order(); got != "Writable,Fetch,Install,Swap,RemoveAll,Quit" {
+		t.Errorf("order = %s", got)
+	}
+	if f.fetchSkipAddon {
+		t.Error("the addon archive was skipped")
+	}
+	if got := strings.Join(f.swapArgs, " "); got != "-updated -addon-updated" {
+		t.Errorf("swap args %q", got)
+	}
+}
+
+func TestCompanionOnlyUpdateSkipsCurrentFullPlayer(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.latest.AddonVersion = "1.0.0"
+	f.latest.Assets = map[string]string{"WoWify_FullPlayer-1.0.0.zip": "https://example.test/fp.zip"}
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	a := availableApp(t, f, config.Config{FullPlayer: true})
+	f.reset()
+	_ = a.Do("startUpdate", nil)
+	a.wait()
+	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
+		t.Errorf("order = %s", got)
+	}
+	if got := strings.Join(f.swapArgs, " "); got != "-updated" {
+		t.Errorf("swap args %q", got)
+	}
+}

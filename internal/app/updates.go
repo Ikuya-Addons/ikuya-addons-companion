@@ -319,6 +319,11 @@ func (a *App) runUpdate(ctx context.Context) {
 	rel := *a.upd.rel
 	skipAddon := a.ast.Dev || a.addonDir == ""
 	addonDir := a.addonDir
+	// A companion-only release ships the addons the player already has: no
+	// download, no install and no restart hint for them.
+	addonCurrent := rel.AddonVersion != "" && a.ast.Installed && a.ast.Version == rel.AddonVersion
+	fullCurrent := rel.AddonVersion != "" && a.fullSt.Installed && a.fullSt.Version == rel.AddonVersion
+	rel.SkipAddon = skipAddon || addonCurrent
 	a.mu.Unlock()
 	a.d.Log("update to %s started", rel.Version)
 
@@ -353,14 +358,17 @@ func (a *App) runUpdate(ctx context.Context) {
 	// The optional Full Player is fetched too, and a failure there never holds
 	// the companion's own update back.
 	fullZip := ""
-	if !skipAddon {
+	if !skipAddon && !fullCurrent {
 		fullZip = a.fetchFull(ctx, rel, dir)
 	}
 	a.mu.Lock()
 	a.upd.state = updInstalling
 	a.mu.Unlock()
 	installed, newFiles := false, false
-	if !skipAddon {
+	if !skipAddon && addonCurrent && fullZip != "" {
+		newFiles = a.installFullIfFetched(fullZip)
+	}
+	if !skipAddon && !addonCurrent {
 		res, err := a.d.Install(zip, addonDir)
 		if err != nil && !errors.Is(err, addon.ErrDevInstall) {
 			a.failUpdate(updFailed, err, "", cleanup)

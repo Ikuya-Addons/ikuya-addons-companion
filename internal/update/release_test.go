@@ -268,7 +268,7 @@ func TestParseChecksumsRejectsDuplicateName(t *testing.T) {
 }
 
 func TestFullPlayerAsset(t *testing.T) {
-	r := Release{Version: "0.2.0", Assets: map[string]string{"WoWify_FullPlayer-0.2.0.zip": "https://x/fp"}}
+	r := Release{Version: "0.2.0", AddonVersion: "0.2.0", Assets: map[string]string{"WoWify_FullPlayer-0.2.0.zip": "https://x/fp"}}
 	name, url, ok := r.FullPlayerAsset()
 	if name != "WoWify_FullPlayer-0.2.0.zip" || url != "https://x/fp" || !ok {
 		t.Errorf("got %q %q %v", name, url, ok)
@@ -281,6 +281,59 @@ func TestFullPlayerAsset(t *testing.T) {
 		r.Assets = assets
 		if name, _, ok := r.FullPlayerAsset(); ok || name != "WoWify_FullPlayer-0.2.0.zip" {
 			t.Errorf("%s: name %q ok %v", label, name, ok)
+		}
+	}
+}
+
+func addonListing(names ...string) http.Handler {
+	assets := ""
+	for i, n := range names {
+		if i > 0 {
+			assets += ","
+		}
+		assets += `{"name":"` + n + `","browser_download_url":"https://github.com/x/y/` + n + `"}`
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`{"tag_name":"v0.5.0","assets":[` + assets + `]}`))
+	})
+}
+
+func TestLatestAddonVersionCanBeOlderThanTheRelease(t *testing.T) {
+	c := setup(t, addonListing("WoWify-0.3.0.zip", "WoWify_FullPlayer-0.3.0.zip"))
+	r, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Version != "0.5.0" || r.AddonVersion != "0.3.0" {
+		t.Errorf("versions = %q, %q", r.Version, r.AddonVersion)
+	}
+	if n, _, ok := r.AddonAsset(); !ok || n != "WoWify-0.3.0.zip" {
+		t.Errorf("AddonAsset = %q, %v", n, ok)
+	}
+	if n, _, ok := r.FullPlayerAsset(); !ok || n != "WoWify_FullPlayer-0.3.0.zip" {
+		t.Errorf("FullPlayerAsset = %q, %v", n, ok)
+	}
+}
+
+func TestLatestWithoutOrWithTwoAddonAssets(t *testing.T) {
+	for name, names := range map[string][]string{
+		"none":       {"wowify-companion.exe", "WoWify_FullPlayer-0.3.0.zip"},
+		"two":        {"WoWify-0.3.0.zip", "WoWify-0.4.0.zip"},
+		"not semver": {"WoWify-0.3.zip", "WoWify-latest.zip"},
+	} {
+		c := setup(t, addonListing(names...))
+		r, err := c.Latest(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.AddonVersion != "" {
+			t.Errorf("%s: AddonVersion = %q", name, r.AddonVersion)
+		}
+		if _, _, ok := r.AddonAsset(); ok {
+			t.Errorf("%s: AddonAsset ok", name)
+		}
+		if _, _, ok := r.FullPlayerAsset(); ok {
+			t.Errorf("%s: FullPlayerAsset ok", name)
 		}
 	}
 }

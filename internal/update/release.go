@@ -44,8 +44,9 @@ const (
 )
 
 var (
-	repoPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	versionPattern  = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	addonZipPattern = regexp.MustCompile(`^WoWify-(\d+\.\d+\.\d+)\.zip$`)
 )
 
 func validRepo(repo string) bool {
@@ -68,11 +69,18 @@ var maxAssetBytes int64 = 200 << 20
 
 // Release describes one published release.
 type Release struct {
-	Version string            // tag without the leading v, e.g. "0.2.0"
-	Notes   string            // release notes as written on GitHub
-	PageURL string            // the release's web page
-	Assets  map[string]string // asset name -> download URL
-	Sizes   map[string]int64  // asset name -> size in bytes from the release listing
+	Version string // tag without the leading v, e.g. "0.2.0"
+	// AddonVersion is the version of the addon archives, which can be older
+	// than Version. It comes from the one asset named WoWify-X.Y.Z.zip and is
+	// empty when the release has none or several.
+	AddonVersion string
+	// SkipAddon asks Fetch not to download the addon archive (the caller
+	// already has that addon version). It is set by the caller, never parsed.
+	SkipAddon bool
+	Notes     string            // release notes as written on GitHub
+	PageURL   string            // the release's web page
+	Assets    map[string]string // asset name -> download URL
+	Sizes     map[string]int64  // asset name -> size in bytes from the release listing
 }
 
 // Client fetches releases. The zero value works.
@@ -194,9 +202,17 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 		return Release{}, fmt.Errorf("the release tag %q is not a version", rj.TagName)
 	}
 	r := Release{Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}, Sizes: map[string]int64{}}
+	addonVersions := 0
 	for _, a := range rj.Assets {
 		r.Assets[a.Name] = a.URL
 		r.Sizes[a.Name] = a.Size
+		if m := addonZipPattern.FindStringSubmatch(a.Name); m != nil {
+			r.AddonVersion = m[1]
+			addonVersions++
+		}
+	}
+	if addonVersions != 1 {
+		r.AddonVersion = ""
 	}
 	return r, nil
 }
@@ -216,7 +232,10 @@ func (r Release) CompanionAsset() (url string, ok bool) {
 
 // AddonAsset returns the name and download URL of the addon archive.
 func (r Release) AddonAsset() (name, url string, ok bool) {
-	name = "WoWify-" + r.Version + ".zip"
+	if r.AddonVersion == "" {
+		return "", "", false
+	}
+	name = "WoWify-" + r.AddonVersion + ".zip"
 	url, ok = r.Assets[name]
 	return name, url, ok && url != ""
 }
@@ -224,7 +243,10 @@ func (r Release) AddonAsset() (name, url string, ok bool) {
 // FullPlayerAsset returns the name and download URL of the optional
 // WoWify_FullPlayer addon archive.
 func (r Release) FullPlayerAsset() (name, url string, ok bool) {
-	name = "WoWify_FullPlayer-" + r.Version + ".zip"
+	if r.AddonVersion == "" {
+		return "", "", false
+	}
+	name = "WoWify_FullPlayer-" + r.AddonVersion + ".zip"
 	url, ok = r.Assets[name]
 	return name, url, ok && url != ""
 }

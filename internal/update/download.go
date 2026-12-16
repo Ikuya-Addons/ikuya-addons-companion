@@ -124,7 +124,7 @@ func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
 }
 
 // Fetch downloads checksums.txt and its signature, the companion executable
-// and the addon archive for r into dir (which must exist). The checksums are
+// and (unless r.SkipAddon, which leaves zipPath empty) the addon archive for r into dir (which must exist). The checksums are
 // used only once their signature by SigningKey holds; both files' SHA-256
 // digests are then checked against them. It returns the final paths. On any
 // error every file it created is removed.
@@ -137,18 +137,26 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 		return "", "", ErrNoSigningKey
 	case !exeOK:
 		return "", "", fmt.Errorf("the release has no %s", companionAsset)
-	case !zipOK:
+	case !zipOK && !r.SkipAddon:
+		if zipName == "" {
+			zipName = "addon archive"
+		}
 		return "", "", fmt.Errorf("the release has no %s", zipName)
 	case sumsURL == "":
 		return "", "", fmt.Errorf("the release has no %s", checksumsAsset)
 	case sigURL == "":
 		return "", "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
-	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, []fetchItem{
-		{companionAsset, exeURL}, {zipName, zipURL},
-	})
+	items := []fetchItem{{companionAsset, exeURL}}
+	if !r.SkipAddon {
+		items = append(items, fetchItem{zipName, zipURL})
+	}
+	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, items)
 	if err != nil {
 		return "", "", err
+	}
+	if r.SkipAddon {
+		return paths[0], "", nil
 	}
 	return paths[0], paths[1], nil
 }
