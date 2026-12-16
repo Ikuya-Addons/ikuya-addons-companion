@@ -1,0 +1,329 @@
+package app
+
+import (
+	"errors"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
+)
+
+// allApp is an app that has found a release all three parts are behind, with
+// the game closed. The calls of the check are forgotten.
+func allApp(t *testing.T, f *fake) *App {
+	t.Helper()
+	a := availableApp(t, f, config.Config{})
+	f.reset()
+	return a
+}
+
+func TestUpdateAllRunsAddonsThenFullPlayerThenCompanion(t *testing.T) {
+	f := autoFake()
+	a := allApp(t, f)
+	if got := a.Snapshot().Update.AllParts; !reflect.DeepEqual(got, []string{"addon", "full", "companion"}) {
+		t.Fatalf("AllParts = %v", got)
+	}
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	want := "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
+	if got := f.order(); got != want {
+		t.Errorf("order = %s\nwant    %s", got, want)
+	}
+	if !reflect.DeepEqual(f.swapArgs, []string{"-updated"}) {
+		t.Errorf("swap args = %q", f.swapArgs)
+	}
+}
+
+func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
+	t.Run("addon", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.fullAssetErr = errors.New("offline")
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		for _, name := range []string{"InstallFull", "Fetch", "Swap", "Quit"} {
+			if n := f.count(name); n != 0 {
+				t.Errorf("%s was called %d times: %s", name, n, f.order())
+			}
+		}
+		s := a.Snapshot()
+		if s.Toast == nil || s.Toast.Text != "Update all stopped. The WoWify addon did not update." {
+			t.Errorf("toast = %+v", s.Toast)
+		}
+		if s.Parts.Addon.Job != "failed" {
+			t.Errorf("addon row = %+v", s.Parts.Addon)
+		}
+		if s.Parts.Full.Action != "update" || s.Parts.Companion.Action != "update" || s.Parts.Full.Job != "" || s.Parts.Companion.Job != "" {
+			t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+		}
+	})
+	t.Run("full player", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.fullInstallErr = errors.New("denied")
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		if f.count("Install") != 1 || f.count("Fetch") != 0 || f.count("Swap") != 0 || f.quits != 0 {
+			t.Errorf("order = %s", f.order())
+		}
+		s := a.Snapshot()
+		if s.Toast == nil || s.Toast.Text != "Update all stopped. The Full Player addon did not update." {
+			t.Errorf("toast = %+v", s.Toast)
+		}
+		if s.Parts.Addon.Version != "2.0.0" || s.Parts.Addon.Job != "" || s.Parts.Full.Job != "failed" || s.Parts.Companion.Action != "update" {
+			t.Errorf("rows = %+v", s.Parts)
+		}
+	})
+	t.Run("companion", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.swapErr = errors.New("denied")
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		s := a.Snapshot()
+		if s.Toast == nil || s.Toast.Text != "Update all stopped. The companion did not update." || f.quits != 0 {
+			t.Errorf("toast = %+v quits %d", s.Toast, f.quits)
+		}
+	})
+}
+
+func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupted(t *testing.T) {
+	t.Run("linked, companion included", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		u := a.Snapshot().Update
+		if !u.NeedsConfirm || u.ConfirmFor != "all" || u.ConfirmNote != "" {
+			t.Fatalf("update = %+v", u)
+		}
+		if got := f.order(); got != "" {
+			t.Fatalf("a dependency was called before the answer: %s", got)
+		}
+		if err := a.Do("confirmUpdate", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		want := "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
+		if got := f.order(); got != want {
+			t.Errorf("order = %s", got)
+		}
+		if u := a.Snapshot().Update; u.NeedsConfirm || u.ConfirmFor != "" {
+			t.Errorf("the question stayed: %+v", u)
+		}
+	})
+	t.Run("showing a page withdraws the question", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		_ = a.Do("updateAll", nil)
+		if err := a.Do("showPage", raw("updates")); err != nil {
+			t.Fatal(err)
+		}
+		if u := a.Snapshot().Update; u.NeedsConfirm || u.ConfirmFor != "" {
+			t.Errorf("update = %+v", u)
+		}
+		// With the question gone a confirm is the companion's own, which is not due.
+		_ = a.Do("confirmUpdate", nil)
+		a.wait()
+		if f.count("FetchAsset") != 0 {
+			t.Errorf("the withdrawn question still ran the update: %s", f.order())
+		}
+	})
+	t.Run("linked, only the addons are behind", func(t *testing.T) {
+		f := autoFake()
+		f.latest.Version = "1.0.0" // the companion is current; the addons are not
+		a := checkedApp(t, f, config.Config{}, nil)
+		f.reset()
+		f.mu.Lock()
+		f.status = engine.Status{Phase: engine.Linked}
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		if u := a.Snapshot().Update; u.NeedsConfirm {
+			t.Errorf("asked about an addon update: %+v", u)
+		}
+		if got := f.order(); got != "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll" {
+			t.Errorf("order = %s", got)
+		}
+	})
+	t.Run("a Spotify the companion started", func(t *testing.T) {
+		r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
+		r.f.bothArchives()
+		r.f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+		r.f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+		r.f.status = engine.Status{Phase: engine.Asleep}
+		r.tick() // finds the release
+		r.f.reset()
+		if err := r.a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		r.a.wait()
+		u := r.a.Snapshot().Update
+		if !u.NeedsConfirm || u.ConfirmFor != "all" || u.ConfirmNote != msgSpotifyWillClose {
+			t.Fatalf("update = %+v", u)
+		}
+		if got := r.f.order(); got != "" {
+			t.Errorf("a dependency was called before the answer: %s", got)
+		}
+	})
+}
+
+func TestUpdateAllListNeedsTwoRowsToBeOfferedButOneRunsByAction(t *testing.T) {
+	// Only the companion is behind.
+	f := autoFake()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	a := allApp(t, f)
+	if got := a.Snapshot().Update.AllParts; len(got) != 0 {
+		t.Fatalf("AllParts = %v with one part behind", got)
+	}
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatalf("one part was refused: %v", err)
+	}
+	a.wait()
+	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
+		t.Errorf("order = %s", got)
+	}
+
+	// The addon and the companion.
+	f = autoFake()
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	a = allApp(t, f)
+	if got := a.Snapshot().Update.AllParts; !reflect.DeepEqual(got, []string{"addon", "companion"}) {
+		t.Errorf("AllParts = %v", got)
+	}
+}
+
+func TestUpdateAllIncludesAGreyedFullPlayerOnlyWhenTheAddonIsInTheRun(t *testing.T) {
+	list := func(a *App) []part {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.allPlanLocked()
+	}
+	t.Run("the addon is in the run", func(t *testing.T) {
+		a := allApp(t, autoFake())
+		if got := list(a); !reflect.DeepEqual(got, []part{partAddon, partFull, partCompanion}) {
+			t.Errorf("list = %v", got)
+		}
+	})
+	t.Run("a development copy of the addon", func(t *testing.T) {
+		f := autoFake()
+		f.addonState = addon.State{Installed: true, Version: "1.0.0-dev", Dev: true}
+		a := allApp(t, f)
+		if got := list(a); !reflect.DeepEqual(got, []part{partCompanion}) {
+			t.Errorf("list = %v", got)
+		}
+	})
+	t.Run("an addon whose version cannot be read", func(t *testing.T) {
+		f := autoFake()
+		f.addonState = addon.State{Installed: true, Version: "abc"}
+		a := allApp(t, f)
+		if got := list(a); !reflect.DeepEqual(got, []part{partCompanion}) {
+			t.Errorf("list = %v", got)
+		}
+	})
+	t.Run("a missing Full Player is not installed by it", func(t *testing.T) {
+		f := autoFake()
+		f.fullState = addon.State{}
+		a := allApp(t, f)
+		if got := list(a); !reflect.DeepEqual(got, []part{partAddon, partCompanion}) {
+			t.Errorf("list = %v", got)
+		}
+	})
+}
+
+func TestUpdateAllWithoutAReleaseIsRefusedAndOffersNothing(t *testing.T) {
+	f := autoFake()
+	f.addonState = addon.State{}
+	f.latestErr = errors.New("offline")
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	f.reset()
+	if got := a.Snapshot().Update.AllParts; len(got) != 0 {
+		t.Errorf("AllParts = %v", got)
+	}
+	if err := a.Do("updateAll", nil); err == nil || err.Error() != "there is nothing to update" {
+		t.Errorf("err = %v", err)
+	}
+	a.wait()
+	if got := f.order(); got != "" {
+		t.Errorf("a dependency was called: %s", got)
+	}
+}
+
+func TestSingleCompanionQuestionStillWorks(t *testing.T) {
+	f := autoFake()
+	a := allApp(t, f)
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	u := a.Snapshot().Update
+	if !u.NeedsConfirm || u.ConfirmFor != "companion" {
+		t.Fatalf("update = %+v", u)
+	}
+	if err := a.Do("confirmUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if got := f.order(); got != "Writable,Fetch,Swap,RemoveAll,Quit" {
+		t.Errorf("order = %s", got)
+	}
+}
+
+func TestUpdateAllIsOneJob(t *testing.T) {
+	f := autoFake()
+	f.assetGate = make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(f.assetGate) }) }
+	t.Cleanup(release)
+	a := allApp(t, f)
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitForCall(t, f, "FetchAsset")
+	for _, act := range []struct {
+		name string
+		arg  []byte
+	}{{"updatePart", raw("addon")}, {"updatePart", raw("companion")}, {"updateAll", nil}, {"confirmUpdate", nil}} {
+		if err := a.Do(act.name, act.arg); err == nil || err.Error() != errAlreadyBusy {
+			t.Errorf("%s: err = %v", act.name, err)
+		}
+	}
+	release()
+	a.wait()
+	if f.quits != 1 {
+		t.Errorf("the run did not finish: %s", f.order())
+	}
+}

@@ -46,25 +46,7 @@ func (a *App) beginPart(p part, user bool) error {
 		return fmt.Errorf("unknown part %q", p)
 	}
 	return a.begin(func() error {
-		plan := a.planLocked(p)
-		switch {
-		case plan.disabled != "":
-			return errors.New(plan.disabled)
-		case plan.action == "" && plan.note != "":
-			return errors.New(plan.note)
-		case plan.action == "":
-			return errors.New(hintNothingToDo)
-		}
-		j := a.jobLocked(p)
-		failedFor := j.failedFor
-		if user {
-			failedFor = ""
-		}
-		*j = partJob{state: jobDownloading, failedFor: failedFor}
-		if p == partAddon {
-			a.installHint = ""
-		}
-		return nil
+		return a.markPartStartLocked(p, user)
 	}, func(ctx context.Context) {
 		if p == partAddon {
 			a.runAddon(ctx)
@@ -72,6 +54,41 @@ func (a *App) beginPart(p part, user bool) error {
 			a.runFull(ctx)
 		}
 	})
+}
+
+// partAllowedLocked is the reason an addon part's job may not start now, as a
+// sentence, or nil when its row offers an action that is not greyed. a.mu is
+// held.
+func (a *App) partAllowedLocked(p part) error {
+	plan := a.planLocked(p)
+	switch {
+	case plan.disabled != "":
+		return errors.New(plan.disabled)
+	case plan.action == "" && plan.note != "":
+		return errors.New(plan.note)
+	case plan.action == "":
+		return errors.New(hintNothingToDo)
+	}
+	return nil
+}
+
+// markPartStartLocked refuses an addon part's job that is not allowed, and
+// otherwise shows its row as downloading. user says the player asked: only then
+// does an earlier failure stop counting. a.mu is held.
+func (a *App) markPartStartLocked(p part, user bool) error {
+	if err := a.partAllowedLocked(p); err != nil {
+		return err
+	}
+	j := a.jobLocked(p)
+	failedFor := j.failedFor
+	if user {
+		failedFor = ""
+	}
+	*j = partJob{state: jobDownloading, failedFor: failedFor}
+	if p == partAddon {
+		a.installHint = ""
+	}
+	return nil
 }
 
 // removeFullPlayer takes the Full Player away. The row shows the work as

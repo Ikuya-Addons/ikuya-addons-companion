@@ -84,7 +84,7 @@ func (a *App) stoppedLocked(now time.Time) {
 	default:
 		a.setToastLocked(Toast{Text: text}, "", true)
 	}
-	a.upd.needsConfirm = false
+	a.clearConfirmLocked()
 	a.upd.err = text
 }
 
@@ -121,7 +121,7 @@ func (a *App) Tick() {
 		a.installHint = ""
 	} else if !directAttached(directState) {
 		// The question only makes sense while something would be closed.
-		a.upd.needsConfirm = false
+		a.clearConfirmLocked()
 	}
 	doCheck := !a.busy && !now.Before(a.nextCheck)
 	due := a.autoPartLocked(cfg, st)
@@ -264,14 +264,14 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 		if a.upd.rel != nil && a.upd.rel.Newer(a.d.Version) {
 			a.upd.state = updAvailable
 		}
-		a.upd.needsConfirm = false
+		a.clearConfirmLocked()
 		a.upd.err = errText(err)
 		if manual {
 			a.setToastLocked(Toast{Text: a.upd.err}, "", true)
 		}
 	default:
 		a.upd.rel = &rel
-		a.upd.needsConfirm = false
+		a.clearConfirmLocked()
 		if !rel.Newer(a.d.Version) {
 			a.upd.state = updIdle
 			break
@@ -318,7 +318,7 @@ func (a *App) startUpdate(confirmed bool) error {
 		return errors.New("there is no update to install")
 	}
 	if !confirmed && (st.Phase == engine.Linked || closesSpotify) {
-		a.upd.needsConfirm = true
+		a.upd.needsConfirm, a.upd.confirmAll = true, false
 		a.mu.Unlock()
 		return nil
 	}
@@ -343,19 +343,31 @@ func (a *App) canUpdateLocked(retry bool) bool {
 
 func (a *App) beginUpdate(retry bool) error {
 	return a.begin(func() error {
-		if !a.canUpdateLocked(retry) {
-			return errors.New("there is no update to install")
-		}
-		// Installing Spicetify, updating it and applying it all run for minutes and
-		// change the Spotify app; the companion does not replace itself meanwhile.
-		if a.cli.job {
-			return errors.New(msgCLIBusy)
-		}
-		a.upd.state = updDownloading
-		a.upd.done, a.upd.total, a.upd.err = 0, 0, ""
-		a.upd.needsConfirm = false
-		return nil
+		return a.markCompanionStartLocked(retry)
 	}, func(ctx context.Context) { a.runCompanion(ctx) })
+}
+
+// markCompanionStartLocked refuses the companion's update when it is not due,
+// and otherwise shows its row as downloading. a.mu is held.
+func (a *App) markCompanionStartLocked(retry bool) error {
+	if !a.canUpdateLocked(retry) {
+		return errors.New("there is no update to install")
+	}
+	// Installing Spicetify, updating it and applying it all run for minutes and
+	// change the Spotify app; the companion does not replace itself meanwhile.
+	if a.cli.job {
+		return errors.New(msgCLIBusy)
+	}
+	a.upd.state = updDownloading
+	a.upd.done, a.upd.total, a.upd.err = 0, 0, ""
+	a.clearConfirmLocked()
+	return nil
+}
+
+// clearConfirmLocked withdraws the open question, whichever update it was for.
+// a.mu is held.
+func (a *App) clearConfirmLocked() {
+	a.upd.needsConfirm, a.upd.confirmAll = false, false
 }
 
 func (a *App) failUpdate(state UpdateState, err error, cleanup func()) {

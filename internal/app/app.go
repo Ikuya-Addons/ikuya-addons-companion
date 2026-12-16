@@ -155,6 +155,12 @@ type Snapshot struct {
 		Error        string      `json:"error"`
 		PageURL      string      `json:"pageUrl"`
 		NeedsConfirm bool        `json:"needsConfirm"`
+		// ConfirmFor is what the question is about while NeedsConfirm: "companion"
+		// for the companion's own update, "all" for Update all. Otherwise "".
+		ConfirmFor string `json:"confirmFor"`
+		// AllParts are the parts Update all would run, in run order. It holds two
+		// or more, or is empty: the page shows the button when it is not.
+		AllParts []string `json:"allParts"`
 		// ConfirmNote is the sentence the page adds to its own, when going on
 		// closes something besides the game link.
 		ConfirmNote string `json:"confirmNote"`
@@ -271,6 +277,9 @@ type updateState struct {
 	done, total  int64
 	err          string
 	needsConfirm bool
+	// confirmAll says the open question is for Update all, not for the
+	// companion's own update.
+	confirmAll bool
 }
 
 // New returns an App and reads the slow state once.
@@ -478,6 +487,18 @@ func (a *App) Snapshot() Snapshot {
 	if u.NeedsConfirm && closesSpotify {
 		u.ConfirmNote = msgSpotifyWillClose
 	}
+	if u.NeedsConfirm {
+		u.ConfirmFor = string(partCompanion)
+		if a.upd.confirmAll {
+			u.ConfirmFor = "all"
+		}
+	}
+	u.AllParts = []string{}
+	if all := a.allPlanLocked(); len(all) >= 2 {
+		for _, p := range all {
+			u.AllParts = append(u.AllParts, string(p))
+		}
+	}
 
 	s.Spotify = a.spotifyView(cfg, spotSt, spotRunning)
 	s.Spotify.CLI, s.SpotifyMark = a.cliViewLocked(cfg, a.d.Now())
@@ -672,7 +693,15 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return a.startCheck(true)
 	case "startUpdate":
 		return a.startUpdate(false)
+	case "updateAll":
+		return a.startAll(false)
 	case "confirmUpdate":
+		a.mu.Lock()
+		all := a.upd.confirmAll
+		a.mu.Unlock()
+		if all {
+			return a.startAll(true)
+		}
 		return a.startUpdate(true)
 	case "dismissToast":
 		a.mu.Lock()
@@ -692,7 +721,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		}
 		a.mu.Lock()
 		a.page = p
-		a.upd.needsConfirm = false
+		a.clearConfirmLocked()
 		a.mu.Unlock()
 		if p == pageSpotify && a.d.CLI != nil && a.d.Store.Get().SpicetifyOn() {
 			// The page that shows what Spicetify has, in Spicetify mode: look at it
