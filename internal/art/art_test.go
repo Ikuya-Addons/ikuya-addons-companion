@@ -2,12 +2,15 @@ package art
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -550,5 +553,20 @@ func TestPlaceNeverTakesTheTrackCoverAway(t *testing.T) {
 	// A picture placed for the track is reused by a row at no cost.
 	if s.Place(track) == 0 {
 		t.Fatal("a row could not reuse the track's file")
+	}
+}
+
+// Only a missing index counts as a missing pool: any other lookup error is
+// not proof the folder was replaced.
+func TestPoolPresentIsFalseOnlyForAMissingIndex(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("needs a name the file system rejects without saying the file is missing")
+	}
+	dir := filepath.Join(t.TempDir(), "a*b")
+	if _, err := os.Lstat(filepath.Join(dir, indexName)); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("lookup error %v is not the kind this test needs", err)
+	}
+	if !Open(dir).PoolPresent() {
+		t.Fatal("an unreadable lookup counted as a missing pool")
 	}
 }

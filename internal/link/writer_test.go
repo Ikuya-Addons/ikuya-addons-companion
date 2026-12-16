@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/wowify/wowify/companion/internal/protocol"
@@ -704,5 +706,23 @@ func TestSmallPoolCreatesExactlyNSlots(t *testing.T) {
 	}
 	if size(t, filepath.Join(dir, SlotName(8))) == 0 {
 		t.Fatal("slot 8 not written")
+	}
+}
+
+// Only a missing file counts as no session: any other lookup error (access
+// denied, a sharing violation during a scan) is not proof the folder was replaced.
+func TestHasSessionIsFalseOnlyForAMissingFile(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("needs a name the file system rejects without saying the file is missing")
+	}
+	dir := filepath.Join(t.TempDir(), "a*b")
+	if _, err := os.Lstat(filepath.Join(dir, SessionFileName)); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Skipf("lookup error %v is not the kind this test needs", err)
+	}
+	if !NewWriter(dir, 0).HasSession() {
+		t.Fatal("an unreadable lookup counted as a missing session file")
+	}
+	if NewWriter(t.TempDir(), 0).HasSession() {
+		t.Fatal("a missing session file counted as present")
 	}
 }

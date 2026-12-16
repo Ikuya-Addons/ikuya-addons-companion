@@ -158,7 +158,9 @@ func (s *Store) EnsurePool() (created int, err error) {
 // with the rest, and EnsurePool then makes the pool again.
 func (s *Store) PoolPresent() bool {
 	_, err := os.Lstat(filepath.Join(s.dir, indexName))
-	return err == nil
+	// Only a file that is not there counts as missing: another lookup error
+	// (access denied, a sharing violation) says nothing about the folder.
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // OnHello tells the store which game load is linked. sawPool says the caller

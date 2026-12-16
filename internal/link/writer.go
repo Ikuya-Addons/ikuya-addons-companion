@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -173,7 +174,16 @@ func (w *Writer) checkSlots(first uint32, n int) error {
 // tells a link directory that was set up earlier from a new one.
 func (w *Writer) HasSession() bool {
 	_, err := os.Lstat(filepath.Join(w.dir, SessionFileName))
-	return err == nil
+	// Only a file that is not there counts as missing: another lookup error
+	// (access denied, a sharing violation) says nothing about the folder.
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+// Token is the session token the sentinel holds now, 0 before StartSession.
+func (w *Writer) Token() uint32 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.token
 }
 
 // EnsurePool creates every missing slot file and the sentinel as an empty file.

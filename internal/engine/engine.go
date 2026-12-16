@@ -174,6 +174,10 @@ type Engine struct {
 	// this run. A hello that carries the session token then comes from a game
 	// load that began after both existed.
 	coversWithLink bool
+	// repairing: the addon folder was replaced and its files are being made
+	// again. The repair has its own log line, so setup adds none of the
+	// first-start ones until it succeeds.
+	repairing bool
 
 	// player
 	player      media.Player
@@ -396,6 +400,7 @@ func (e *Engine) prepare(now time.Time) bool {
 			// An addon manager swapped the folder: our files went with it.
 			// Prepare it as on a first start, which also raises the reload hint.
 			e.d.Log("engine: the addon folder was replaced; preparing it again")
+			e.repairing = true
 		}
 		if dir != e.dir || replaced {
 			e.dir, e.w, e.covers, e.coversWithLink = "", nil, nil, false
@@ -445,7 +450,9 @@ func (e *Engine) setup(now time.Time, dir string) {
 	e.clearLogged("pool")
 	if created > 0 {
 		e.reload = true
-		e.d.Log("engine: reload needed: created %d link files in %s; type /reload in game", created, dir)
+		if !e.repairing {
+			e.d.Log("engine: reload needed: created %d link files in %s; type /reload in game", created, dir)
+		}
 	}
 	if err := w.Clean(); err != nil {
 		e.logChanged("clean", "engine: clean: %v", err)
@@ -459,6 +466,7 @@ func (e *Engine) setup(now time.Time, dir string) {
 	}
 	e.clearLogged("session")
 	e.dir, e.w = dir, w
+	e.repairing = false
 }
 
 // setupCovers makes the cover store for the link directory dir. A failure
@@ -477,7 +485,7 @@ func (e *Engine) setupCovers(dir string) {
 		return
 	}
 	e.clearLogged("covers")
-	if created > 0 {
+	if created > 0 && !e.repairing {
 		e.d.Log("engine: created %d cover files; type /reload in game to see covers", created)
 	}
 	e.covers = c

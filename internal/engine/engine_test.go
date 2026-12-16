@@ -684,7 +684,7 @@ func TestEnginePoolCreatedReportsReloadNeeded(t *testing.T) {
 	if r.logged("reload needed") != 1 || !strings.Contains(strings.Join(r.logs, "\n"), "16385") {
 		t.Fatalf("logs: %q", r.logs)
 	}
-	r.see(win1, helloPx(nonceB, 0x5151)) // after /reload: the addon read the session file
+	r.see(win1, helloPx(nonceB, r.token())) // after /reload: the addon read the session file
 	if r.e.Status().ReloadNeeded {
 		t.Fatal("ReloadNeeded survived a hello with a token")
 	}
@@ -1520,7 +1520,8 @@ func TestEngineDefaultCoverStoreIsTheArtFolderBesideTheLink(t *testing.T) {
 // in place and says so by reporting the session token. No reload is needed.
 func TestEngineNewFilesSeenByALaterGameLoadNeedNoReload(t *testing.T) {
 	r := newRigFresh(t)
-	r.see(win1, helloPx(nonceA, 0x5151))
+	r.see(win1, make([]color.RGBA, link.StripCells)) // the files are made
+	r.see(win1, helloPx(nonceA, r.token()))
 	if r.e.Status().Phase != Linked || r.e.Status().ReloadNeeded {
 		t.Fatalf("status %+v", r.e.Status())
 	}
@@ -2225,6 +2226,10 @@ func (r *rig) idle() {
 	r.see(win1, make([]color.RGBA, link.StripCells))
 }
 
+// token is the session token the engine's writer holds now: what a game that
+// loads from here on reads and reports.
+func (r *rig) token() uint32 { return r.e.w.Token() }
+
 func (r *rig) sessionPath() string { return filepath.Join(r.dir, link.SessionFileName) }
 
 func (r *rig) removeSession() {
@@ -2260,7 +2265,7 @@ func TestEngineRecreatesTheSessionFileWhenTheFolderWasReplaced(t *testing.T) {
 	if n := r.logged("addon folder was replaced"); n != 1 {
 		t.Fatalf("logged %d times: %q", n, r.logs)
 	}
-	r.see(win1, helloPx(nonceB, 0x5151)) // after /reload: the addon read the new session file
+	r.see(win1, helloPx(nonceB, r.token())) // after /reload: the addon read the new session file
 	if r.e.Status().ReloadNeeded {
 		t.Fatal("ReloadNeeded survived a hello with a token")
 	}
@@ -2401,5 +2406,94 @@ func TestEngineIntactFolderIsNeverRebuilt(t *testing.T) {
 	}
 	if r.logged("addon folder was replaced") != 0 || r.e.Status().ReloadNeeded {
 		t.Fatalf("repair reported for an intact folder: %+v %q", r.e.Status(), r.logs)
+	}
+}
+
+// The game that was running when the folder was replaced goes on showing its
+// old hello, with the token it read long ago. It has not seen the new files, so
+// only a hello that carries the token the writer holds now ends the hint.
+func TestEngineRepairHintStaysUntilTheGameReportsTheCurrentToken(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	old := r.token()
+	r.see(win1, helloPx(nonceA, old)) // the running game read this token
+	r.removeSession()
+	r.idle()
+	if !r.e.Status().ReloadNeeded {
+		t.Fatalf("status %+v: no reload hint", r.e.Status())
+	}
+	if r.token() == old {
+		t.Fatal("the repair kept the old token")
+	}
+	r.see(win1, helloPx(nonceA, old)) // still the old load
+	if !r.e.Status().ReloadNeeded {
+		t.Fatal("the old game's hello cleared the reload hint")
+	}
+	if last := r.covers.sawPool[len(r.covers.sawPool)-1]; last {
+		t.Fatal("the old game's hello told the cover store it saw the new pool")
+	}
+	r.see(win1, helloPx(nonceB, r.token())) // after /reload
+	if r.e.Status().ReloadNeeded {
+		t.Fatal("the reload hint stayed after the game reloaded")
+	}
+	if last := r.covers.sawPool[len(r.covers.sawPool)-1]; !last {
+		t.Fatal("the cover store was not told the reloaded game saw the pool")
+	}
+}
+
+// A repair that cannot write the folder logs its failure once and tries again
+// no more often than the ordinary setup retry.
+func TestEngineFailedRepairRetriesSlowlyAndLogsOnce(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	attempts := 0
+	r.e.d.NewWriter = func(d string) *link.Writer {
+		attempts++
+		// The parent of this folder does not exist, so EnsurePool refuses.
+		return link.NewWriter(filepath.Join(d, "missing", "linkdata"), 0, link.WithPool(testPool))
+	}
+	r.removeSession()
+	start := r.now
+	for r.now.Sub(start) < 5*retryEvery {
+		r.idle()
+	}
+	if want := 5 + 1; attempts > want {
+		t.Fatalf("%d setup attempts in five retry intervals, want at most %d", attempts, want)
+	}
+	if attempts < 2 {
+		t.Fatalf("%d setup attempts: the repair was never retried", attempts)
+	}
+	if n := r.logged("link files:"); n != 1 {
+		t.Fatalf("the failure was logged %d times: %q", n, r.logs)
+	}
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("the repair was announced %d times", n)
+	}
+	if r.logged("reload needed") != 0 {
+		t.Fatalf("a failed repair claimed it made files: %q", r.logs)
+	}
+}
+
+// One repair is one line, not the first-start lines as well.
+func TestEngineRepairLogsOneLine(t *testing.T) {
+	r := newRigFresh(t)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	r.link(nonceA)
+	r.mu.Lock()
+	before := len(r.logs)
+	r.mu.Unlock()
+	if err := os.RemoveAll(filepath.Join(filepath.Dir(r.dir), "art")); err != nil {
+		t.Fatal(err)
+	}
+	r.removeSession()
+	r.idle()
+	if !r.e.Status().ReloadNeeded {
+		t.Fatalf("status %+v: no reload hint", r.e.Status())
+	}
+	r.mu.Lock()
+	added := append([]string(nil), r.logs[before:]...)
+	r.mu.Unlock()
+	if len(added) != 1 || !strings.Contains(added[0], "addon folder was replaced") {
+		t.Fatalf("a repair logged %q, want one line", added)
 	}
 }

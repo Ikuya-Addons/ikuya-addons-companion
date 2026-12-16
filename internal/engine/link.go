@@ -113,12 +113,15 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 		e.d.Log("engine: linked to window %#x, nonce %s", w.HWND, link.NonceString(nonce))
 	}
 	e.lastFrame = now
+	// A load that started before the link files existed cannot read the
+	// session file and reports token 0, and one that started before they were
+	// made again reports the old token. Only the token the writer holds now
+	// proves the load read the current files and is past /reload.
+	current := token != 0 && token == e.w.Token()
 	if e.covers != nil {
-		e.covers.OnHello(nonce, e.coversWithLink && token != 0)
+		e.covers.OnHello(nonce, e.coversWithLink && current)
 	}
-	if token != 0 {
-		// A load that started before the link files existed cannot read the
-		// session file and reports token 0; one that did read it is past /reload.
+	if current {
 		e.reload = false
 	}
 	if !e.haveNonce || nonce != e.nonce {
