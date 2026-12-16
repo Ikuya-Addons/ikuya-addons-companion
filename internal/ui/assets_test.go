@@ -362,3 +362,30 @@ func TestPartRowsHoldOnlyWhatARowMayHold(t *testing.T) {
 		t.Errorf("found %d rows, want 3", rows)
 	}
 }
+
+// A failed update of the companion is told once, on its own row: the lead
+// under the heading has no second copy of the error.
+func TestFailedCompanionUpdateIsShownOnceOnItsRow(t *testing.T) {
+	code := renderCode(t, readAsset(t, "app.js"))
+	if strings.Contains(code, "u.error") {
+		t.Error("the render code shows the update error beside the row's own note")
+	}
+}
+
+// What the page offers follows what the snapshot says: Setup's install button
+// is the addon row's action, and Remove is greyed by the reason the snapshot
+// gives.
+func TestPageFollowsTheRowsForInstallAndRemove(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{
+		"show(btn, !!s.parts.addon.action);",
+		"rm.disabled = !!parts.full.removeDisabled;",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if !strings.Contains(renderCode(t, js), "removeDisabled") {
+		t.Error("the render code never reads removeDisabled")
+	}
+}

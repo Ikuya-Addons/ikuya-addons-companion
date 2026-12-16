@@ -315,7 +315,7 @@ func (a *App) startUpdate(confirmed bool) error {
 	a.mu.Lock()
 	if !a.canUpdateLocked(true) {
 		a.mu.Unlock()
-		return errors.New("there is no update to install")
+		return errors.New("There is no update to install")
 	}
 	if !confirmed && (st.Phase == engine.Linked || closesSpotify) {
 		a.upd.needsConfirm, a.upd.confirmAll = true, false
@@ -351,7 +351,7 @@ func (a *App) beginUpdate(retry bool) error {
 // and otherwise shows its row as downloading. a.mu is held.
 func (a *App) markCompanionStartLocked(retry bool) error {
 	if !a.canUpdateLocked(retry) {
-		return errors.New("there is no update to install")
+		return errors.New("There is no update to install")
 	}
 	// Installing Spicetify, updating it and applying it all run for minutes and
 	// change the Spotify app; the companion does not replace itself meanwhile.

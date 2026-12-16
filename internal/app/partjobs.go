@@ -21,7 +21,7 @@ const (
 	hintAddonFailed     = "The addon could not be installed. See the log for the reason."
 	hintAddonStaging    = "A leftover folder next to the addon is in the way. Delete it, then try again."
 	hintAddonBadArchive = "The addon download was not in the expected form."
-	hintNothingToDo     = "there is nothing to install"
+	hintNothingToDo     = "There is nothing to install"
 )
 
 // errNoUpdates is what releaseFor returns in a build that has no release source.
@@ -123,6 +123,12 @@ func (a *App) releaseFor(ctx context.Context) (update.Release, error) {
 	}
 	a.mu.Lock()
 	a.upd.rel = &rel
+	// The companion's own row works from the same release: it offers its update
+	// now, not after the next check. The notification for a release is the
+	// check's, which tells the player once per release.
+	if a.upd.state == updIdle && rel.Newer(a.d.Version) {
+		a.upd.state = updAvailable
+	}
 	a.mu.Unlock()
 	return rel, nil
 }

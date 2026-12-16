@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -388,4 +389,62 @@ func TestPartsFullPlayerWaitsForTheWoWifyAddon(t *testing.T) {
 	if got := a.Snapshot().Parts.Full; got.Action != "update" || got.Disabled != "Update the WoWify addon first" {
 		t.Errorf("full row = %+v", got)
 	}
+}
+
+// Remove waits while anything else runs, a job or a release check, and the row
+// says why in the app's own words.
+func TestFullPlayerRemoveIsGreyedWhileAJobOrACheckRuns(t *testing.T) {
+	removeOf := func(a *App) string { return a.Snapshot().Parts.Full.RemoveDisabled }
+	t.Run("idle", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		if row := a.Snapshot().Parts.Full; !row.CanRemove || row.RemoveDisabled != "" {
+			t.Errorf("row = %+v", row)
+		}
+	})
+	t.Run("a job runs", func(t *testing.T) {
+		f := autoFake()
+		f.assetGate = make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(f.assetGate) }) }
+		t.Cleanup(release)
+		a := allApp(t, f)
+		if err := a.Do("updatePart", raw("addon")); err != nil {
+			t.Fatal(err)
+		}
+		waitForCall(t, f, "FetchAsset")
+		if got := removeOf(a); got != hintBusy {
+			t.Errorf("removeDisabled = %q", got)
+		}
+		if err := a.Do("removeFullPlayer", nil); err == nil {
+			t.Error("the removal was accepted while a job runs")
+		}
+		release()
+		a.wait()
+	})
+	t.Run("a check runs", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.latestGate = make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(f.latestGate) }) }
+		t.Cleanup(release)
+		if err := a.Do("checkUpdate", nil); err != nil {
+			t.Fatal(err)
+		}
+		waitForCall(t, f, "Latest")
+		if got := removeOf(a); got != hintBusy {
+			t.Errorf("removeDisabled = %q", got)
+		}
+		release()
+		a.wait()
+	})
+	t.Run("nothing to remove", func(t *testing.T) {
+		f := autoFake()
+		f.fullState = addon.State{}
+		a := allApp(t, f)
+		if row := a.Snapshot().Parts.Full; row.CanRemove || row.RemoveDisabled != "" {
+			t.Errorf("row = %+v", row)
+		}
+	})
 }

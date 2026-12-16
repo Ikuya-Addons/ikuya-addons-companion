@@ -198,7 +198,7 @@ func TestAddonJobRefusals(t *testing.T) {
 	}{
 		{"no game folder", func(f *fake) { f.rootOK = false }, hintChooseGame},
 		{"development install", func(f *fake) { f.addonState = addon.State{Installed: true, Dev: true} }, hintDev},
-		{"already at the release", func(f *fake) { f.addonState = addon.State{Installed: true, Version: "2.0.0"} }, "there is nothing to install"},
+		{"already at the release", func(f *fake) { f.addonState = addon.State{Installed: true, Version: "2.0.0"} }, "There is nothing to install"},
 		{"release without an addon", func(f *fake) { f.latest.Assets = nil }, hintNoAddonAsset},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -394,7 +394,7 @@ func TestFullPlayerJobRefusals(t *testing.T) {
 		{"Full Player is a link", func(f *fake) { f.fullState = addon.State{Installed: true, Dev: true} }, nil, hintFullDev},
 		{"release without a Full Player", func(f *fake) { f.latest.Assets = nil }, nil, hintFullNoAsset},
 		{"build without a Full Player", nil, func(d *Deps) { d.InstallFull = nil }, hintFullUnavailable},
-		{"already at the release", func(f *fake) { f.fullState = addon.State{Installed: true, Version: "2.0.0"} }, nil, "there is nothing to install"},
+		{"already at the release", func(f *fake) { f.fullState = addon.State{Installed: true, Version: "2.0.0"} }, nil, "There is nothing to install"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
@@ -723,5 +723,50 @@ func TestUpdatePartNeedsAKnownPart(t *testing.T) {
 	}
 	if err := a.Do("updatePart", raw(3)); err == nil {
 		t.Error("a number was accepted")
+	}
+}
+
+// A release that an addon job finds by itself is the release the companion row
+// works from too: its button appears at once, the state moves to available, and
+// the one notification per release is left to the ordinary check.
+func TestAReleaseFoundByAnAddonJobOffersTheCompanionUpdate(t *testing.T) {
+	f := newFake()
+	f.withAddonAsset()
+	a, _ := newApp(t, f, config.Config{})
+	if row := a.Snapshot().Parts.Companion; row.Action != "" {
+		t.Fatalf("setup: companion row = %+v", row)
+	}
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	s := a.Snapshot()
+	if s.Update.State != "available" || s.Parts.Companion.Action != "update" || s.Parts.Companion.Status != "available" {
+		t.Errorf("update %+v, companion row %+v", s.Update, s.Parts.Companion)
+	}
+	if len(f.notifies) != 0 {
+		t.Errorf("the job notified: %q", f.notifies)
+	}
+	// The check that runs afterwards tells the player once.
+	if err := a.Do("checkUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if len(f.notifies) != 1 {
+		t.Errorf("notifications = %q, want one", f.notifies)
+	}
+}
+
+func TestAReleaseFoundByAnAddonJobThatIsNotNewerLeavesTheCompanionAlone(t *testing.T) {
+	f := newFake()
+	f.latest.Version = "1.0.0"
+	f.withAddonAsset()
+	a, _ := newApp(t, f, config.Config{})
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if s := a.Snapshot(); s.Update.State != "idle" || s.Parts.Companion.Action != "" {
+		t.Errorf("update %+v, companion row %+v", s.Update, s.Parts.Companion)
 	}
 }

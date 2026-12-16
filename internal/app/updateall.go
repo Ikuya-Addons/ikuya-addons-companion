@@ -9,7 +9,7 @@ import (
 )
 
 // errNothingToUpdate is what Update all answers when no part is due.
-var errNothingToUpdate = errors.New("there is nothing to update")
+var errNothingToUpdate = errors.New("There is nothing to update")
 
 // allPlanLocked is the parts Update all would run, in run order. Nothing is
 // listed while no release is known: a row then shows what is installed and

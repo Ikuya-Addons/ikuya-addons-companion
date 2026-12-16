@@ -510,8 +510,8 @@ func TestUpdateConfirmationNames(t *testing.T) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		u := r.a.Snapshot().Update
-		if u.NeedsConfirm != tc.wantConfirm || u.ConfirmNote != tc.wantNote {
-			t.Errorf("%s: needsConfirm=%v note=%q", tc.name, u.NeedsConfirm, u.ConfirmNote)
+		if u.NeedsConfirm != tc.wantConfirm || strings.Contains(u.ConfirmText, msgSpotifyWillClose) != (tc.wantNote != "") {
+			t.Errorf("%s: needsConfirm=%v text=%q", tc.name, u.NeedsConfirm, u.ConfirmText)
 		}
 		if tc.wantConfirm && r.f.count("Fetch") != 0 {
 			t.Errorf("%s: installed without asking", tc.name)

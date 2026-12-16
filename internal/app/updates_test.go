@@ -1,10 +1,13 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
@@ -298,7 +301,7 @@ func TestSecondLongActionRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, act := range []string{"checkUpdate", "installAddon"} {
-		if err := a.Do(act, nil); err == nil || err.Error() != "already working" {
+		if err := a.Do(act, nil); err == nil || err.Error() != "Already working" {
 			t.Errorf("%s: %v", act, err)
 		}
 	}
@@ -614,21 +617,53 @@ func TestUpdateAsksForMemoryToBeReturnedAfterTheDownload(t *testing.T) {
 	}
 }
 
-func TestSnapshotNamesTheLatestCompanionAndAddonVersions(t *testing.T) {
+// The update view carries only what the page reads: the versions of the parts
+// are on their rows, and the question arrives whole as confirmText.
+func TestSnapshotUpdateHoldsNoUnreadKeys(t *testing.T) {
 	f := newFake()
-	f.latest.AddonVersion = "1.5.0" // the release is 2.0.0
 	a := availableApp(t, f, config.Config{})
-	u := a.Snapshot().Update
-	if u.Latest != "2.0.0" || u.AddonLatest != "1.5.0" {
-		t.Errorf("latest %q, addon latest %q", u.Latest, u.AddonLatest)
+	b, err := json.Marshal(a.Snapshot().Update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"latest", "addonLatest", "confirmNote"} {
+		if _, ok := keys[gone]; ok {
+			t.Errorf("the update view still carries %q", gone)
+		}
+	}
+	if row := a.Snapshot().Parts; row.Companion.Latest != "2.0.0" || row.Addon.Latest != "2.0.0" {
+		t.Errorf("rows = %+v", row)
 	}
 }
 
-func TestSnapshotNamesTheExpectedAddonBeforeAnyCheck(t *testing.T) {
+// A refusal is shown to the player as it is, so it starts with a capital letter.
+func TestRefusalsStartWithACapital(t *testing.T) {
 	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
 	a, _ := newApp(t, f, config.Config{})
-	u := a.Snapshot().Update
-	if u.Latest != "" || u.AddonLatest != "1.0.0" {
-		t.Errorf("latest %q, addon latest %q", u.Latest, u.AddonLatest)
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: no refusal", name)
+			return
+		}
+		if r, _ := utf8.DecodeRuneInString(err.Error()); !unicode.IsUpper(r) {
+			t.Errorf("%s: %q does not start with a capital", name, err)
+		}
 	}
+	check("nothing to install", a.Do("installAddon", nil))
+	check("no update", a.Do("startUpdate", nil))
+	check("nothing to update", a.Do("updateAll", nil))
+	check("nothing to confirm", a.Do("confirmUpdate", nil))
+	a.mu.Lock()
+	a.busy = true
+	a.mu.Unlock()
+	check("busy", a.Do("checkUpdate", nil))
+	a.mu.Lock()
+	a.busy = false
+	a.mu.Unlock()
 }

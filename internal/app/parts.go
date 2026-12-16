@@ -89,19 +89,22 @@ const jobNotWritable = "notWritable"
 
 // PartView is one row of the updates page.
 type PartView struct {
-	ID         string `json:"id"` // companion, addon or full
-	Installed  bool   `json:"installed"`
-	Version    string `json:"version"` // installed version, "" when none or unreadable
-	Latest     string `json:"latest"`  // what the newest release carries for this part, "" before any check
-	Status     string `json:"status"`
-	Action     string `json:"action"`     // "", install or update
-	Disabled   string `json:"disabled"`   // reason Action is greyed, "" when not greyed
-	CanRemove  bool   `json:"canRemove"`  // Full Player only
-	AutoUpdate bool   `json:"autoUpdate"` // this part's switch
-	Job        string `json:"job"`        // "", downloading, installing, failed, notWritable
-	Done       int64  `json:"done"`
-	Total      int64  `json:"total"`
-	Note       string `json:"note"` // plain words: reload hint, refusal, failure sentence
+	ID        string `json:"id"` // companion, addon or full
+	Installed bool   `json:"installed"`
+	Version   string `json:"version"` // installed version, "" when none or unreadable
+	Latest    string `json:"latest"`  // what the newest release carries for this part, "" before any check
+	Status    string `json:"status"`
+	Action    string `json:"action"`    // "", install or update
+	Disabled  string `json:"disabled"`  // reason Action is greyed, "" when not greyed
+	CanRemove bool   `json:"canRemove"` // Full Player only
+	// RemoveDisabled is the reason Remove is greyed, "" when it is not; Full
+	// Player only.
+	RemoveDisabled string `json:"removeDisabled"`
+	AutoUpdate     bool   `json:"autoUpdate"` // this part's switch
+	Job            string `json:"job"`        // "", downloading, installing, failed, notWritable
+	Done           int64  `json:"done"`
+	Total          int64  `json:"total"`
+	Note           string `json:"note"` // plain words: reload hint, refusal, failure sentence
 }
 
 // Parts is the three rows.
@@ -275,6 +278,10 @@ func (a *App) partViewLocked(p part, cfg config.Config) PartView {
 			v.Version = a.fullSt.Version
 		}
 		v.CanRemove = v.Installed && status != partDev
+		if v.CanRemove && a.busy {
+			// A job or a check is running; the removal is a job too.
+			v.RemoveDisabled = hintBusy
+		}
 		v.AutoUpdate = cfg.AutoUpdateFullPlayer
 	}
 	if rel != nil {

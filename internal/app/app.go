@@ -159,20 +159,12 @@ type Snapshot struct {
 		// AllParts are the parts Update all would run, in run order. It holds two
 		// or more, or is empty: the page shows the button when it is not.
 		AllParts []string `json:"allParts"`
-		// ConfirmNote is the sentence the page adds to its own, when going on
-		// closes something besides the game link.
-		ConfirmNote string `json:"confirmNote"`
 		// ConfirmText is the whole question the page shows while NeedsConfirm:
 		// what going on interrupts, then "Update anyway?".
 		ConfirmText string `json:"confirmText"`
 		// RestartNote says when the companion restarts, while the companion's own
 		// update is offered or running; "" otherwise.
 		RestartNote string `json:"restartNote"`
-		// Latest is the newest released companion version the last check found,
-		// "" before any check answered. AddonLatest is the addon version that
-		// release carries, or the one this build expects while none is known.
-		Latest      string `json:"latest"`
-		AddonLatest string `json:"addonLatest"`
 	} `json:"update"`
 	Spotify SpotifyView `json:"spotify"`
 	Direct  DirectView  `json:"direct"`
@@ -197,7 +189,7 @@ const (
 	hintRestart     = "Restart the game to load the new files"
 	hintNoUpdates   = "Updates are not set up in this build"
 	subSetup        = "Three steps. The last one happens by itself when the game is open."
-	errAlreadyBusy  = "already working"
+	errAlreadyBusy  = "Already working"
 	musicSpotify    = "spotify"
 	captureScreen   = "screen"
 	capturePrintWin = "printwindow"
@@ -445,7 +437,7 @@ func (a *App) Snapshot() Snapshot {
 	s.Game.Error = a.folderErr
 
 	s.Addon.State, s.Addon.Version, s.Addon.Hint = a.addonViewLocked()
-	s.Notice = a.noticeLocked()
+	s.Notice = noticeFor(s.Addon.State, s.Addon.Hint)
 	if a.installHint != "" {
 		s.Addon.Hint = a.installHint
 	}
@@ -476,27 +468,21 @@ func (a *App) Snapshot() Snapshot {
 		u.Version = r.Version
 		u.Notes = truncate(r.Notes, notesLimit)
 	}
-	u.AddonLatest = a.d.AddonVersion
 	if r := a.upd.rel; r != nil && u.State != updUnconfigured {
 		u.PageURL = r.PageURL
-		u.Latest = r.Version
-		if r.AddonVersion != "" {
-			u.AddonLatest = r.AddonVersion
-		}
 	}
 	closesSpotify := a.closesSpotify(cfg)
 	u.NeedsConfirm = a.upd.needsConfirm && (linked || closesSpotify)
-	if u.NeedsConfirm && closesSpotify {
-		u.ConfirmNote = msgSpotifyWillClose
-	}
 	if u.NeedsConfirm {
 		u.ConfirmFor = string(partCompanion)
 		if a.upd.confirmAll {
 			u.ConfirmFor = "all"
 		}
-	}
-	if u.NeedsConfirm {
-		u.ConfirmText = confirmText(u.ConfirmFor, linked, u.ConfirmNote)
+		spotifyNote := ""
+		if closesSpotify {
+			spotifyNote = msgSpotifyWillClose
+		}
+		u.ConfirmText = confirmText(u.ConfirmFor, linked, spotifyNote)
 	}
 	switch {
 	case a.runningLocked(partCompanion):
@@ -618,7 +604,14 @@ func (a *App) AddonNotice() string {
 }
 
 func (a *App) noticeLocked() string {
-	switch state, _, hint := a.addonViewLocked(); state {
+	state, _, hint := a.addonViewLocked()
+	return noticeFor(state, hint)
+}
+
+// noticeFor is the notice of an addon view: its hint when the addon is out of
+// step with this companion, "" otherwise.
+func noticeFor(state, hint string) string {
+	switch state {
 	case "older", "newer":
 		return hint
 	}
@@ -749,7 +742,7 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 			return errors.New(errAlreadyBusy)
 		}
 		if !open {
-			return errors.New("there is nothing to confirm")
+			return errors.New("There is nothing to confirm")
 		}
 		if all {
 			return a.startAll(true)

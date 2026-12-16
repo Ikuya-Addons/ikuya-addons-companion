@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -978,5 +979,34 @@ func TestNeedsConfirmClearsWhenNoLongerLinked(t *testing.T) {
 	f.mu.Unlock()
 	if a.Snapshot().Update.NeedsConfirm {
 		t.Error("confirmation came back with the link")
+	}
+}
+
+// The page's fixtures copy a few sentences the app writes, so a fixture looks
+// like the real thing. Each copy must stay equal to the app's own sentence.
+func TestFixtureSentencesEqualTheApps(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "ui", "assets", "app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	for name, want := range map[string]string{
+		"wowifyFirst":   hintWoWifyFirst,
+		"anotherRuns":   hintBusy,
+		"restartLater":  msgRestartOffered,
+		"restartNow":    msgRestartRunning,
+		"askLinked":     msgLinkedCompanion,
+		"askLinkedAll":  msgLinkedAll,
+		"spotifyCloses": msgSpotifyWillClose,
+	} {
+		if !strings.Contains(js, "var "+name+" = '"+want+"';") {
+			t.Errorf("the fixture sentence %s is not %q", name, want)
+		}
+	}
+	// Sentences the fixtures write inline.
+	for _, want := range []string{hintChooseGame, hintDev, hintFullDev, hintWoWifyNewer, hintReload, hintOlder, hintNewer} {
+		if !strings.Contains(js, "'"+want+"'") {
+			t.Errorf("no fixture holds %q", want)
+		}
 	}
 }

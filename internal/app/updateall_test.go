@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -202,7 +203,7 @@ func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupt
 		}
 		a.wait()
 		u := a.Snapshot().Update
-		if !u.NeedsConfirm || u.ConfirmFor != "all" || u.ConfirmNote != "" {
+		if !u.NeedsConfirm || u.ConfirmFor != "all" || strings.Contains(u.ConfirmText, msgSpotifyWillClose) {
 			t.Fatalf("update = %+v", u)
 		}
 		if got := f.order(); got != "" {
@@ -277,7 +278,7 @@ func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupt
 		}
 		r.a.wait()
 		u := r.a.Snapshot().Update
-		if !u.NeedsConfirm || u.ConfirmFor != "all" || u.ConfirmNote != msgSpotifyWillClose {
+		if !u.NeedsConfirm || u.ConfirmFor != "all" || !strings.Contains(u.ConfirmText, msgSpotifyWillClose) {
 			t.Fatalf("update = %+v", u)
 		}
 		if got := r.f.order(); got != "" {
@@ -362,7 +363,7 @@ func TestUpdateAllWithoutAReleaseIsRefusedAndOffersNothing(t *testing.T) {
 	if got := a.Snapshot().Update.AllParts; len(got) != 0 {
 		t.Errorf("AllParts = %v", got)
 	}
-	if err := a.Do("updateAll", nil); err == nil || err.Error() != "there is nothing to update" {
+	if err := a.Do("updateAll", nil); err == nil || err.Error() != "There is nothing to update" {
 		t.Errorf("err = %v", err)
 	}
 	a.wait()
