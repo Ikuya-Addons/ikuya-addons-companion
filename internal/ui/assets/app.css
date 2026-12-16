@@ -278,7 +278,7 @@ select:hover { border-color: var(--soft); }
 .ver + p { margin: 8px 0 12px; color: var(--soft); }
 /* What is new: one block per part (Addon, Companion), each a serif heading on a rule with its
    bullets under it. The list scrolls inside its own height and fades where more is below. */
-.notes { margin: 0 0 14px; max-height: 16.5em; max-width: 62ch; overflow-y: auto; overflow-wrap: anywhere; padding-right: 10px;
+.notes { margin: 0 0 14px; max-height: 12em; max-width: 62ch; overflow-y: auto; overflow-wrap: anywhere; padding-right: 10px;
   scrollbar-width: thin; scrollbar-color: var(--rule) transparent; border-radius: 2px;
   font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
 .notes[data-more] { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
@@ -295,7 +295,10 @@ select:hover { border-color: var(--soft); }
 .notes code { font: .92em var(--mono); padding: 0 4px; border: 1px solid var(--rule); border-radius: 3px; background: var(--field); white-space: nowrap; }
 .notes strong { font-weight: 600; }
 .notes p { margin: 3px 0; color: var(--soft); font-size: 12.5px; }
-.confirm { margin: 0 0 8px; font-weight: 600; animation: page-in .28s var(--out) both; }
+/* The question asked before an update that interrupts something. It sits right above the
+   buttons that answer it. */
+.confirm { margin: 12px 0 0; padding: 9px 12px; border: 1px solid var(--arcane); border-radius: 6px; background: var(--field);
+  max-width: 62ch; animation: page-in .28s var(--out) both; }
 .meter { height: 3px; border-radius: 2px; background: var(--rule); margin: 6px 0 7px; overflow: hidden; animation: page-in .28s var(--out) both; }
 .meter i { display: block; width: 100%; height: 100%; border-radius: 2px; background: var(--arcane); transform-origin: left center;
   transform: scaleX(var(--p, 0)); transition: transform .4s var(--out); }

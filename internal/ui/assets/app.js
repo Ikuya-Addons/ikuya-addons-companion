@@ -117,6 +117,11 @@
         s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
         s.update.latest = '0.2.0'; s.update.addonLatest = '0.2.0';
         break;
+      case 'update-ask': // Update now was pressed while the game is linked
+        s.page = 'updates';
+        s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        s.update.latest = '0.2.0'; s.update.addonLatest = '0.2.0'; s.update.needsConfirm = true;
+        break;
       case 'updating':
         s.page = 'updates';
         s.update.state = 'downloading'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
@@ -1244,7 +1249,10 @@
       warn.push('The game is linked. The player shows "not connected" for a few seconds, and you will need to type /reload afterwards.');
     }
     if (u.needsConfirm && u.confirmNote) { warn.push(u.confirmNote); }
-    setText(confirm, u.needsConfirm ? warn.join(' ') + ' Press Update now again to go on.' : '');
+    setText(confirm, u.needsConfirm ? warn.join(' ') + ' Update anyway?' : '');
+    var asking = u.needsConfirm && !confirm.hasAttribute('data-asked');
+    if (asking) { confirm.setAttribute('data-asked', ''); }
+    else if (!u.needsConfirm) { confirm.removeAttribute('data-asked'); }
 
     var meter = $('upd-meter');
     var progress = state === 'downloading' || state === 'installing';
@@ -1262,12 +1270,15 @@
 
     show($('upd-release'), !!u.pageUrl && (state === 'available' || state === 'failed' || state === 'notWritable'));
     show($('upd-go'), state === 'available' || state === 'failed');
-    setText($('upd-go'), state === 'failed' ? 'Try again' : 'Update now');
+    setText($('upd-go'), state === 'failed' ? 'Try again' : (u.needsConfirm ? 'Yes, update' : 'Update now'));
     show($('upd-later'), state === 'available');
+    setText($('upd-later'), u.needsConfirm ? 'Not now' : 'Later');
     show($('upd-check'), state === 'idle');
     $('upd-check').disabled = false;
     var actions = $('upd-go').parentNode;
     show(actions, state === 'available' || state === 'failed' || state === 'idle');
+    // The question sits below the notes: bring it and the buttons that answer it into view, once.
+    if (asking && actions.scrollIntoView) { actions.scrollIntoView({ block: 'end' }); }
   }
 
   function renderToast(s) {
