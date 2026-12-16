@@ -153,6 +153,14 @@ func (s *Store) EnsurePool() (created int, err error) {
 	return created, s.save()
 }
 
+// PoolPresent reports whether the pool's index file exists. It is one file
+// lookup, no listing: a folder replaced by an addon manager loses the index
+// with the rest, and EnsurePool then makes the pool again.
+func (s *Store) PoolPresent() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, indexName))
+	return err == nil
+}
+
 // OnHello tells the store which game load is linked. sawPool says the caller
 // knows this load began after the pool existed; without that the store works
 // it out from the nonces: the load that was running when the pool was made

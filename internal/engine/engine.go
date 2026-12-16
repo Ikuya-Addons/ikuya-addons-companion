@@ -107,6 +107,9 @@ type Status struct {
 // Covers is the cover store the engine uses; art.Store implements it.
 type Covers interface {
 	EnsurePool() (created int, err error)
+	// PoolPresent is one file lookup: false when the pool's index is gone, which
+	// means the addon folder was replaced.
+	PoolPresent() bool
 	OnHello(nonce uint32, sawPool bool)
 	NeedsReload() bool
 	// Slot takes the cover as the player hands it out: see art.Prepare.
@@ -388,7 +391,13 @@ func (e *Engine) prepare(now time.Time) bool {
 		}
 		e.clearLogged("linkdir")
 		e.dirOK = true
-		if dir != e.dir {
+		replaced := dir == e.dir && e.w != nil && !e.folderIntact()
+		if replaced {
+			// An addon manager swapped the folder: our files went with it.
+			// Prepare it as on a first start, which also raises the reload hint.
+			e.d.Log("engine: the addon folder was replaced; preparing it again")
+		}
+		if dir != e.dir || replaced {
 			e.dir, e.w, e.covers, e.coversWithLink = "", nil, nil, false
 			e.unlink()
 			e.haveNonce = false
@@ -401,6 +410,13 @@ func (e *Engine) prepare(now time.Time) bool {
 		}
 	}
 	return e.w != nil
+}
+
+// folderIntact reports whether the files the engine made are still there: the
+// session file and, when covers are on, the cover pool's index. Two file
+// lookups, never a listing.
+func (e *Engine) folderIntact() bool {
+	return e.w.HasSession() && (e.covers == nil || e.covers.PoolPresent())
 }
 
 // setup makes the cover files beside dir, then runs EnsurePool, Clean and

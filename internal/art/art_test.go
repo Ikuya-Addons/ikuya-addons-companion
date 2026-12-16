@@ -210,6 +210,26 @@ func TestEnsurePoolCreatesPlaceholdersOnce(t *testing.T) {
 	}
 }
 
+func TestPoolPresentFollowsTheIndexFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "art")
+	s := Open(dir)
+	if s.PoolPresent() {
+		t.Fatal("present before EnsurePool")
+	}
+	if _, err := s.EnsurePool(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.PoolPresent() {
+		t.Fatal("absent after EnsurePool")
+	}
+	if err := os.Remove(filepath.Join(dir, "index")); err != nil {
+		t.Fatal(err)
+	}
+	if s.PoolPresent() {
+		t.Fatal("present after the index was removed")
+	}
+}
+
 func TestEnsurePoolFillsGaps(t *testing.T) {
 	s, dir := visible(t, 5)
 	if err := os.Remove(filepath.Join(dir, "a009.tga")); err != nil {

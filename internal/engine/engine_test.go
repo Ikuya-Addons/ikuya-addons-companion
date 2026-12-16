@@ -88,13 +88,23 @@ type fakeCovers struct {
 	hellos    []uint32
 	sawPool   []bool
 	slotCalls int
+	gone      bool // the cover pool's index file is missing
+	ensures   int  // EnsurePool calls
 	lastCover []byte
 	lastGen   uint64
 	placed    [][]byte
 	placeMap  map[string]byte // file per picture for Place; a missing picture gets 0
 }
 
-func (c *fakeCovers) EnsurePool() (int, error) { return c.created, c.poolErr }
+func (c *fakeCovers) EnsurePool() (int, error) {
+	c.ensures++
+	if c.gone {
+		c.reload = true // like art.Store: a pool made again is new to the running game
+	}
+	c.gone = false
+	return c.created, c.poolErr
+}
+func (c *fakeCovers) PoolPresent() bool { return !c.gone }
 func (c *fakeCovers) OnHello(nonce uint32, sawPool bool) {
 	c.hellos, c.sawPool = append(c.hellos, nonce), append(c.sawPool, sawPool)
 }
@@ -2203,5 +2213,193 @@ func TestListeningSlowsDownAfterAWhile(t *testing.T) {
 	r.e.Tick()
 	if r.e.Interval() != CaptureInterval {
 		t.Fatalf("a new window again: every %v", r.e.Interval())
+	}
+}
+
+// ---- the addon folder replaced under a running companion ----
+
+// idle moves one idle interval on and ticks once with a strip that shows no
+// message, so nothing links again by itself.
+func (r *rig) idle() {
+	r.advance(IdleInterval)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+}
+
+func (r *rig) sessionPath() string { return filepath.Join(r.dir, link.SessionFileName) }
+
+func (r *rig) removeSession() {
+	r.t.Helper()
+	if err := os.Remove(r.sessionPath()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestEngineRecreatesTheSessionFileWhenTheFolderWasReplaced(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	if r.e.Status().ReloadNeeded {
+		t.Fatal("reload needed before anything was replaced")
+	}
+	r.removeSession()
+	r.idle()
+	if !r.exists(r.sessionPath()) {
+		t.Fatal("the session file was not made again")
+	}
+	st := r.e.Status()
+	if !st.ReloadNeeded {
+		t.Fatalf("status %+v: no reload hint", st)
+	}
+	if st.Phase != Listening {
+		t.Fatalf("phase %v, want Listening: the link was not dropped", st.Phase)
+	}
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("logged %d times: %q", n, r.logs)
+	}
+	r.see(win1, helloPx(nonceB, 0x5151)) // after /reload: the addon read the new session file
+	if r.e.Status().ReloadNeeded {
+		t.Fatal("ReloadNeeded survived a hello with a token")
+	}
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("logged %d times after the hello", n)
+	}
+}
+
+func TestEngineRecreatesTheWholePoolWhenTheLinkFolderWasRemoved(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	if err := os.RemoveAll(r.dir); err != nil {
+		t.Fatal(err)
+	}
+	r.idle()
+	for n := uint32(1); n <= testPool; n++ {
+		if p := filepath.Join(r.dir, link.SlotName(n)); !r.exists(p) {
+			t.Fatalf("slot file %d is missing", n)
+		}
+	}
+	if !r.exists(r.sessionPath()) {
+		t.Fatal("the session file is missing")
+	}
+	if !r.e.Status().ReloadNeeded {
+		t.Fatalf("status %+v: no reload hint", r.e.Status())
+	}
+}
+
+func TestEngineRecreatesTheCoverPoolWhenItsIndexIsGone(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	before := r.covers.ensures
+	r.covers.gone = true
+	r.idle()
+	if got := r.covers.ensures; got != before+1 {
+		t.Fatalf("cover pool ensured %d times, want %d", got, before+1)
+	}
+	if !r.e.Status().ReloadNeeded {
+		t.Fatalf("status %+v: no reload hint", r.e.Status())
+	}
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("logged %d times", n)
+	}
+}
+
+func TestEngineLooksOnlyOncePerIdleInterval(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.removeSession()
+	for range 5 {
+		r.advance(IdleInterval / 6)
+		r.see(win1, make([]color.RGBA, link.StripCells))
+		if r.exists(r.sessionPath()) {
+			t.Fatal("repaired before the idle interval passed")
+		}
+	}
+	r.advance(IdleInterval / 2)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	if !r.exists(r.sessionPath()) {
+		t.Fatal("not repaired once the interval passed")
+	}
+}
+
+func TestEngineTouchesNothingWhileTheGameIsClosed(t *testing.T) {
+	r := newRig(t)
+	r.see(win1, make([]color.RGBA, link.StripCells)) // set up once
+	ensures := r.covers.ensures
+	r.wins = nil
+	r.e.Tick()
+	r.removeSession()
+	if err := os.RemoveAll(r.dir); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	lines := len(r.logs)
+	r.mu.Unlock()
+	for range 20 {
+		r.advance(IdleInterval)
+		r.e.Tick()
+	}
+	if r.exists(r.dir) {
+		t.Fatal("the folder was made while no game window exists")
+	}
+	if r.covers.ensures != ensures {
+		t.Fatal("the cover pool was touched while no game window exists")
+	}
+	r.mu.Lock()
+	now := len(r.logs)
+	r.mu.Unlock()
+	if now != lines {
+		t.Fatalf("new log lines while the game is closed: %q", r.logs[lines:])
+	}
+	r.wins = []wow.Window{{HWND: win1}}
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	if !r.exists(r.sessionPath()) || !r.e.Status().ReloadNeeded {
+		t.Fatalf("no repair once the window is back: %+v", r.e.Status())
+	}
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("logged %d times", n)
+	}
+}
+
+func TestEngineRepairsWhileTheGameIsMinimisedAndWhileLinked(t *testing.T) {
+	t.Run("minimised", func(t *testing.T) {
+		r := newRig(t)
+		r.see(win1, make([]color.RGBA, link.StripCells))
+		r.wins = []wow.Window{{HWND: win1, Minimized: true}}
+		r.removeSession()
+		r.idle()
+		if !r.exists(r.sessionPath()) || !r.e.Status().ReloadNeeded {
+			t.Fatalf("not repaired while minimised: %+v", r.e.Status())
+		}
+	})
+	t.Run("linked", func(t *testing.T) {
+		r := newRig(t)
+		r.link(nonceA)
+		r.removeSession()
+		r.idle()
+		if !r.exists(r.sessionPath()) || !r.e.Status().ReloadNeeded {
+			t.Fatalf("not repaired while linked: %+v", r.e.Status())
+		}
+	})
+}
+
+func TestEngineIntactFolderIsNeverRebuilt(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	ensures := r.covers.ensures
+	for i := range 50 {
+		r.advance(IdleInterval)
+		r.see(win1, helloPx(nonceA, 0))
+		if r.e.Status().Phase != Linked {
+			t.Fatalf("interval %d: phase %v, the link was dropped", i, r.e.Status().Phase)
+		}
+	}
+	if r.covers.ensures != ensures {
+		t.Fatalf("the cover pool was rebuilt %d times", r.covers.ensures-ensures)
+	}
+	if r.logged("addon folder was replaced") != 0 || r.e.Status().ReloadNeeded {
+		t.Fatalf("repair reported for an intact folder: %+v %q", r.e.Status(), r.logs)
 	}
 }
