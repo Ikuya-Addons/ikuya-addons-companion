@@ -7,16 +7,13 @@ import (
 	"strings"
 )
 
-const (
-	tocName    = "WoWify.toc"
-	versionKey = "## Version:"
-)
+const versionKey = "## Version:"
 
 // State describes the addon folder as found on disk.
 type State struct {
-	// Installed is true when the folder exists and contains WoWify.toc.
+	// Installed is true when the folder exists and contains the package's manifest.
 	Installed bool
-	// Version is the trimmed "## Version:" value of WoWify.toc; "" when unreadable.
+	// Version is the trimmed "## Version:" value of the manifest; "" when unreadable.
 	Version string
 	// Dev is true when the addon folder itself is a junction or symlink (a
 	// developer's checkout).
@@ -25,7 +22,7 @@ type State struct {
 
 // Inspect reads the addon folder. It never returns an error: a folder that
 // cannot be read is reported as not installed.
-func Inspect(addonDir string) (st State) {
+func (p Package) Inspect(addonDir string) (st State) {
 	defer func() {
 		if recover() != nil {
 			st = State{}
@@ -35,7 +32,7 @@ func Inspect(addonDir string) (st State) {
 		return State{}
 	}
 	st.Dev = isReparsePoint(addonDir)
-	toc := filepath.Join(addonDir, tocName)
+	toc := filepath.Join(addonDir, p.TOC)
 	if fi, err := os.Stat(toc); err == nil && !fi.IsDir() {
 		st.Installed = true
 	}

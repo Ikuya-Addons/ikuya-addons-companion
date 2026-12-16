@@ -25,7 +25,6 @@ var ErrBadArchive = errors.New("the addon archive is not in the expected layout"
 var ErrStagingInTheWay = errors.New("a folder next to the addon is in the way")
 
 const (
-	archiveRoot   = "WoWify"
 	maxEntries    = 5000
 	stagingMarker = ".wowify-staging"
 	// doneSentinel is written into the old-files folder once every new entry is
@@ -78,14 +77,14 @@ func isRuntimeDir(name string) bool {
 // folders inside addonDir (see runtimeDirs) are never read, moved or deleted,
 // and the archive's own entries for them are skipped. If anything fails after
 // the first move, the previous files are put back.
-func Install(zipPath, addonDir string) (InstallResult, error) {
+func (p Package) Install(zipPath, addonDir string) (InstallResult, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return InstallResult{}, fmt.Errorf("%w: %w", ErrBadArchive, err)
 	}
 	defer zr.Close()
 
-	files, dirs, err := planArchive(zr.File)
+	files, dirs, err := p.planArchive(zr.File)
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -94,7 +93,7 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	if fi, err := os.Stat(parent); err != nil || !fi.IsDir() {
 		return InstallResult{}, fmt.Errorf("the AddOns folder %q does not exist", parent)
 	}
-	if Inspect(addonDir).Dev {
+	if p.Inspect(addonDir).Dev {
 		return InstallResult{}, ErrDevInstall
 	}
 
@@ -137,7 +136,7 @@ func Install(zipPath, addonDir string) (InstallResult, error) {
 	if err != nil {
 		return InstallResult{}, err
 	}
-	return InstallResult{Version: Inspect(addonDir).Version, NewFiles: newFiles}, nil
+	return InstallResult{Version: p.Inspect(addonDir).Version, NewFiles: newFiles}, nil
 }
 
 // isOurs reports whether dir exists and is a staging folder this program made:
@@ -298,7 +297,7 @@ func writeEmpty(dir, name string) error {
 
 // planArchive validates every entry and returns the files and directories to
 // unpack, with paths relative to the WoWify folder.
-func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err error) {
+func (p Package) planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err error) {
 	if len(entries) > maxEntries {
 		return nil, nil, fmt.Errorf("%w: too many entries", ErrBadArchive)
 	}
@@ -311,12 +310,12 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 		}
 		isDir := strings.HasSuffix(name, "/")
 		parts := strings.Split(strings.TrimSuffix(name, "/"), "/")
-		for _, p := range parts {
-			if p == "" || p == "." || p == ".." || badWindowsName(p) {
+		for _, part := range parts {
+			if part == "" || part == "." || part == ".." || badWindowsName(part) {
 				return nil, nil, fmt.Errorf("%w: bad entry name %q", ErrBadArchive, name)
 			}
 		}
-		if parts[0] != archiveRoot {
+		if parts[0] != p.Root {
 			return nil, nil, fmt.Errorf("%w: unexpected top-level entry %q", ErrBadArchive, parts[0])
 		}
 		if f.Mode()&fs.ModeSymlink != 0 {
@@ -343,13 +342,13 @@ func planArchive(entries []*zip.File) (files []archiveFile, dirs []string, err e
 		if total > maxTotalBytes {
 			return nil, nil, fmt.Errorf("%w: too large", ErrBadArchive)
 		}
-		if rel == tocName {
+		if rel == p.TOC {
 			hasTOC = true
 		}
 		files = append(files, archiveFile{zf: f, rel: rel})
 	}
 	if !hasTOC {
-		return nil, nil, fmt.Errorf("%w: no %s", ErrBadArchive, tocName)
+		return nil, nil, fmt.Errorf("%w: no %s", ErrBadArchive, p.TOC)
 	}
 	return files, dirs, nil
 }
