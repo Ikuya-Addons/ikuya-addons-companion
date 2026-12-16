@@ -50,9 +50,12 @@ func (w *window) dispatch(j job, modal bool) {
 	}
 	// The goroutine ends when the model's action returns; a reply after the
 	// window has closed is dropped by reply.
+	// The slot is free before the answer goes out, so a page that asks again the
+	// moment it hears back is not told "busy".
 	go func() {
-		defer modalBusy.Store(false)
-		if b := j.safely(); b != nil {
+		b := j.safely()
+		modalBusy.Store(false)
+		if b != nil {
 			w.reply(b)
 		}
 	}()
