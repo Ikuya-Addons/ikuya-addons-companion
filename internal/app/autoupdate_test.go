@@ -81,7 +81,7 @@ func TestAllSwitchesRunInOrder(t *testing.T) {
 func TestNoSwitchNeverFetchesAnything(t *testing.T) {
 	check := func(t *testing.T, f *fake) {
 		t.Helper()
-		for _, name := range []string{"Fetch", "FetchAsset", "Install", "InstallFull", "Swap"} {
+		for _, name := range []string{"Fetch", "FetchAsset", "Install", "InstallFull", "RemoveFull", "Swap"} {
 			if n := f.count(name); n != 0 {
 				t.Errorf("%s was called %d times: %s", name, n, f.order())
 			}

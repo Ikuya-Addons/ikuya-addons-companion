@@ -47,9 +47,9 @@ func fullInstallHint(err error) string {
 	return hintFullFailed
 }
 
-// disableFullPlayer removes the Full Player's folder and saves the old setting
-// as off. A folder that could not be removed is still there, so the setting
-// stays on and the row says why. A development link or a folder that is not
+// disableFullPlayer removes the Full Player's folder and records that in the
+// settings file, which older companions still read. A folder that could not be
+// removed is still there, so the record stays as it was and the row says why. A development link or a folder that is not
 // WoWify's own is left, and the row says so.
 func (a *App) disableFullPlayer() {
 	hint, sentence, err := a.removeFullFolder()

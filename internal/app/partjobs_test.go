@@ -222,6 +222,48 @@ func TestAddonJobRefusals(t *testing.T) {
 	}
 }
 
+// The folder is read again when the job starts: an addon that something else
+// brought up to date, or replaced with a development copy, since the last look
+// is left alone.
+func TestAddonJobLooksAtTheFolderAgainBeforeInstalling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		now  addon.State
+		note string
+	}{
+		{"brought up to date elsewhere", addon.State{Installed: true, Version: "2.0.0"}, ""},
+		{"newer than the release", addon.State{Installed: true, Version: "2.1.0"}, ""},
+		{"became a development install", addon.State{Installed: true, Dev: true}, hintDev},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.withAddonAsset()
+			f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+			a := checkedApp(t, f, config.Config{}, nil)
+			f.mu.Lock()
+			f.addonState = tc.now
+			f.mu.Unlock()
+			f.reset()
+			if err := a.Do("updatePart", raw("addon")); err != nil {
+				t.Fatal(err)
+			}
+			a.wait()
+			for _, name := range []string{"FetchAsset", "Install"} {
+				if n := f.count(name); n != 0 {
+					t.Errorf("%s was called %d times: %s", name, n, f.order())
+				}
+			}
+			row := a.Snapshot().Parts.Addon
+			if tc.note == "" && row.Job != "" {
+				t.Errorf("job = %q, want none", row.Job)
+			}
+			if tc.note != "" && row.Note != tc.note {
+				t.Errorf("note = %q, want %q", row.Note, tc.note)
+			}
+		})
+	}
+}
+
 func TestAddonJobFailureStaysOnItsRow(t *testing.T) {
 	f := newFake()
 	f.withAddonAsset()

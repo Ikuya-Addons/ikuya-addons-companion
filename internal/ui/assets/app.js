@@ -1260,7 +1260,6 @@
   function megabytes(n) { return (n / 1048576).toFixed(1); }
 
   var partIds = ['companion', 'addon', 'full'];
-  var partNames = { companion: 'companion', addon: 'WoWify addon', full: 'Full Player' };
 
   function isRunning(v) { return v.job === 'downloading' || v.job === 'installing'; }
 

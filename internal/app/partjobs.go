@@ -254,12 +254,24 @@ func (a *App) runAddon(ctx context.Context) bool {
 		a.failPart(partAddon, hintNoAddonAsset, errors.New("the release has no addon archive"))
 		return false
 	}
+	// The folder is read again here: what is remembered can be a minute old,
+	// and something else may have changed the addon since.
+	a.refreshWith(false)
 	a.mu.Lock()
-	dir := a.addonDir
+	dir, dev := a.addonDir, a.ast.Dev
+	wanted := a.planLocked(partAddon).action != ""
 	a.mu.Unlock()
-	if dir == "" {
+	switch {
+	case dir == "":
 		a.failPart(partAddon, hintChooseGame, errors.New("no game folder"))
 		return false
+	case dev:
+		a.failPart(partAddon, hintDev, errors.New("a development install is in place"))
+		return false
+	case !wanted:
+		a.d.Log("addon update not needed: the installed addon is not behind the release")
+		a.finishPart(partAddon, "")
+		return true
 	}
 	tmp, err := a.d.TempDir()
 	if err != nil {
