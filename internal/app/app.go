@@ -697,8 +697,15 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return a.startAll(false)
 	case "confirmUpdate":
 		a.mu.Lock()
-		all := a.upd.confirmAll
+		all, open := a.upd.confirmAll, a.upd.needsConfirm
+		busy := a.busy
 		a.mu.Unlock()
+		if busy {
+			return errors.New(errAlreadyBusy)
+		}
+		if !open {
+			return errors.New("there is nothing to confirm")
+		}
 		if all {
 			return a.startAll(true)
 		}

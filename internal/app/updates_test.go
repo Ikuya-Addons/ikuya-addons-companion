@@ -359,26 +359,24 @@ func TestUpdateCanBeRetriedAfterFailure(t *testing.T) {
 		"failed":      {func(f *fake) { f.swapErr = errors.New("busy") }, func(f *fake) { f.swapErr = nil }, "failed"},
 		"notWritable": {func(f *fake) { f.writableErr = update.ErrNotWritable }, func(f *fake) { f.writableErr = nil }, "notWritable"},
 	} {
-		for _, action := range []string{"startUpdate", "confirmUpdate"} {
-			t.Run(name+"/"+action, func(t *testing.T) {
-				f := newFake()
-				tc.set(f)
-				a := availableApp(t, f, config.Config{})
-				_ = a.Do("startUpdate", nil)
-				a.wait()
-				if s := a.Snapshot(); s.Update.State != tc.state {
-					t.Fatalf("setup: state %q", s.Update.State)
-				}
-				tc.clear(f)
-				if err := a.Do(action, nil); err != nil {
-					t.Fatalf("retry refused: %v", err)
-				}
-				a.wait()
-				if f.quits != 1 {
-					t.Errorf("retry did not finish: %s", f.order())
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			tc.set(f)
+			a := availableApp(t, f, config.Config{})
+			_ = a.Do("startUpdate", nil)
+			a.wait()
+			if s := a.Snapshot(); s.Update.State != tc.state {
+				t.Fatalf("setup: state %q", s.Update.State)
+			}
+			tc.clear(f)
+			if err := a.Do("startUpdate", nil); err != nil {
+				t.Fatalf("retry refused: %v", err)
+			}
+			a.wait()
+			if f.quits != 1 {
+				t.Errorf("retry did not finish: %s", f.order())
+			}
+		})
 	}
 }
 

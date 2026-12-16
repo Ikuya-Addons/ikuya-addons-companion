@@ -104,6 +104,92 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 	})
 }
 
+func TestUpdateAllStopsWhenAnAddonStillOffersAnAction(t *testing.T) {
+	f := autoFake()
+	a := allApp(t, f)
+	f.mu.Lock()
+	f.installNoEffect = true // the install works, but the version read back is still behind
+	f.mu.Unlock()
+	if err := a.Do("updateAll", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if f.count("Install") != 1 {
+		t.Fatalf("setup: order = %s", f.order())
+	}
+	for _, name := range []string{"InstallFull", "Fetch", "Swap", "Quit"} {
+		if n := f.count(name); n != 0 {
+			t.Errorf("%s was called %d times after the stop: %s", name, n, f.order())
+		}
+	}
+	s := a.Snapshot()
+	if s.Toast == nil || s.Toast.Text != "Update all stopped. The WoWify addon did not update." {
+		t.Errorf("toast = %+v", s.Toast)
+	}
+	if s.Parts.Full.Job != "" || s.Parts.Companion.Action != "update" || s.Parts.Companion.Job != "" {
+		t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+	}
+}
+
+func TestUpdateAllPanicInOneStepFailsOnlyThatStep(t *testing.T) {
+	t.Run("addon", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.assetPanic = true
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		s := a.Snapshot()
+		if s.Parts.Addon.Job != "failed" {
+			t.Errorf("addon row = %+v", s.Parts.Addon)
+		}
+		if s.Parts.Full.Job != "" || s.Parts.Full.Action != "update" || s.Parts.Companion.Job != "" || s.Parts.Companion.Action != "update" {
+			t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+		}
+		if n := f.count("FetchAsset"); n != 1 {
+			t.Errorf("a later step ran: %s", f.order())
+		}
+		for _, name := range []string{"Install", "InstallFull", "Fetch", "Swap", "Quit"} {
+			if f.count(name) != 0 {
+				t.Errorf("%s was called: %s", name, f.order())
+			}
+		}
+		f.mu.Lock()
+		f.assetPanic = false
+		f.mu.Unlock()
+		if err := a.Do("updatePart", raw("full")); err != nil && err.Error() == errAlreadyBusy {
+			t.Errorf("the gate stayed closed after the panic: %v", err)
+		}
+		a.wait()
+	})
+	t.Run("companion", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		f.mu.Lock()
+		f.fetchPanic = true
+		f.mu.Unlock()
+		if err := a.Do("updateAll", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		s := a.Snapshot()
+		if s.Update.State != "failed" || f.quits != 0 {
+			t.Errorf("update = %+v quits %d", s.Update, f.quits)
+		}
+		if s.Parts.Addon.Job != "" || s.Parts.Addon.Version != "2.0.0" || s.Parts.Full.Job != "" || s.Parts.Full.Version != "2.0.0" {
+			t.Errorf("the finished steps changed: %+v / %+v", s.Parts.Addon, s.Parts.Full)
+		}
+		// The gate is open again: the next click is not refused as busy.
+		if err := a.Do("updatePart", raw("companion")); err != nil && err.Error() == errAlreadyBusy {
+			t.Errorf("the gate stayed closed after the panic: %v", err)
+		}
+		a.wait()
+	})
+}
+
 func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupted(t *testing.T) {
 	t.Run("linked, companion included", func(t *testing.T) {
 		f := autoFake()
@@ -147,11 +233,16 @@ func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupt
 		if u := a.Snapshot().Update; u.NeedsConfirm || u.ConfirmFor != "" {
 			t.Errorf("update = %+v", u)
 		}
-		// With the question gone a confirm is the companion's own, which is not due.
-		_ = a.Do("confirmUpdate", nil)
+		// With the question gone a confirm has nothing to answer: it is refused
+		// and nothing starts, although the companion's own update is due.
+		if err := a.Do("confirmUpdate", nil); err == nil {
+			t.Error("a confirm without a question was accepted")
+		}
 		a.wait()
-		if f.count("FetchAsset") != 0 {
-			t.Errorf("the withdrawn question still ran the update: %s", f.order())
+		for _, name := range []string{"FetchAsset", "Fetch", "Swap", "Quit"} {
+			if n := f.count(name); n != 0 {
+				t.Errorf("the withdrawn question still ran the update: %s was called %d times: %s", name, n, f.order())
+			}
 		}
 	})
 	t.Run("linked, only the addons are behind", func(t *testing.T) {

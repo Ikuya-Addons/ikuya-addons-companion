@@ -115,11 +115,20 @@ func (a *App) runStep(ctx context.Context, p part) bool {
 	}
 	switch p {
 	case partAddon:
-		return a.runAddon(ctx)
+		return a.runAddon(ctx) && a.partUpToDate(p)
 	case partFull:
-		return a.runFull(ctx)
+		return a.runFull(ctx) && a.partUpToDate(p)
 	}
 	return a.runCompanion(ctx)
+}
+
+// partUpToDate reports whether an addon part's row no longer offers an action.
+// An install that worked but left the version read back behind did not update
+// the part, so the run stops there.
+func (a *App) partUpToDate(p part) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.planLocked(p).action == ""
 }
 
 // partName is what a part is called in a sentence.
