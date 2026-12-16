@@ -56,7 +56,7 @@
       toast: null
     };
   }
-  var notes = 'Addon version: 0.2.0\n\n## Addon\n\n- Seeking answers in under half a second\n- Outlines stay sharp at every player size\n\n## Companion\n\n- Finds the game on more installs';
+  var notes = 'Addon version: 0.2.0\n\n## Addon\n\n- Up next shows an added song within about a second: Spotify reports its queue right after a song is added.\n- The full player has a side panel for the playing song, the queue and the lyrics.\n- Outlines stay sharp at every player size.\n- New files need a game restart, not `/reload`.\n\n## Companion\n\n- Finds the game on more installs.\n- The Updates page sets the changelog as headings and bullets.';
   var fakeId = '0123456789abcdef0123456789abcdef'; // a made-up value for the fixtures
   var releaseUrl = 'https://github.com/example/wowify/releases/tag/v0.2.0';
 
@@ -1162,8 +1162,9 @@
     setText($('upd-lead'), lead);
     setText($('upd-line'), line);
 
-    // Notes come as the release's Markdown. A "## Title" line is a small heading, a
-    // "- " line a bullet, any other line plain text; the marks themselves are dropped.
+    // Notes come as the release's Markdown. A "## Title" line is a heading, a "- " line a
+    // bullet under it, any other line plain text; the marks themselves are dropped. The
+    // "Addon version: X" line is shown beside the Addon heading.
     var list = $('upd-notes');
     var showNotes = hasVersion && u.notes && (state === 'available' || state === 'downloading' || state === 'installing' || state === 'failed' || state === 'notWritable');
     show(list, !!showNotes);
@@ -1172,18 +1173,68 @@
       list.setAttribute('data-notes', key);
       list.textContent = '';
       var lines = key.split(/\r?\n/);
+      var addonVersion = '', bullets = null, addonHead = null;
+      var el = function (tag, cls, text) {
+        var node = document.createElement(tag);
+        if (cls) { node.className = cls; }
+        if (text) { node.textContent = text; }
+        return node;
+      };
+      // Inline marks: `code` becomes monospace, **strong** and __strong__ heavier. Text
+      // goes in as text nodes; a mark with no partner stays as typed.
+      var inline = function (parent, text) {
+        var re = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__/g, at = 0, m;
+        while ((m = re.exec(text))) {
+          if (m.index > at) { parent.appendChild(document.createTextNode(text.slice(at, m.index))); }
+          parent.appendChild(m[1] ? el('code', '', m[1]) : el('strong', '', m[2] || m[3]));
+          at = m.index + m[0].length;
+        }
+        if (at < text.length) { parent.appendChild(document.createTextNode(text.slice(at))); }
+        return parent;
+      };
       for (var i = 0; i < lines.length; i++) {
         var raw = lines[i].trim();
         if (!raw) { continue; }
-        var kind = /^#+\s/.test(raw) ? 'head' : (/^[-*]\s+/.test(raw) ? '' : 'plain');
-        var t = raw.replace(/^#+\s+/, '').replace(/^[-*]\s+/, '').replace(/\*\*|__|`/g, '').trim();
+        var isHead = /^#+\s/.test(raw), isBullet = /^[-*]\s+/.test(raw);
+        var t = raw.replace(/^#+\s+/, '').replace(/^[-*]\s+/, '').trim();
         if (!t) { continue; }
-        var li = document.createElement('li');
-        if (kind) { li.className = kind; }
-        li.textContent = t;
-        list.appendChild(li);
+        if (isHead) {
+          var head = el('h3');
+          head.appendChild(el('span', '', t.replace(/\*\*|__|`/g, '')));
+          if (/^addon$/i.test(t)) { addonHead = head; }
+          list.appendChild(head);
+          bullets = null;
+        } else if (isBullet) {
+          if (!bullets) { bullets = el('ul'); list.appendChild(bullets); }
+          var li = el('li');
+          // "What changed: how or why" shows its second half quieter. The words are not changed.
+          var cut = t.indexOf(': ');
+          if (cut > 0 && cut < t.length - 2 && t.slice(0, cut).indexOf('`') < 0) {
+            inline(li, t.slice(0, cut + 1));
+            li.appendChild(inline(el('span', 'n-why'), t.slice(cut + 1)));
+          } else {
+            inline(li, t);
+          }
+          bullets.appendChild(li);
+        } else {
+          var ver = /^Addon version:\s*(\S+)$/i.exec(t);
+          if (ver) { addonVersion = ver[1]; } else { list.appendChild(inline(el('p'), t)); bullets = null; }
+        }
       }
+      if (addonVersion) {
+        if (addonHead) { addonHead.appendChild(el('span', 'n-ver', addonVersion)); }
+        else { list.insertBefore(el('p', '', 'Addon version ' + addonVersion), list.firstChild); }
+      }
+      list.scrollTop = 0;
     }
+    // The fade at the foot shows only while there is more below.
+    if (!list.onscroll) {
+      list.onscroll = function () {
+        if (list.scrollHeight - list.scrollTop - list.clientHeight > 2) { list.setAttribute('data-more', ''); }
+        else { list.removeAttribute('data-more'); }
+      };
+    }
+    list.onscroll();
 
     var confirm = $('upd-confirm');
     show(confirm, !!u.needsConfirm);

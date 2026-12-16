@@ -276,13 +276,25 @@ select:hover { border-color: var(--soft); }
 /* ---- updates ---- */
 .ver { font-size: 54px; line-height: .95; font-weight: 400; margin: 0; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .ver + p { margin: 8px 0 12px; color: var(--soft); }
-ul.notes { margin: 0 0 12px; padding-left: 17px; max-height: 11em; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; overflow-wrap: anywhere; }
-ul.notes li { margin: 3px 0; }
-ul.notes li::marker { color: var(--arcane); }
-ul.notes li.head, ul.notes li.plain { list-style: none; margin-left: -17px; }
-ul.notes li.head { margin-top: 10px; font-weight: 600; }
-ul.notes li.head:first-child { margin-top: 0; }
-ul.notes li.plain { color: var(--soft); font-size: 12.5px; }
+/* What is new: one block per part (Addon, Companion), each a serif heading on a rule with its
+   bullets under it. The list scrolls inside its own height and fades where more is below. */
+.notes { margin: 0 0 14px; max-height: 16.5em; max-width: 62ch; overflow-y: auto; overflow-wrap: anywhere; padding-right: 10px;
+  scrollbar-width: thin; scrollbar-color: var(--rule) transparent; border-radius: 2px;
+  font-size: 13.5px; line-height: 1.5; text-wrap: pretty; }
+.notes[data-more] { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
+.notes:focus-visible { outline: 1px solid var(--arcane); outline-offset: 3px; }
+.notes h3 { display: flex; align-items: baseline; gap: 8px; margin: 16px 0 5px; font: 400 18px/1.2 var(--display); letter-spacing: .005em; color: var(--ink); }
+.notes h3:first-child { margin-top: 0; }
+.notes h3::after { content: ""; flex: 1; height: 1px; background: var(--rule); align-self: center; }
+.notes h3 .n-ver { font: 11.5px var(--mono); color: var(--soft); }
+.notes ul { margin: 0; padding: 0; list-style: none; }
+.notes li { position: relative; margin: 0; padding: 3px 0 3px 16px; }
+.notes li + li { margin-top: 3px; }
+.notes li::before { content: ""; position: absolute; left: 2px; top: calc(3px + .75em - 2.5px); width: 5px; height: 5px; background: var(--arcane); transform: rotate(45deg); }
+.notes li .n-why { color: var(--soft); }
+.notes code { font: .92em var(--mono); padding: 0 4px; border: 1px solid var(--rule); border-radius: 3px; background: var(--field); white-space: nowrap; }
+.notes strong { font-weight: 600; }
+.notes p { margin: 3px 0; color: var(--soft); font-size: 12.5px; }
 .confirm { margin: 0 0 8px; font-weight: 600; animation: page-in .28s var(--out) both; }
 .meter { height: 3px; border-radius: 2px; background: var(--rule); margin: 6px 0 7px; overflow: hidden; animation: page-in .28s var(--out) both; }
 .meter i { display: block; width: 100%; height: 100%; border-radius: 2px; background: var(--arcane); transform-origin: left center;
