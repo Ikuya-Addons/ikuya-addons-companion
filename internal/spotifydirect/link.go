@@ -52,10 +52,6 @@ var (
 )
 
 // LinkOptions are what a Link is made of.
-// The page connection can be asked whether its page still answers, which is
-// what keeps a hidden Spotify window from being dropped as quiet.
-var _ spicetify.Prober = (*Conn)(nil)
-
 type LinkOptions struct {
 	Launcher Launcher
 	// Exe returns the Spotify desktop app, as SpotifyExe does.
@@ -70,6 +66,10 @@ type LinkOptions struct {
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 }
+
+// The page connection can be asked whether its page still answers, which is
+// what keeps a hidden Spotify window from being dropped as quiet.
+var _ spicetify.Prober = (*Conn)(nil)
 
 // Link starts the Spotify desktop app over private pipes and runs the
 // extension in it, feeding the Source. Closing the pipes closes Spotify, so
