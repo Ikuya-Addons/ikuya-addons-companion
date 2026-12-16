@@ -350,6 +350,12 @@ func (a *App) runUpdate(ctx context.Context) {
 		a.failUpdate(updFailed, err, "", cleanup)
 		return
 	}
+	// The optional Full Player is fetched too, and a failure there never holds
+	// the companion's own update back.
+	fullZip := ""
+	if !skipAddon {
+		fullZip = a.fetchFull(ctx, rel, dir)
+	}
 	a.mu.Lock()
 	a.upd.state = updInstalling
 	a.mu.Unlock()
@@ -362,6 +368,9 @@ func (a *App) runUpdate(ctx context.Context) {
 		}
 		installed = err == nil
 		newFiles = installed && res.NewFiles
+		if installed && a.installFullIfFetched(fullZip) {
+			newFiles = true
+		}
 	}
 	// The new process tells the user what to do next.
 	args := []string{"-updated"}
@@ -466,9 +475,11 @@ func (a *App) runInstallAddon(ctx context.Context) {
 		return
 	}
 	a.d.Log("addon %s installed", res.Version)
+	// The Full Player rides along when it is on; its failure is its own.
+	fullNew := a.installFullIfFetched(a.fetchFull(ctx, rel, tmp))
 	a.refresh()
 	hint := hintReload
-	if res.NewFiles {
+	if res.NewFiles || fullNew {
 		hint = hintRestart
 	}
 	a.mu.Lock()

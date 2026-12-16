@@ -182,19 +182,25 @@ func run() int {
 		Detect: func(c config.Config) (string, bool) {
 			return wow.DetectInstall(c, wow.RegistryInstall, wow.UninstallInstall)
 		},
-		Validate:   wow.ValidateInstall,
-		AddonDir:   wow.AddonDirFor,
-		Inspect:    addon.Inspect,
-		Install:    addon.Install,
-		Latest:     client.Latest,
-		Fetch:      client.Fetch,
-		Swap:       swapper.Swap,
-		Writable:   swapper.Writable,
-		Autostart:  osAutostart{},
-		PickFolder: pickFolder,
-		OpenLog:    openLogFile,
-		Restart:    host.Restart,
-		Quit:       func() { quit() },
+		Validate: wow.ValidateInstall,
+		AddonDir: wow.AddonDirFor,
+		Inspect:  addon.Inspect,
+		Install:  addon.Install,
+		// The optional Full Player addon.
+		FullPlayerDir: wow.FullPlayerDirFor,
+		InspectFull:   addon.FullPlayer.Inspect,
+		InstallFull:   addon.FullPlayer.Install,
+		RemoveFull:    addon.FullPlayer.Remove,
+		FetchAsset:    client.FetchAsset,
+		Latest:        client.Latest,
+		Fetch:         client.Fetch,
+		Swap:          swapper.Swap,
+		Writable:      swapper.Writable,
+		Autostart:     osAutostart{},
+		PickFolder:    pickFolder,
+		OpenLog:       openLogFile,
+		Restart:       host.Restart,
+		Quit:          func() { quit() },
 		Notify: func(title, text, page string) {
 			notifyPage.Store(page)
 			tray.Notify(title, text)

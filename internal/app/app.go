@@ -86,6 +86,14 @@ type Deps struct {
 	// Trim is called when a download has finished and its memory could be
 	// returned to the system. It must not block. Nil for none.
 	Trim func()
+	// The optional Full Player addon. All five are needed for the feature; when
+	// any is nil it is unavailable and none is called.
+	// FullPlayerDir returns the Full Player's folder for a game folder.
+	FullPlayerDir func(root string) (string, error)
+	InspectFull   func(dir string) addon.State
+	InstallFull   func(zipPath, dir string) (addon.InstallResult, error)
+	RemoveFull    func(dir string) error
+	FetchAsset    func(ctx context.Context, r update.Release, name, dir string, p update.Progress) (string, error)
 }
 
 // Toast is the one short message the window may show at a time. Action, when
@@ -128,8 +136,12 @@ type Snapshot struct {
 		Notifications bool `json:"notifications"`
 		// SpicetifyAutoUpdate lets Spicetify be updated while nothing plays.
 		SpicetifyAutoUpdate bool `json:"spicetifyAutoUpdate"`
+		// FullPlayer is whether the optional Full Player addon is wanted.
+		FullPlayer bool `json:"fullPlayer"`
 	} `json:"settings"`
-	Update struct {
+	// FullPlayer is the optional Full Player addon.
+	FullPlayer FullPlayerView `json:"fullPlayer"`
+	Update     struct {
 		State        UpdateState `json:"state"`
 		Version      string      `json:"version"`
 		Notes        string      `json:"notes"`
@@ -186,10 +198,15 @@ type App struct {
 
 	mu sync.Mutex
 	// Cache of slow reads, filled by refresh.
-	root        string
-	rootOK      bool
-	addonDir    string
-	ast         addon.State
+	root     string
+	rootOK   bool
+	addonDir string
+	ast      addon.State
+	// The Full Player's folder and what refresh found there; set only while the
+	// switch is on.
+	fullDir     string
+	fullSt      addon.State
+	fp          fullPlayerState
 	autostart   bool
 	refreshedAt time.Time
 	refreshing  bool
@@ -304,6 +321,15 @@ func (a *App) refreshWith(cli bool) {
 			st = a.d.Inspect(d)
 		}
 	}
+	// The Full Player's folder is read only while the switch is on.
+	var fdir string
+	var fst addon.State
+	if ok && cfg.FullPlayer && a.fullAvailable() {
+		if d, err := a.d.FullPlayerDir(root); err == nil {
+			fdir = d
+			fst = a.d.InspectFull(d)
+		}
+	}
 	var on bool
 	var onErr error
 	if a.d.Autostart != nil {
@@ -335,6 +361,7 @@ func (a *App) refreshWith(cli bool) {
 	}
 	a.spotFound, a.spotInstalled, a.spotCurrent = found, present, current
 	a.root, a.rootOK, a.addonDir, a.ast = root, ok, dir, st
+	a.fullDir, a.fullSt = fdir, fst
 	if onErr == nil {
 		a.autostart = on
 	}
@@ -409,6 +436,8 @@ func (a *App) Snapshot() Snapshot {
 	s.Settings.OnlineLyrics = cfg.OnlineLyrics
 	s.Settings.Notifications = cfg.Notifications()
 	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
+	s.Settings.FullPlayer = cfg.FullPlayer
+	s.FullPlayer = a.fullPlayerViewLocked(cfg)
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
 	if cfg.CaptureMethod == capturePrintWin {
@@ -570,6 +599,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		// No restart: the lyrics layer reads the setting when it needs it.
 		_, err := a.d.Store.Update(func(c *config.Config) { c.OnlineLyrics = on })
 		return err
+	case "setFullPlayer":
+		return a.setFullPlayer(arg)
 	case "setSpotifyMode":
 		return a.setSpotifyMode(arg)
 	case "installExtension", "removeExtension", "forgetExtension":

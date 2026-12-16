@@ -55,6 +55,27 @@ type fake struct {
 	removed     []string
 	swapArgs    []string
 	installs    []string
+
+	// The optional Full Player. fullForbid makes any call to its dependencies a
+	// test failure (the switch is off); fullT is the test that reports it.
+	fullT          *testing.T
+	fullForbid     bool
+	fullState      addon.State
+	fullRes        addon.InstallResult
+	fullInstallErr error
+	fullRemoveErr  error
+	fullAssetErr   error
+	assetGate      chan struct{} // when set, FetchAsset waits for it to close
+	fullInstalls   []string
+	fullRemoved    []string
+}
+
+// fullCall records a Full Player dependency being used and fails the test when
+// the switch is meant to be off.
+func (f *fake) fullCall(name string) {
+	if f.fullForbid {
+		f.fullT.Errorf("%s was called with the Full Player switched off", name)
+	}
 }
 
 func (f *fake) rec(s string) {
@@ -103,6 +124,7 @@ func newFake() *fake {
 }
 
 func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
+	f.fullT = t
 	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), cfg)
 	return Deps{
 		Store:   store,
@@ -181,6 +203,47 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			f.removed = append(f.removed, d)
 			f.mu.Unlock()
 			return nil
+		},
+		FullPlayerDir: func(root string) (string, error) {
+			f.fullCall("FullPlayerDir")
+			return filepath.Join(root, "WoWify_FullPlayer"), nil
+		},
+		InspectFull: func(string) addon.State {
+			f.fullCall("InspectFull")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.fullState
+		},
+		InstallFull: func(zip, dir string) (addon.InstallResult, error) {
+			f.fullCall("InstallFull")
+			f.rec("InstallFull")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.fullInstalls = append(f.fullInstalls, zip+"|"+dir)
+			if f.fullInstallErr != nil {
+				return addon.InstallResult{}, f.fullInstallErr
+			}
+			f.fullState = addon.State{Installed: true, Version: f.latest.Version}
+			return f.fullRes, nil
+		},
+		RemoveFull: func(dir string) error {
+			f.fullCall("RemoveFull")
+			f.rec("RemoveFull")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.fullRemoved = append(f.fullRemoved, dir)
+			if f.fullRemoveErr == nil {
+				f.fullState = addon.State{}
+			}
+			return f.fullRemoveErr
+		},
+		FetchAsset: func(_ context.Context, _ update.Release, name, dir string, _ update.Progress) (string, error) {
+			f.fullCall("FetchAsset")
+			f.rec("FetchAsset")
+			if f.assetGate != nil {
+				<-f.assetGate
+			}
+			return filepath.Join(dir, name), f.fullAssetErr
 		},
 	}
 }
