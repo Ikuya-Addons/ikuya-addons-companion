@@ -348,8 +348,9 @@ func (a *App) runFull(ctx context.Context) bool {
 	return a.installFull(fdir, zip)
 }
 
-// saveFullPlayer stores the old Full Player setting. The folder, not the
-// setting, decides what the row shows, so a failed save is only logged.
+// saveFullPlayer records in the settings file whether the Full Player was
+// installed or removed. The folder, not this value, decides what the row shows,
+// so a failed save is only logged.
 func (a *App) saveFullPlayer(on bool) {
 	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
 		a.d.Log("full player setting not saved: %v", err)

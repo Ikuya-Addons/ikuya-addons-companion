@@ -478,23 +478,6 @@ func TestFullPlayerJobSurvivesASettingThatCannotBeSaved(t *testing.T) {
 	}
 }
 
-func TestSetFullPlayerOnRunsTheFullPlayerJob(t *testing.T) {
-	f := newFake()
-	f.withFullAsset()
-	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
-	a, store := newApp(t, f, config.Config{})
-	if err := a.Do("setFullPlayer", raw(true)); err != nil {
-		t.Fatal(err)
-	}
-	a.wait()
-	if got := f.order(); got != "Latest,FetchAsset,InstallFull,RemoveAll" {
-		t.Errorf("order = %s", got)
-	}
-	if !store.Get().FullPlayer || a.Snapshot().FullPlayer.State != "ok" {
-		t.Errorf("full player = %+v", a.Snapshot().FullPlayer)
-	}
-}
-
 func TestFullPlayerRemove(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

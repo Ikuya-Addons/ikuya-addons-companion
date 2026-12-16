@@ -133,7 +133,6 @@ type Snapshot struct {
 	Settings struct {
 		MusicApp   string `json:"musicApp"`
 		Autostart  bool   `json:"autostart"`
-		AutoUpdate bool   `json:"autoUpdate"`
 		Appearance string `json:"appearance"`
 		Capture    string `json:"capture"`
 		// OnlineLyrics lets the companion look lyrics up on lrclib.net.
@@ -142,11 +141,7 @@ type Snapshot struct {
 		Notifications bool `json:"notifications"`
 		// SpicetifyAutoUpdate lets Spicetify be updated while nothing plays.
 		SpicetifyAutoUpdate bool `json:"spicetifyAutoUpdate"`
-		// FullPlayer is whether the optional Full Player addon is wanted.
-		FullPlayer bool `json:"fullPlayer"`
 	} `json:"settings"`
-	// FullPlayer is the optional Full Player addon.
-	FullPlayer FullPlayerView `json:"fullPlayer"`
 	// Parts is what each of the three updatable parts shows.
 	Parts  Parts `json:"parts"`
 	Update struct {
@@ -457,12 +452,9 @@ func (a *App) Snapshot() Snapshot {
 		s.Settings.MusicApp = media.AnyApp
 	}
 	s.Settings.Autostart = a.autostart
-	s.Settings.AutoUpdate = cfg.AutoUpdate
 	s.Settings.OnlineLyrics = cfg.OnlineLyrics
 	s.Settings.Notifications = cfg.Notifications()
 	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
-	s.Settings.FullPlayer = cfg.FullPlayer
-	s.FullPlayer = a.fullPlayerViewLocked(cfg)
 	s.Parts = a.partsLocked(cfg)
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
@@ -660,13 +652,6 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 			return errors.New("setAutostart needs true or false")
 		}
 		return a.setAutostart(on)
-	case "setAutoUpdate":
-		var on bool
-		if err := json.Unmarshal(arg, &on); err != nil {
-			return errors.New("setAutoUpdate needs true or false")
-		}
-		_, err := a.d.Store.Update(func(c *config.Config) { c.AutoUpdate = on })
-		return err
 	case "setPartAutoUpdate":
 		var req struct {
 			Part string `json:"part"`
@@ -696,8 +681,6 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		// No restart: the lyrics layer reads the setting when it needs it.
 		_, err := a.d.Store.Update(func(c *config.Config) { c.OnlineLyrics = on })
 		return err
-	case "setFullPlayer":
-		return a.setFullPlayer(arg)
 	case "setSpotifyMode":
 		return a.setSpotifyMode(arg)
 	case "installExtension", "removeExtension", "forgetExtension":

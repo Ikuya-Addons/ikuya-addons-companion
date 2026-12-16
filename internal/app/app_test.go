@@ -731,19 +731,53 @@ func TestNoReleaseIsIdleWithoutError(t *testing.T) {
 	}
 }
 
+func TestRemovedActionsAreUnknown(t *testing.T) {
+	a, _ := newApp(t, newFake(), config.Config{})
+	for _, act := range []string{"setAutoUpdate", "setFullPlayer"} {
+		err := a.Do(act, raw(true))
+		if err == nil || !strings.Contains(err.Error(), "unknown action") {
+			t.Errorf("%s: err = %v, want unknown action", act, err)
+		}
+	}
+}
+
+func TestSnapshotHasNoSingleSwitch(t *testing.T) {
+	a, _ := newApp(t, newFake(), config.Config{})
+	b, err := json.Marshal(a.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := top["fullPlayer"]; ok {
+		t.Error("snapshot has a top-level fullPlayer key")
+	}
+	var settings map[string]json.RawMessage
+	if err := json.Unmarshal(top["settings"], &settings); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"autoUpdate", "fullPlayer"} {
+		if _, ok := settings[key]; ok {
+			t.Errorf("snapshot has settings.%s", key)
+		}
+	}
+}
+
 func TestSettingsActions(t *testing.T) {
 	f := newFake()
 	a, store := newApp(t, f, config.Config{})
 	for _, c := range []struct {
 		act string
 		arg any
-	}{{"setMusicApp", "any"}, {"setCapture", "printwindow"}, {"setAppearance", "night"}, {"setAutoUpdate", true}, {"setAutostart", true}} {
+	}{{"setMusicApp", "any"}, {"setCapture", "printwindow"}, {"setAppearance", "night"}, {"setAutostart", true}} {
 		if err := a.Do(c.act, raw(c.arg)); err != nil {
 			t.Fatalf("%s: %v", c.act, err)
 		}
 	}
 	s := a.Snapshot()
-	if s.Settings.MusicApp != "any" || s.Settings.Capture != "printwindow" || s.Settings.Appearance != "night" || !s.Settings.AutoUpdate || !s.Settings.Autostart {
+	if s.Settings.MusicApp != "any" || s.Settings.Capture != "printwindow" || s.Settings.Appearance != "night" || !s.Settings.Autostart {
 		t.Errorf("settings = %+v", s.Settings)
 	}
 	if f.restarts != 2 {

@@ -1,11 +1,9 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 
 	"github.com/wowify/wowify/companion/internal/addon"
-	"github.com/wowify/wowify/companion/internal/config"
 )
 
 // The Full Player is the optional second addon, folder WoWify_FullPlayer. Its
@@ -20,31 +18,11 @@ const (
 	hintFullFailed       = "The Full Player could not be installed. See the log for the reason"
 	hintFullStaging      = "A leftover folder next to the Full Player is in the way. Delete it, then try again"
 	hintFullBadArchive   = "The Full Player download was not in the expected form"
-	hintFullRemoveFailed = "The Full Player folder could not be removed. Close the game, then turn the switch off again"
+	hintFullRemoveFailed = "The Full Player folder could not be removed. Close the game, then press Remove again"
 	hintFullNotOurs      = "The Full Player folder was not made by WoWify, so it was left alone"
 	hintFullKeptDev      = "The Full Player is a development install, so it was left in place"
 	hintFullUnavailable  = "The Full Player is not available in this build"
 )
-
-// Full Player states the page reads.
-const (
-	fullOff     = "off"
-	fullMissing = "missing"
-	fullOK      = "ok"
-	fullDev     = "dev"
-	fullBusy    = "busy"
-	fullError   = "error"
-)
-
-// FullPlayerView is what the page shows about the Full Player. State is one of
-// off, missing, ok, dev, busy or error; Hint is plain words, never an error
-// text. It is the row of Parts.Full in the shape the page used before it read
-// the rows.
-type FullPlayerView struct {
-	State   string `json:"state"`
-	Version string `json:"version"`
-	Hint    string `json:"hint"`
-}
 
 // fullAvailable reports whether the build wired every dependency of the Full
 // Player.
@@ -52,26 +30,6 @@ func (a *App) fullAvailable() bool {
 	d := &a.d
 	return d.FullPlayerDir != nil && d.InspectFull != nil && d.InstallFull != nil &&
 		d.RemoveFull != nil && d.FetchAsset != nil
-}
-
-// fullPlayerViewLocked is the Full Player part of a snapshot, built from its row.
-func (a *App) fullPlayerViewLocked(cfg config.Config) FullPlayerView {
-	row := a.partViewLocked(partFull, cfg)
-	switch {
-	case row.Job == string(jobDownloading) || row.Job == string(jobInstalling):
-		return FullPlayerView{State: fullBusy}
-	case row.Job == string(jobFailed):
-		return FullPlayerView{State: fullError, Hint: row.Note}
-	case !cfg.FullPlayer:
-		return FullPlayerView{State: fullOff, Hint: row.Note}
-	case a.fullDir == "":
-		return FullPlayerView{State: fullMissing, Hint: hintChooseGame}
-	case a.ast.Dev || a.fullSt.Dev:
-		return FullPlayerView{State: fullDev, Version: a.fullSt.Version, Hint: hintFullDev}
-	case a.fullSt.Installed:
-		return FullPlayerView{State: fullOK, Version: a.fullSt.Version, Hint: row.Note}
-	}
-	return FullPlayerView{State: fullMissing, Hint: row.Note}
 }
 
 // fullInstallHint is the plain-words reason an install failed.
@@ -87,19 +45,6 @@ func fullInstallHint(err error) string {
 		return hintFullBadArchive
 	}
 	return hintFullFailed
-}
-
-// setFullPlayer is the switch the page still has: on installs the Full Player
-// the way its button does, off removes it.
-func (a *App) setFullPlayer(arg json.RawMessage) error {
-	var on bool
-	if err := json.Unmarshal(arg, &on); err != nil {
-		return errors.New("setFullPlayer needs true or false")
-	}
-	if on {
-		return a.beginPart(partFull, true)
-	}
-	return a.removeFullPlayer()
 }
 
 // disableFullPlayer removes the Full Player's folder and saves the old setting
