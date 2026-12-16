@@ -76,8 +76,12 @@ func isRuntimeDir(name string) bool {
 // Install unpacks the release archive at zipPath into addonDir. The runtime
 // folders inside addonDir (see runtimeDirs) are never read, moved or deleted,
 // and the archive's own entries for them are skipped. If anything fails after
-// the first move, the previous files are put back.
+// the first move, the previous files are put back. addonDir must be named
+// p.Root, else ErrNotOurs and nothing is read or written.
 func (p Package) Install(zipPath, addonDir string) (InstallResult, error) {
+	if !p.hasRootName(addonDir) {
+		return InstallResult{}, fmt.Errorf("%w: %q is not a %s folder", ErrNotOurs, addonDir, p.Root)
+	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return InstallResult{}, fmt.Errorf("%w: %w", ErrBadArchive, err)

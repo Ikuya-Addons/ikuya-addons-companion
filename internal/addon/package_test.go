@@ -71,11 +71,56 @@ func TestPackageInstallRejectsAMissingOrForeignManifest(t *testing.T) {
 			if p == other {
 				continue
 			}
-			_, dir := packageDir(t, p)
-			z := writeZip(t, map[string]string{p.Root + "/" + other.TOC: toc("1.0.0")})
-			if _, err := p.Install(z, dir); !errors.Is(err, ErrBadArchive) {
-				t.Errorf("%s with %s: err = %v", p.Root, other.TOC, err)
+			t.Run(p.Root+" with "+other.TOC, func(t *testing.T) {
+				_, dir := packageDir(t, p)
+				z := writeZip(t, map[string]string{p.Root + "/" + other.TOC: toc("1.0.0")})
+				if _, err := p.Install(z, dir); !errors.Is(err, ErrBadArchive) {
+					t.Fatalf("err = %v", err)
+				}
+				if exists(dir) || exists(dir+".new") || exists(dir+".old") {
+					t.Fatal("something was written")
+				}
+			})
+		}
+	}
+}
+
+func TestPackageInstallRefusesAFolderNamedForAnotherPackage(t *testing.T) {
+	for _, p := range allPackages {
+		for _, other := range allPackages {
+			if p == other {
+				continue
 			}
+			t.Run(p.Root+" into "+other.Root, func(t *testing.T) {
+				root, dir := packageDir(t, other)
+				writeFile(t, filepath.Join(dir, other.TOC), toc("1.0.0"))
+				before := snapshot(t, root)
+				z := writeZip(t, map[string]string{p.Root + "/" + p.TOC: toc("2.0.0")})
+				if _, err := p.Install(z, dir); !errors.Is(err, ErrNotOurs) {
+					t.Fatalf("err = %v", err)
+				}
+				after := snapshot(t, root)
+				if len(after) != len(before) || after[filepath.Join(other.Root, other.TOC)] != toc("1.0.0") {
+					t.Fatalf("folder changed: %v", after)
+				}
+				if exists(filepath.Join(root, p.Root)) || exists(dir+".new") || exists(dir+".old") {
+					t.Fatal("something was written")
+				}
+			})
+		}
+	}
+}
+
+func TestPackageInstallRefusesAnOddlyNamedFolder(t *testing.T) {
+	root, _ := newAddonsDir(t)
+	for _, name := range []string{"Other", FullPlayer.Root + "2"} {
+		dir := filepath.Join(root, name)
+		z := writeZip(t, map[string]string{FullPlayer.Root + "/" + FullPlayer.TOC: toc("1.0.0")})
+		if _, err := FullPlayer.Install(z, dir); !errors.Is(err, ErrNotOurs) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if exists(dir) {
+			t.Errorf("%s: created", name)
 		}
 	}
 }

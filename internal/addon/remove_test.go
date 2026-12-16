@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-// makeJunction creates a junction at link pointing at target, or skips the test.
+// makeJunction creates a junction at link pointing at target, or fails the test.
 func makeJunction(t *testing.T, link, target string) {
 	t.Helper()
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
-		t.Skipf("cannot create junction: %v %s", err, out)
+		t.Fatalf("cannot create junction: %v %s", err, out)
 	}
 }
 
@@ -166,20 +166,22 @@ func TestPackageRemoveRefusesOtherNamesAndParents(t *testing.T) {
 	}
 }
 
-func TestPackageRemoveNeverDeletesRuntimeFolders(t *testing.T) {
-	dir := installedPackage(t, Main)
-	writeFile(t, filepath.Join(dir, "linkdata", "slot1.ttf"), "precious")
-	writeFile(t, filepath.Join(dir, "art", "a001.tga"), "cover")
-	before := snapshot(t, dir)
-	if err := Main.Remove(dir); !errors.Is(err, ErrStagingInTheWay) {
+func TestPackageRemoveRefusesARelativePath(t *testing.T) {
+	root, dir := packageDir(t, FullPlayer)
+	writeFile(t, filepath.Join(dir, FullPlayer.TOC), toc("1.0.0"))
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(wd, dir)
+	if err != nil || filepath.IsAbs(rel) {
+		t.Skipf("no relative path from %s to %s", wd, dir)
+	}
+	if err := FullPlayer.Remove(rel); !errors.Is(err, ErrNotOurs) {
 		t.Fatalf("err = %v", err)
 	}
-	after := snapshot(t, dir)
-	if len(after) != len(before) || after[filepath.Join("linkdata", "slot1.ttf")] != "precious" {
-		t.Fatalf("folder changed: %v", after)
-	}
-	if exists(dir + ".old") {
-		t.Fatal("staging made")
+	if !exists(filepath.Join(root, FullPlayer.Root, FullPlayer.TOC)) {
+		t.Fatal("folder deleted")
 	}
 }
 
@@ -197,15 +199,87 @@ func TestPackageRemoveLeavesAForeignStagingFolderAlone(t *testing.T) {
 		t.Fatal("something was deleted")
 	}
 
-	// A missing install does not touch it either.
+	// A missing install is success, and the foreign folder is left alone.
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := FullPlayer.Remove(dir); !errors.Is(err, ErrStagingInTheWay) {
+	if err := FullPlayer.Remove(dir); err != nil {
 		t.Fatalf("missing install: err = %v", err)
 	}
 	if readFile(t, filepath.Join(dir+".old", "mine.lua")) != "precious" {
 		t.Fatal("foreign folder deleted")
+	}
+}
+
+func TestPackageRemoveMissingFolderClearsOurOwnLeftover(t *testing.T) {
+	_, dir := packageDir(t, FullPlayer)
+	markDir(t, dir+".old")
+	writeFile(t, filepath.Join(dir+".old", doneSentinel), "")
+	writeFile(t, filepath.Join(dir+".old", "Old.lua"), "old")
+	if err := FullPlayer.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if exists(dir) || exists(dir+".old") {
+		t.Fatal("left behind")
+	}
+}
+
+func TestPackageRemoveMarksTheFolderBeforeMovingItAndSignsOffAfter(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	dir := installedPackage(t, FullPlayer)
+	moves := 0
+	moveEntry = func(a, b string) error {
+		moves++
+		if !exists(filepath.Join(dir, stagingMarker)) {
+			t.Error("the folder was moved before it carried the marker")
+		}
+		if exists(filepath.Join(dir, doneSentinel)) {
+			t.Error("the sentinel was written before the move")
+		}
+		return os.Rename(a, b)
+	}
+	if err := FullPlayer.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if moves != 1 {
+		t.Fatalf("moves = %d, want 1", moves)
+	}
+}
+
+func TestPackageRemoveToleratesAMarkerAlreadyInTheFolder(t *testing.T) {
+	dir := installedPackage(t, FullPlayer)
+	markDir(t, dir)
+	if err := FullPlayer.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if exists(dir) || exists(dir+".old") {
+		t.Fatal("left behind")
+	}
+}
+
+func TestPackageRemoveDoesNotReadAFolderSwappedForALink(t *testing.T) {
+	orig := moveEntry
+	t.Cleanup(func() { moveEntry = orig })
+	dir := installedPackage(t, FullPlayer)
+	target := filepath.Join(t.TempDir(), "checkout")
+	writeFile(t, filepath.Join(target, FullPlayer.TOC), toc("0.0.0-dev"))
+	writeFile(t, filepath.Join(target, "Core", "Main.lua"), "dev")
+	before := snapshot(t, target)
+	// The folder turns into a link between the checks and the move.
+	moveEntry = func(a, b string) error {
+		if err := os.RemoveAll(a); err != nil {
+			return err
+		}
+		makeJunction(t, b, target)
+		return nil
+	}
+	if err := FullPlayer.Remove(dir); !errors.Is(err, ErrDevInstall) {
+		t.Fatalf("err = %v", err)
+	}
+	after := snapshot(t, target)
+	if len(after) != len(before) || after[FullPlayer.TOC] != toc("0.0.0-dev") || after[filepath.Join("Core", "Main.lua")] != "dev" {
+		t.Fatalf("link target changed: %v", after)
 	}
 }
 
@@ -262,11 +336,16 @@ func TestPackageRemoveFailedMoveKeepsTheInstall(t *testing.T) {
 	t.Cleanup(func() { moveEntry = orig })
 	moveEntry = func(string, string) error { return errors.New("sharing violation") }
 	dir := installedPackage(t, FullPlayer)
+	before := snapshot(t, dir)
 	if err := FullPlayer.Remove(dir); err == nil {
 		t.Fatal("expected error")
 	}
-	if readFile(t, filepath.Join(dir, "Core", "Main.lua")) != "main" {
-		t.Fatal("install damaged")
+	after := snapshot(t, dir)
+	if len(after) != len(before) || after[filepath.Join("Core", "Main.lua")] != "main" || after[FullPlayer.TOC] != toc("1.0.0") {
+		t.Fatalf("install changed: %v", after)
+	}
+	if exists(filepath.Join(dir, stagingMarker)) || exists(filepath.Join(dir, doneSentinel)) {
+		t.Fatal("bookkeeping file left in the install")
 	}
 	if exists(dir + ".old") {
 		t.Fatal("staging left behind")

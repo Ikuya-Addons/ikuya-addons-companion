@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -233,36 +232,47 @@ func TestInstallRejectsWrongLayout(t *testing.T) {
 }
 
 func TestInstallRejectsNotAZip(t *testing.T) {
-	_, dir := newAddonsDir(t)
-	p := filepath.Join(t.TempDir(), "x.zip")
-	writeFile(t, p, "not a zip")
-	if _, err := Install(p, dir); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("err = %v", err)
+	for _, pkg := range allPackages {
+		t.Run(pkg.Root, func(t *testing.T) {
+			_, dir := packageDir(t, pkg)
+			p := filepath.Join(t.TempDir(), "x.zip")
+			writeFile(t, p, "not a zip")
+			if _, err := pkg.Install(p, dir); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("err = %v", err)
+			}
+			if exists(dir) || exists(dir+".new") {
+				t.Fatal("something was written")
+			}
+		})
 	}
 }
 
 func TestInstallRejectsOversizedArchive(t *testing.T) {
-	_, dir := newAddonsDir(t)
-	files := map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
-	for i := range maxEntries + 1 {
-		files["WoWify/f"+strings.Repeat("a", 1)+string(rune('a'+i%26))+strconv.Itoa(i)+".lua"] = "x"
-	}
-	z := writeZip(t, files)
-	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("too many entries: err = %v", err)
-	}
+	for _, pkg := range allPackages {
+		t.Run(pkg.Root, func(t *testing.T) {
+			_, dir := packageDir(t, pkg)
+			files := map[string]string{pkg.Root + "/" + pkg.TOC: toc("1.0.0")}
+			for i := range maxEntries + 1 {
+				files[pkg.Root+"/f"+strings.Repeat("a", 1)+string(rune('a'+i%26))+strconv.Itoa(i)+".lua"] = "x"
+			}
+			z := writeZip(t, files)
+			if _, err := pkg.Install(z, dir); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("too many entries: err = %v", err)
+			}
 
-	big := strings.Repeat("a", 1<<20)
-	files = map[string]string{"WoWify/WoWify.toc": toc("1.0.0")}
-	for i := range 65 {
-		files["WoWify/big"+strconv.Itoa(i)] = big
-	}
-	z = writeZip(t, files)
-	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("too large: err = %v", err)
-	}
-	if exists(dir) || exists(dir+".new") {
-		t.Fatal("something was written")
+			big := strings.Repeat("a", 1<<20)
+			files = map[string]string{pkg.Root + "/" + pkg.TOC: toc("1.0.0")}
+			for i := range 65 {
+				files[pkg.Root+"/big"+strconv.Itoa(i)] = big
+			}
+			z = writeZip(t, files)
+			if _, err := pkg.Install(z, dir); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("too large: err = %v", err)
+			}
+			if exists(dir) || exists(dir+".new") {
+				t.Fatal("something was written")
+			}
+		})
 	}
 }
 
@@ -270,9 +280,7 @@ func TestInstallRefusesDevInstall(t *testing.T) {
 	_, dir := newAddonsDir(t)
 	target := filepath.Join(t.TempDir(), "checkout")
 	writeFile(t, filepath.Join(target, "WoWify.toc"), toc("0.0.0-dev"))
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", dir, target).CombinedOutput(); err != nil {
-		t.Skipf("cannot create junction: %v %s", err, out)
-	}
+	makeJunction(t, dir, target)
 	z := writeZip(t, map[string]string{"WoWify/WoWify.toc": toc("1.0.0")})
 	_, err := Install(z, dir)
 	if !errors.Is(err, ErrDevInstall) {
@@ -625,41 +633,45 @@ func TestInstallRejectsReservedAndTrailingDotNames(t *testing.T) {
 }
 
 func TestInstallRejectsArchiveOverTheSizeCapAndKeepsOldInstall(t *testing.T) {
-	orig := maxTotalBytes
-	t.Cleanup(func() { maxTotalBytes = orig })
-	maxTotalBytes = 100
-	_, dir := newAddonsDir(t)
-	writeFile(t, filepath.Join(dir, "WoWify.toc"), toc("1.0.0"))
-	writeFile(t, filepath.Join(dir, "Old.lua"), "old")
-	before := snapshot(t, dir)
-	z := writeZip(t, map[string]string{
-		"WoWify/WoWify.toc": toc("2.0.0"),
-		"WoWify/Big.lua":    strings.Repeat("a", 200),
-	})
-	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("err = %v", err)
-	}
-	after := snapshot(t, dir)
-	if len(after) != len(before) || after["Old.lua"] != "old" || after["WoWify.toc"] != toc("1.0.0") {
-		t.Fatalf("old install changed: %v", after)
-	}
-	if exists(dir+".new") || exists(dir+".old") {
-		t.Fatal("staging left behind")
-	}
+	for _, pkg := range allPackages {
+		t.Run(pkg.Root, func(t *testing.T) {
+			orig := maxTotalBytes
+			t.Cleanup(func() { maxTotalBytes = orig })
+			maxTotalBytes = 100
+			_, dir := packageDir(t, pkg)
+			writeFile(t, filepath.Join(dir, pkg.TOC), toc("1.0.0"))
+			writeFile(t, filepath.Join(dir, "Old.lua"), "old")
+			before := snapshot(t, dir)
+			z := writeZip(t, map[string]string{
+				pkg.Root + "/" + pkg.TOC: toc("2.0.0"),
+				pkg.Root + "/Big.lua":    strings.Repeat("a", 200),
+			})
+			if _, err := pkg.Install(z, dir); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("err = %v", err)
+			}
+			after := snapshot(t, dir)
+			if len(after) != len(before) || after["Old.lua"] != "old" || after[pkg.TOC] != toc("1.0.0") {
+				t.Fatalf("old install changed: %v", after)
+			}
+			if exists(dir+".new") || exists(dir+".old") {
+				t.Fatal("staging left behind")
+			}
 
-	// The real decompressed size is enforced as well, whatever the headers say.
-	zr, err := zip.OpenReader(z)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer zr.Close()
-	var files []archiveFile
-	for _, f := range zr.File {
-		files = append(files, archiveFile{zf: f, rel: strings.TrimPrefix(f.Name, "WoWify/")})
-	}
-	stage := filepath.Join(t.TempDir(), "stage")
-	if err := unpack(stage, files, nil); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("unpack err = %v", err)
+			// The real decompressed size is enforced as well, whatever the headers say.
+			zr, err := zip.OpenReader(z)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer zr.Close()
+			var files []archiveFile
+			for _, f := range zr.File {
+				files = append(files, archiveFile{zf: f, rel: strings.TrimPrefix(f.Name, pkg.Root+"/")})
+			}
+			stage := filepath.Join(t.TempDir(), "stage")
+			if err := unpack(stage, files, nil); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("unpack err = %v", err)
+			}
+		})
 	}
 }
 
@@ -678,39 +690,43 @@ func TestInstallSkipsLinkdataInAnyCase(t *testing.T) {
 }
 
 func TestInstallRejectsSymlinkEntries(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	for _, e := range []struct {
-		name string
-		mode os.FileMode
-		body string
-	}{
-		{"WoWify/WoWify.toc", 0o644, toc("1.0.0")},
-		{"WoWify/link.lua", os.ModeSymlink | 0o777, "../../outside"},
-	} {
-		h := &zip.FileHeader{Name: e.name}
-		h.SetMode(e.mode)
-		w, err := zw.CreateHeader(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := w.Write([]byte(e.body)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	z := filepath.Join(t.TempDir(), "link.zip")
-	if err := os.WriteFile(z, buf.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, dir := newAddonsDir(t)
-	if _, err := Install(z, dir); !errors.Is(err, ErrBadArchive) {
-		t.Fatalf("err = %v", err)
-	}
-	if exists(dir) || exists(dir+".new") {
-		t.Fatal("something was written")
+	for _, pkg := range allPackages {
+		t.Run(pkg.Root, func(t *testing.T) {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			for _, e := range []struct {
+				name string
+				mode os.FileMode
+				body string
+			}{
+				{pkg.Root + "/" + pkg.TOC, 0o644, toc("1.0.0")},
+				{pkg.Root + "/link.lua", os.ModeSymlink | 0o777, "../../outside"},
+			} {
+				h := &zip.FileHeader{Name: e.name}
+				h.SetMode(e.mode)
+				w, err := zw.CreateHeader(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.Write([]byte(e.body)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			z := filepath.Join(t.TempDir(), "link.zip")
+			if err := os.WriteFile(z, buf.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, dir := packageDir(t, pkg)
+			if _, err := pkg.Install(z, dir); !errors.Is(err, ErrBadArchive) {
+				t.Fatalf("err = %v", err)
+			}
+			if exists(dir) || exists(dir+".new") {
+				t.Fatal("something was written")
+			}
+		})
 	}
 }
 
@@ -730,9 +746,7 @@ func TestInstallDevInstallLeavesStagingAlone(t *testing.T) {
 	_, dir := newAddonsDir(t)
 	target := filepath.Join(t.TempDir(), "checkout")
 	writeFile(t, filepath.Join(target, "WoWify.toc"), toc("0.0.0-dev"))
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", dir, target).CombinedOutput(); err != nil {
-		t.Skipf("cannot create junction: %v %s", err, out)
-	}
+	makeJunction(t, dir, target)
 	markDir(t, dir+".old")
 	writeFile(t, filepath.Join(dir+".old", "Kept.lua"), "kept")
 	writeFile(t, filepath.Join(dir+".new", "mine.lua"), "mine")
@@ -958,7 +972,8 @@ func TestInstallBadArchiveKeepsCause(t *testing.T) {
 	if err := os.WriteFile(p, []byte("not a zip"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := Install(p, t.TempDir())
+	_, dir := newAddonsDir(t)
+	_, err := Install(p, dir)
 	if !errors.Is(err, ErrBadArchive) || !errors.Is(err, zip.ErrFormat) {
 		t.Fatalf("err = %v, want ErrBadArchive wrapping zip.ErrFormat", err)
 	}
