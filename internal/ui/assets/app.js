@@ -39,6 +39,7 @@
       headline: 'Hole - Welcome To Rainbow', sub: 'Linked. Playing', flowing: true,
       game: { folder: 'C:\\Program Files (x86)\\World of Warcraft', found: true, error: '' },
       addon: { state: 'ok', version: '0.1.0', hint: '' },
+      fullPlayer: { state: 'off', version: '', hint: '' },
       linked: true, linkHint: '',
       spotify: { mode: 'native', enabled: false, state: 'off', code: '', mismatch: '', port: 0, installed: false, current: false, found: true,
         commands: ['spicetify config extensions wowify.js', 'spicetify apply'],
@@ -46,7 +47,7 @@
         cli: { state: 'installed', version: '2.46.7', latest: '2.46.7', external: false, step: '', error: '', lines: [],
           canRemoveFolders: true, marketplace: false, registered: true } },
       spotifyMark: false,
-      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
+      settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, fullPlayer: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
         notifications: true, spicetifyAutoUpdate: false },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '' },
       direct: { state: 'off', error: '', autoReopen: true, armed: false },
@@ -213,6 +214,11 @@
     if (action === 'setCapture') { s.settings.capture = arg; }
     if (action === 'setAutostart') { s.settings.autostart = !!arg; }
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
+    if (action === 'setFullPlayer') {
+      s.settings.fullPlayer = !!arg;
+      s.fullPlayer = arg ? { state: 'ok', version: s.addon.version, hint: 'Restart the game to load the Full Player.' }
+        : { state: 'off', version: '', hint: 'Type /reload in the game.' };
+    }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     if (action === 'setNotifications') { s.settings.notifications = !!arg; }
     if (action === 'setSpicetifyAutoUpdate') { s.settings.spicetifyAutoUpdate = !!arg; }
@@ -460,9 +466,24 @@
     if (document.activeElement !== music && music.value !== s.settings.musicApp) { music.value = s.settings.musicApp; }
     $('set-autostart').checked = !!s.settings.autostart;
     $('set-autoupdate').checked = !!s.settings.autoUpdate;
+    $('set-fullplayer').checked = !!s.settings.fullPlayer;
+    renderFullPlayer(s);
     $('set-lyrics').checked = !!s.settings.onlineLyrics;
     $('set-notifications').checked = s.settings.notifications !== false;
     markChoice($('appearance-choice'), s.settings.appearance);
+  }
+
+  // The status line under the Full Player switch. An older app sends no fullPlayer, which reads as off.
+  function renderFullPlayer(s) {
+    var f = s.fullPlayer || { state: 'off', version: '', hint: '' };
+    var note = $('fullplayer-note');
+    var line = f.hint || '';
+    if (!line && f.state === 'busy') { line = 'Working...'; }
+    if (!line && f.state === 'ok' && f.version) { line = 'Installed, version ' + f.version; }
+    $('set-fullplayer').disabled = f.state === 'busy';
+    note.classList.toggle('bad', f.state === 'error');
+    setText(note, line);
+    show(note, line !== '');
   }
 
   var spotifyLines = {
@@ -1236,6 +1257,7 @@
     $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
+    $('set-fullplayer').addEventListener('change', function (e) { send('setFullPlayer', e.target.checked); });
     $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
     $('spot-mode').addEventListener('change', function (e) {
       var to = e.target.value;

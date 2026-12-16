@@ -58,6 +58,36 @@ func TestOnlineLyricsToggleIsWiredEndToEnd(t *testing.T) {
 	}
 }
 
+func TestFullPlayerSwitchIsWiredEndToEnd(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	for _, want := range []string{
+		`<label for="set-fullplayer">Install Full Player</label>`,
+		`<input class="box" type="checkbox" id="set-fullplayer">`,
+		"A large Spotify-style window inside the game. Optional.",
+		`id="fullplayer-note"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		"$('set-fullplayer').checked = !!s.settings.fullPlayer;",
+		"send('setFullPlayer', e.target.checked)",
+		"fullPlayer: false",
+		"fullPlayer: { state: 'off', version: '', hint: '' }",
+		"action === 'setFullPlayer'",
+		"$('fullplayer-note')",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	if strings.Index(html, `id="set-fullplayer"`) < strings.Index(html, `id="set-autoupdate"`) ||
+		strings.Index(html, `id="set-fullplayer"`) > strings.Index(html, `id="set-lyrics"`) {
+		t.Error("the Full Player row is not directly after Update by itself")
+	}
+}
+
 func TestAssetsAreSelfContained(t *testing.T) {
 	url := regexp.MustCompile(`https?://[^\s'"<>)]*`)
 	inlineStyle := regexp.MustCompile(`(?i)\sstyle\s*=`)
