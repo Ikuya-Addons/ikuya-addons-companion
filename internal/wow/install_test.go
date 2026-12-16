@@ -365,3 +365,22 @@ func TestAddonDirForInvalidRoot(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestFullPlayerDirForValidRoot(t *testing.T) {
+	root := t.TempDir()
+	mk(t, root, "_forever_")
+	got, err := FullPlayerDirFor(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "_forever_", "Interface", "AddOns", "WoWify_FullPlayer")
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestFullPlayerDirForInvalidRoot(t *testing.T) {
+	if _, err := FullPlayerDirFor(t.TempDir()); !errors.Is(err, ErrNotAnInstall) {
+		t.Fatalf("err = %v", err)
+	}
+}

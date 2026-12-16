@@ -39,6 +39,9 @@ type Config struct {
 	// OnlineLyrics lets the companion look a song's lyrics up on lrclib.net,
 	// which is sent the song's title, artist, album and length. Off by default.
 	OnlineLyrics bool `json:"onlineLyrics"`
+	// FullPlayer lets the companion install and keep up to date the optional
+	// WoWify_FullPlayer addon beside WoWify. Off by default.
+	FullPlayer bool `json:"fullPlayer"`
 	// SpotifyClientID is the Client ID of the Spotify app the player made for
 	// the account connection. It is public, not a secret; the login itself
 	// lives in the Windows Credential Manager, never here.

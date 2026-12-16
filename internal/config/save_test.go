@@ -21,6 +21,7 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 		SetupDone:       true,
 		NotifiedVersion: "1.2.3",
 		OnlineLyrics:    true,
+		FullPlayer:      true,
 		SpotifyClientID: "0123456789abcdef0123456789abcdef",
 		SpotifyFollow:   "any",
 	}
@@ -200,5 +201,26 @@ func TestNormalFollow(t *testing.T) {
 		if got := NormalFollow(in); got != want {
 			t.Errorf("NormalFollow(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestFullPlayerIsOffByDefaultAndIsSavedUnderItsOwnKey(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "c.json")
+	if got, err := Load(p); err != nil || got.FullPlayer {
+		t.Fatalf("a missing file: %+v, %v", got, err)
+	}
+	write(t, p, []byte(`{"wowDir":"x","future":1}`))
+	if got, err := Load(p); err != nil || got.FullPlayer {
+		t.Fatalf("a file without the key: %+v, %v", got, err)
+	}
+	if err := Save(p, Config{FullPlayer: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || !strings.Contains(string(raw), `"fullPlayer": true`) || !strings.Contains(string(raw), `"future": 1`) {
+		t.Fatalf("saved %s, %v", raw, err)
+	}
+	if got, err := Load(p); err != nil || !got.FullPlayer {
+		t.Fatalf("after a save: %+v, %v", got, err)
 	}
 }

@@ -118,6 +118,16 @@ func AddonDirFor(root string) (string, error) {
 	return filepath.Join(g, "Interface", "AddOns", "WoWify"), nil
 }
 
+// FullPlayerDirFor returns the folder of the optional WoWify_FullPlayer addon
+// under root. It validates root and does not require the folder to exist.
+func FullPlayerDirFor(root string) (string, error) {
+	g, ok := gameRoot(root)
+	if !ok {
+		return "", ErrNotAnInstall
+	}
+	return filepath.Join(g, "Interface", "AddOns", "WoWify_FullPlayer"), nil
+}
+
 // ResolveAddonDir returns the linkdata path under the first candidate install
 // (config, then each lookup) that has Interface\AddOns\WoWify. It creates nothing.
 func ResolveAddonDir(cfg config.Config, lookups ...func() (string, bool)) (string, error) {

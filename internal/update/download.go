@@ -144,19 +144,66 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	case sigURL == "":
 		return "", "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
-	if err := safeName(zipName); err != nil {
+	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, []fetchItem{
+		{companionAsset, exeURL}, {zipName, zipURL},
+	})
+	if err != nil {
 		return "", "", err
 	}
-	for _, u := range []string{exeURL, zipURL, sumsURL, sigURL} {
+	return paths[0], paths[1], nil
+}
+
+// FetchAsset downloads the one release asset called name, together with
+// checksums.txt and its signature, into dir (which must exist), with the same
+// guarantees as Fetch: the checksums are used only once their signature by
+// SigningKey holds, the asset must have an entry in them and match it, and on
+// any error every file created is removed. name comes from the caller and is
+// only accepted when it is a plain file name that the release lists.
+func (c *Client) FetchAsset(ctx context.Context, r Release, name, dir string, p Progress) (path string, err error) {
+	if SigningKey == "" {
+		return "", ErrNoSigningKey
+	}
+	if err := safeName(name); err != nil {
+		return "", err
+	}
+	url := r.Assets[name]
+	sumsURL, sigURL := r.Assets[checksumsAsset], r.Assets[signatureAsset]
+	switch {
+	case url == "":
+		return "", fmt.Errorf("the release has no %s", name)
+	case sumsURL == "":
+		return "", fmt.Errorf("the release has no %s", checksumsAsset)
+	case sigURL == "":
+		return "", fmt.Errorf("the release has no %s", signatureAsset)
+	}
+	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, []fetchItem{{name, url}})
+	if err != nil {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// fetchItem is one release asset to download: its file name and URL.
+type fetchItem struct{ name, url string }
+
+// fetchVerified checks every URL, downloads checksums.txt and verifies its
+// signature, then downloads each item to "<name>.download", checks its digest
+// against the signed checksums and renames it to its final name in dir. It
+// returns the final paths in the order of items. On any error every file it
+// created is removed. The caller has already checked SigningKey and that the
+// URLs are present.
+func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Progress, sumsURL, sigURL string, items []fetchItem) (paths []string, err error) {
+	for _, it := range items {
+		if err := safeName(it.name); err != nil {
+			return nil, err
+		}
+	}
+	for _, u := range append([]string{sumsURL, sigURL}, itemURLs(items)...) {
 		if err := checkAssetURL(u); err != nil {
-			return "", "", err
+			return nil, err
 		}
 	}
 
-	exeTmp := filepath.Join(dir, companionAsset+".download")
-	zipTmp := filepath.Join(dir, zipName+".download")
-	exeFinal := filepath.Join(dir, companionAsset)
-	zipFinal := filepath.Join(dir, zipName)
 	var created []string
 	defer func() {
 		if err != nil {
@@ -168,36 +215,50 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 
 	sums, err := c.fetchChecksums(ctx, sumsURL, sigURL)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	for _, name := range []string{companionAsset, zipName} {
-		if sums[name] == "" {
-			return "", "", fmt.Errorf("checksums.txt has no entry for %s", name)
+	for _, it := range items {
+		if sums[it.name] == "" {
+			return nil, fmt.Errorf("checksums.txt has no entry for %s", it.name)
 		}
 	}
 
 	pt := &progressTracker{fn: p}
-	if exeSize, zipSize := r.Sizes[companionAsset], r.Sizes[zipName]; exeSize > 0 && zipSize > 0 {
-		pt.total = exeSize + zipSize
+	var total int64
+	for _, it := range items {
+		size := r.Sizes[it.name]
+		if size <= 0 {
+			total = 0
+			break
+		}
+		total += size
 	}
-	created = append(created, exeTmp)
-	if err = c.download(ctx, exeURL, exeTmp, companionAsset, sums[companionAsset], pt); err != nil {
-		return "", "", err
+	pt.total = total
+	for _, it := range items {
+		tmp := filepath.Join(dir, it.name+".download")
+		created = append(created, tmp)
+		if err = c.download(ctx, it.url, tmp, it.name, sums[it.name], pt); err != nil {
+			return nil, err
+		}
 	}
-	created = append(created, zipTmp)
-	if err = c.download(ctx, zipURL, zipTmp, zipName, sums[zipName], pt); err != nil {
-		return "", "", err
-	}
-
-	if err = os.Rename(exeTmp, exeFinal); err != nil {
-		return "", "", err
-	}
-	created = append(created, exeFinal)
-	if err = os.Rename(zipTmp, zipFinal); err != nil {
-		return "", "", err
+	for _, it := range items {
+		final := filepath.Join(dir, it.name)
+		if err = os.Rename(filepath.Join(dir, it.name+".download"), final); err != nil {
+			return nil, err
+		}
+		created = append(created, final)
+		paths = append(paths, final)
 	}
 	pt.report(true)
-	return exeFinal, zipFinal, nil
+	return paths, nil
+}
+
+func itemURLs(items []fetchItem) []string {
+	urls := make([]string, len(items))
+	for i, it := range items {
+		urls[i] = it.url
+	}
+	return urls
 }
 
 // fetchChecksums downloads checksums.txt and its signature and returns the

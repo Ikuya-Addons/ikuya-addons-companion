@@ -21,11 +21,13 @@ import (
 const (
 	exeName = "wowify-companion.exe"
 	zipName = "WoWify-0.2.0.zip"
+	fpName  = "WoWify_FullPlayer-0.2.0.zip"
 )
 
 var (
 	exeBody = bytes.Repeat([]byte("exe-bytes-"), 1000)
 	zipBody = bytes.Repeat([]byte("zip-bytes-"), 2000)
+	fpBody  = bytes.Repeat([]byte("full-player-"), 500)
 )
 
 func sum(b []byte) string {
@@ -65,6 +67,9 @@ func (d *dlServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/dl/" + exeName:
 		w.Header().Set("Content-Length", strconv.Itoa(len(exeBody)))
 		w.Write(exeBody)
+	case "/dl/" + fpName:
+		w.Header().Set("Content-Length", strconv.Itoa(len(fpBody)))
+		w.Write(fpBody)
 	case "/dl/" + zipName:
 		if !d.chunked {
 			w.Header().Set("Content-Length", strconv.Itoa(len(zipBody)))
@@ -89,6 +94,7 @@ func release(c *Client) Release {
 	return Release{Version: "0.2.0", Assets: map[string]string{
 		exeName:             c.BaseURL + "/dl/" + exeName,
 		zipName:             c.BaseURL + "/dl/" + zipName,
+		fpName:              c.BaseURL + "/dl/" + fpName,
 		"checksums.txt":     c.BaseURL + "/dl/checksums.txt",
 		"checksums.txt.sig": c.BaseURL + "/dl/checksums.txt.sig",
 	}}
@@ -591,4 +597,158 @@ func TestSignAndVerifyRoundTrip(t *testing.T) {
 			t.Errorf("ParsePrivateKey(%q) accepted", bad)
 		}
 	}
+}
+
+func fpChecksums() string {
+	return goodChecksums() + sum(fpBody) + "  " + fpName + "\n"
+}
+
+func TestFetchAssetDownloadsTheNamedAsset(t *testing.T) {
+	d := &dlServer{checksums: fpChecksums()}
+	c := setup(t, d)
+	dir := t.TempDir()
+	got, err := c.FetchAsset(context.Background(), release(c), fpName, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != filepath.Join(dir, fpName) {
+		t.Errorf("path = %q", got)
+	}
+	if b, _ := os.ReadFile(got); !bytes.Equal(b, fpBody) {
+		t.Error("content differs")
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Errorf("dir has %d entries", len(ents))
+	}
+	for _, r := range d.requests {
+		if strings.HasSuffix(r.URL.Path, exeName) || strings.HasSuffix(r.URL.Path, zipName) {
+			t.Errorf("fetched an asset that was not asked for: %s", r.URL.Path)
+		}
+	}
+}
+
+func TestFetchAssetReportsProgress(t *testing.T) {
+	c := setup(t, &dlServer{checksums: fpChecksums()})
+	r := release(c)
+	r.Sizes = map[string]int64{fpName: int64(len(fpBody))}
+	var last [2]int64
+	_, err := c.FetchAsset(context.Background(), r, fpName, t.TempDir(), func(done, total int64) {
+		last = [2]int64{done, total}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := int64(len(fpBody)); last != [2]int64{n, n} {
+		t.Errorf("last progress = %v", last)
+	}
+}
+
+func TestFetchAssetChecksumMismatchLeavesFolderEmpty(t *testing.T) {
+	cs := goodChecksums() + sum([]byte("other")) + "  " + fpName + "\n"
+	c := setup(t, &dlServer{checksums: cs})
+	dir := t.TempDir()
+	_, err := c.FetchAsset(context.Background(), release(c), fpName, dir, nil)
+	if err == nil || err.Error() != "the download of "+fpName+" does not match its checksum" {
+		t.Errorf("err = %v", err)
+	}
+	emptyDir(t, dir)
+}
+
+func TestFetchAssetMissingChecksumLine(t *testing.T) {
+	c := setup(t, &dlServer{checksums: goodChecksums()})
+	dir := t.TempDir()
+	_, err := c.FetchAsset(context.Background(), release(c), fpName, dir, nil)
+	if err == nil || !strings.Contains(err.Error(), fpName) {
+		t.Errorf("err = %v", err)
+	}
+	emptyDir(t, dir)
+}
+
+func TestFetchAssetRefusesChecksumsNotSignedByTheKey(t *testing.T) {
+	sums := fpChecksums()
+	d := &dlServer{checksums: sums, signature: Sign(otherKey, []byte(sums))}
+	c := setup(t, d)
+	dir := t.TempDir()
+	_, err := c.FetchAsset(context.Background(), release(c), fpName, dir, nil)
+	if !errors.Is(err, ErrBadSignature) {
+		t.Errorf("err = %v", err)
+	}
+	emptyDir(t, dir)
+	for _, r := range d.requests {
+		if strings.HasSuffix(r.URL.Path, fpName) {
+			t.Error("the asset was downloaded before the signature held")
+		}
+	}
+}
+
+func TestFetchAssetNeedsASigningKey(t *testing.T) {
+	d := &dlServer{checksums: fpChecksums()}
+	c := setup(t, d)
+	SigningKey = ""
+	dir := t.TempDir()
+	if _, err := c.FetchAsset(context.Background(), release(c), fpName, dir, nil); !errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(d.requests) != 0 {
+		t.Errorf("%d requests were made without a key", len(d.requests))
+	}
+	emptyDir(t, dir)
+}
+
+func TestFetchAssetRefusesOffSiteURLs(t *testing.T) {
+	old := allowInsecure
+	defer func() { allowInsecure = old }()
+	allowInsecure = false
+	good := "https://github.com/o/r/releases/download/v0.2.0/"
+	for _, key := range []string{fpName, "checksums.txt", "checksums.txt.sig"} {
+		r := Release{Version: "0.2.0", Assets: map[string]string{
+			fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
+		}}
+		r.Assets[key] = "https://example.com/x"
+		c := &Client{HTTP: &http.Client{Transport: failTransport{t}}}
+		dir := t.TempDir()
+		if _, err := c.FetchAsset(context.Background(), r, fpName, dir, nil); err == nil {
+			t.Errorf("%s off site: want error", key)
+		}
+		emptyDir(t, dir)
+	}
+}
+
+func TestFetchAssetRefusesUnknownOrUnsafeNames(t *testing.T) {
+	c := setup(t, &dlServer{checksums: fpChecksums()})
+	r := release(c)
+	r.Assets[`..\evil.zip`] = c.BaseURL + "/dl/" + fpName
+	r.Assets["a/b.zip"] = c.BaseURL + "/dl/" + fpName
+	for _, name := range []string{"", "Nope-0.2.0.zip", `..\evil.zip`, "a/b.zip", "../x"} {
+		dir := t.TempDir()
+		if _, err := c.FetchAsset(context.Background(), r, name, dir, nil); err == nil {
+			t.Errorf("name %q: want error", name)
+		}
+		emptyDir(t, dir)
+	}
+}
+
+func TestFetchAssetMissingSignatureOrChecksumsAsset(t *testing.T) {
+	for _, drop := range []string{"checksums.txt", "checksums.txt.sig"} {
+		c := setup(t, &dlServer{checksums: fpChecksums()})
+		r := release(c)
+		delete(r.Assets, drop)
+		dir := t.TempDir()
+		_, err := c.FetchAsset(context.Background(), r, fpName, dir, nil)
+		if err == nil || err.Error() != "the release has no "+drop {
+			t.Errorf("%s: err = %v", drop, err)
+		}
+		emptyDir(t, dir)
+	}
+}
+
+func TestFetchAssetRespectsContextCancel(t *testing.T) {
+	c := setup(t, &dlServer{checksums: fpChecksums()})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dir := t.TempDir()
+	if _, err := c.FetchAsset(ctx, release(c), fpName, dir, nil); err == nil {
+		t.Fatal("want error from a cancelled context")
+	}
+	emptyDir(t, dir)
 }

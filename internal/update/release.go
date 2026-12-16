@@ -221,6 +221,14 @@ func (r Release) AddonAsset() (name, url string, ok bool) {
 	return name, url, ok && url != ""
 }
 
+// FullPlayerAsset returns the name and download URL of the optional
+// WoWify_FullPlayer addon archive.
+func (r Release) FullPlayerAsset() (name, url string, ok bool) {
+	name = "WoWify_FullPlayer-" + r.Version + ".zip"
+	url, ok = r.Assets[name]
+	return name, url, ok && url != ""
+}
+
 // ParseChecksums reads "<hex sha256>  <name>" lines, ignoring blank ones and
 // accepting CRLF. Digests come back lower-case.
 func ParseChecksums(text string) (map[string]string, error) {

@@ -266,3 +266,21 @@ func TestParseChecksumsRejectsDuplicateName(t *testing.T) {
 		t.Error("want error for a repeated name")
 	}
 }
+
+func TestFullPlayerAsset(t *testing.T) {
+	r := Release{Version: "0.2.0", Assets: map[string]string{"WoWify_FullPlayer-0.2.0.zip": "https://x/fp"}}
+	name, url, ok := r.FullPlayerAsset()
+	if name != "WoWify_FullPlayer-0.2.0.zip" || url != "https://x/fp" || !ok {
+		t.Errorf("got %q %q %v", name, url, ok)
+	}
+	for label, assets := range map[string]map[string]string{
+		"absent":        {"WoWify-0.2.0.zip": "https://x/a"},
+		"empty URL":     {"WoWify_FullPlayer-0.2.0.zip": ""},
+		"other version": {"WoWify_FullPlayer-0.1.0.zip": "https://x/o"},
+	} {
+		r.Assets = assets
+		if name, _, ok := r.FullPlayerAsset(); ok || name != "WoWify_FullPlayer-0.2.0.zip" {
+			t.Errorf("%s: name %q ok %v", label, name, ok)
+		}
+	}
+}
