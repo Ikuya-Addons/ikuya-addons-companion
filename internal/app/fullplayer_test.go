@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -254,19 +255,25 @@ func TestFullPlayerOffOutcomes(t *testing.T) {
 		{"not ours", addon.ErrNotOurs, false, "off", hintFullNotOurs},
 		{"development link", addon.ErrDevInstall, false, "off", hintFullKeptDev},
 		{"files in use", errors.New(`remove C:\secret: in use`), true, "error", hintFullRemoveFailed},
-		{"staging in the way", addon.ErrStagingInTheWay, true, "error", hintFullRemoveFailed},
+		{"staging in the way", addon.ErrStagingInTheWay, true, "error", hintFullStaging},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
 			f.fullState = addon.State{Installed: true, Version: "2.0.0"}
 			f.fullRemoveErr = tc.err
-			a, store := newApp(t, f, config.Config{FullPlayer: true})
+			path := filepath.Join(t.TempDir(), "config.json")
+			d := f.deps(t, config.Config{FullPlayer: true})
+			d.Store = config.NewStore(path, config.Config{FullPlayer: true})
+			a, store := New(d), d.Store
 			if err := a.Do("setFullPlayer", raw(false)); err != nil {
 				t.Fatal(err)
 			}
 			a.wait()
 			if f.count("RemoveFull") != 1 {
 				t.Errorf("order = %s", f.order())
+			}
+			if _, err := os.Stat(path); (err == nil) != !tc.wantOn {
+				t.Errorf("settings file written = %v, want %v", err == nil, !tc.wantOn)
 			}
 			if got := store.Get().FullPlayer; got != tc.wantOn {
 				t.Errorf("saved setting = %v, want %v", got, tc.wantOn)
@@ -279,6 +286,70 @@ func TestFullPlayerOffOutcomes(t *testing.T) {
 				t.Error("the hint shows a path")
 			}
 		})
+	}
+}
+
+func TestFullPlayerSnapshotShowsTheWantedValueWhileTheJobRuns(t *testing.T) {
+	f := newFake()
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	gate, inside := make(chan struct{}), make(chan struct{})
+	d := f.deps(t, config.Config{FullPlayer: true})
+	remove := d.RemoveFull
+	d.RemoveFull = func(dir string) error {
+		close(inside)
+		<-gate
+		return remove(dir)
+	}
+	a, store := New(d), d.Store
+	if err := a.Do("setFullPlayer", raw(false)); err != nil {
+		t.Fatal(err)
+	}
+	<-inside
+	s := a.Snapshot()
+	if s.Settings.FullPlayer || s.FullPlayer.State != "busy" {
+		t.Errorf("while running: settings %v full player %+v", s.Settings.FullPlayer, s.FullPlayer)
+	}
+	if !store.Get().FullPlayer {
+		t.Error("the setting was saved before the folder was removed")
+	}
+	close(gate)
+	a.wait()
+	if s := a.Snapshot(); s.Settings.FullPlayer || s.FullPlayer.State != "off" {
+		t.Errorf("after: settings %v full player %+v", s.Settings.FullPlayer, s.FullPlayer)
+	}
+}
+
+func TestFullPlayerSnapshotShowsTheSavedValueAfterAFailedJob(t *testing.T) {
+	f := newFake()
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullRemoveErr = errors.New("in use")
+	a, _ := newApp(t, f, config.Config{FullPlayer: true})
+	_ = a.Do("setFullPlayer", raw(false))
+	a.wait()
+	if s := a.Snapshot(); !s.Settings.FullPlayer || s.FullPlayer.State != "error" {
+		t.Errorf("settings %v full player %+v", s.Settings.FullPlayer, s.FullPlayer)
+	}
+}
+
+func TestFullPlayerSettingSaveFailureIsReported(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := f.deps(t, config.Config{})
+	d.Store = config.NewStore(filepath.Join(blocker, "config.json"), config.Config{})
+	a := New(d)
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullSaveFailed || s.Settings.FullPlayer {
+		t.Errorf("settings %v full player %+v", s.Settings.FullPlayer, s.FullPlayer)
+	}
+	if f.count("FetchAsset") != 0 {
+		t.Error("an install ran although the choice was not saved")
 	}
 }
 

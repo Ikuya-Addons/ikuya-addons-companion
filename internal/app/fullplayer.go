@@ -57,6 +57,7 @@ type FullPlayerView struct {
 // guarded by App.mu.
 type fullPlayerState struct {
 	running bool   // the switch's own job is running
+	want    bool   // the value the running job was asked for
 	failed  bool   // the last attempt failed; hint says why
 	hint    string // the note beside the state
 }
@@ -116,9 +117,9 @@ func fullInstallHint(err error) string {
 	return hintFullFailed
 }
 
-// setFullPlayer is the switch. The setting is saved by the job itself as its
-// first step, so a request that is refused because another job runs changes
-// nothing.
+// setFullPlayer is the switch. The job saves the setting itself, so a request
+// that is refused because another job runs changes nothing. Meanwhile the
+// snapshot shows the value that was asked for.
 func (a *App) setFullPlayer(arg json.RawMessage) error {
 	var on bool
 	if err := json.Unmarshal(arg, &on); err != nil {
@@ -128,7 +129,7 @@ func (a *App) setFullPlayer(arg json.RawMessage) error {
 		return errors.New(hintFullUnavailable)
 	}
 	return a.begin(func() error {
-		a.fp = fullPlayerState{running: true}
+		a.fp = fullPlayerState{running: true, want: on}
 		return nil
 	}, func(ctx context.Context) { a.runSetFullPlayer(ctx, on) })
 }
@@ -139,61 +140,73 @@ func (a *App) runSetFullPlayer(ctx context.Context, on bool) {
 		a.fp.running = false
 		a.mu.Unlock()
 	}()
-	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
-		a.failFull(hintFullSaveFailed, "setting", err)
-		return
-	}
 	switch {
 	case on:
+		if !a.saveFullPlayer(true) {
+			return
+		}
 		a.enableFullPlayer(ctx)
 	case !a.fullAvailable():
 		// Nothing to remove with: this build never installed one.
-		a.setFullPlayerNote(hintFullUnavailable, false)
-		a.refreshWith(false)
+		if a.saveFullPlayer(false) {
+			a.setFullPlayerNote(hintFullUnavailable, false)
+			a.refreshWith(false)
+		}
 	default:
 		a.disableFullPlayer()
 	}
 }
 
-// disableFullPlayer removes the Full Player's folder. A folder that is a
-// development link or not WoWify's own is left, and the hint says so.
+// saveFullPlayer stores the setting. A failed save is recorded in plain words.
+func (a *App) saveFullPlayer(on bool) bool {
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
+		a.failFull(hintFullSaveFailed, "setting", err)
+		return false
+	}
+	return true
+}
+
+// disableFullPlayer removes the Full Player's folder, then saves the switch as
+// off. A folder that could not be removed is still there, so the setting stays
+// on and the hint says why. A development link or a folder that is not WoWify's
+// own is left, and the hint says so.
 func (a *App) disableFullPlayer() {
 	defer a.refreshWith(false)
 	a.mu.Lock()
 	root, ok := a.root, a.rootOK
 	a.mu.Unlock()
 	if !ok {
-		a.setFullPlayerNote("", false)
-		return
-	}
-	// A folder that could not be removed is still there, so the switch goes back on.
-	keepOn := func() {
-		if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = true }); err != nil {
-			a.d.Log("full player setting not restored: %v", err)
+		if a.saveFullPlayer(false) {
+			a.setFullPlayerNote("", false)
 		}
+		return
 	}
 	dir, err := a.d.FullPlayerDir(root)
 	if err != nil {
-		keepOn()
 		a.failFull(hintFullRemoveFailed, "removal", err)
 		return
 	}
 	existed := a.d.InspectFull(dir).Installed
+	hint := ""
 	switch err := a.d.RemoveFull(dir); {
 	case err == nil:
 		a.d.Log("full player removed")
-		hint := ""
 		if existed {
 			hint = hintReload
 		}
-		a.setFullPlayerNote(hint, false)
 	case errors.Is(err, addon.ErrDevInstall):
-		a.setFullPlayerNote(hintFullKeptDev, false)
+		hint = hintFullKeptDev
 	case errors.Is(err, addon.ErrNotOurs):
-		a.setFullPlayerNote(hintFullNotOurs, false)
+		hint = hintFullNotOurs
+	case errors.Is(err, addon.ErrStagingInTheWay):
+		a.failFull(hintFullStaging, "removal", err)
+		return
 	default:
-		keepOn()
 		a.failFull(hintFullRemoveFailed, "removal", err)
+		return
+	}
+	if a.saveFullPlayer(false) {
+		a.setFullPlayerNote(hint, false)
 	}
 }
 

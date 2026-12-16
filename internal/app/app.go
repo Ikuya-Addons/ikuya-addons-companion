@@ -437,6 +437,9 @@ func (a *App) Snapshot() Snapshot {
 	s.Settings.Notifications = cfg.Notifications()
 	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
 	s.Settings.FullPlayer = cfg.FullPlayer
+	if a.fp.running {
+		s.Settings.FullPlayer = a.fp.want
+	}
 	s.FullPlayer = a.fullPlayerViewLocked(cfg)
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
