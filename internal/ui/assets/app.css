@@ -170,6 +170,15 @@ dl.set dd { margin: 0; grid-column: 1; color: var(--soft); font-size: 12.5px; }
 dl.set .ctl { grid-column: 2; grid-row: 1 / span 2; }
 #upd-parts { margin-top: 22px; }
 #upd-parts .ctl { color: var(--soft); font-size: 12.5px; }
+dl.set > .part { grid-template-columns: auto 1fr auto; gap: 0 12px; }
+.part .box { grid-column: 1; grid-row: 1 / span 2; }
+dl.set > .part dt, dl.set > .part dd { grid-column: 2; min-width: 0; overflow-wrap: anywhere; }
+dl.set > .part dt { grid-row: 1; }
+dl.set > .part dd { grid-row: 2; }
+dl.set > .part .ctl { grid-column: 3; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 12px; }
+dl.set > .part small.line { grid-column: 2 / -1; grid-row: 3; margin-top: 4px; }
+.part .state { color: var(--ink); margin-left: 6px; }
+#p-updates .actions:not(:has(> :not([hidden]))) { display: none; }
 dl.set .wide { grid-column: 1 / -1; }
 dl.set .wide .field { margin-top: 2px; }
 select { font: inherit; font-size: 13px; color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 28px 5px 10px; cursor: pointer;

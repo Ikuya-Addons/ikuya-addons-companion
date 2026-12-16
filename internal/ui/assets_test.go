@@ -58,50 +58,59 @@ func TestOnlineLyricsToggleIsWiredEndToEnd(t *testing.T) {
 	}
 }
 
-func TestFullPlayerSwitchIsWiredEndToEnd(t *testing.T) {
+func TestPartRowsAreWiredEndToEnd(t *testing.T) {
 	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
 	for _, want := range []string{
-		`<label for="set-fullplayer">Install Full Player</label>`,
-		`<input class="box" type="checkbox" id="set-fullplayer" aria-describedby="fullplayer-note">`,
-		"A large Spotify-style window inside the game. Optional.",
-		`<small id="fullplayer-note" class="line" role="status" hidden></small>`,
+		`aria-label="Update the companion by itself"`,
+		`aria-label="Update the WoWify addon by itself"`,
+		`aria-label="Update the Full Player by itself"`,
+		`id="auto-companion"`, `id="auto-addon"`, `id="auto-full"`,
+		`id="part-full-remove"`, `id="upd-yes"`, `id="upd-no"`, `id="upd-notice"`,
+		`id="upd-all"`, `>Update all</button>`,
+		`id="setup-self"`, `>I will install it myself</button>`,
+		`Put the WoWify addon in the game's Interface\AddOns folder. WoWify finds it by itself.`,
 	} {
-		if !strings.Contains(html, want) {
-			t.Errorf("index.html lacks %q", want)
+		if !strings.Contains(html, want) && !strings.Contains(js, want) {
+			t.Errorf("the page lacks %q", want)
 		}
 	}
 	for _, want := range []string{
-		"$('set-fullplayer').checked = !!s.settings.fullPlayer;",
-		"send('setFullPlayer', e.target.checked)",
-		"fullPlayer: false",
-		"fullPlayer: { state: 'off', version: '', hint: '' }",
-		"action === 'setFullPlayer'",
-		"$('fullplayer-note')",
-		"    renderFullPlayer(s);",
-		"setAttribute('aria-disabled', 'true')",
-		"removeAttribute('aria-disabled')",
-		"note.classList.toggle('bad', f.state === 'error')",
-		"'Working...'",
-		"'Installed, version '",
-		"case 'fullplayer-busy':",
-		"case 'fullplayer-error':",
+		"send('updatePart'", "send('setPartAutoUpdate'", "send('removeFullPlayer')",
+		"send('updateAll')", "send('installAddonMyself')", "send('confirmUpdate')",
+		"parts-all-behind", "parts-addon-only", "parts-full-install", "parts-full-greyed",
+		"parts-full-greyed-newer", "parts-working-addon", "parts-failed", "parts-dev",
+		"parts-no-game", "parts-no-release", "notice-older", "notice-newer",
+		"update-ask-all", "setup-self",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
 	}
-	css := readAsset(t, "app.css")
-	for _, want := range []string{`.box[aria-disabled="true"]`, "small.line.bad"} {
-		if !strings.Contains(css, want) {
-			t.Errorf("app.css lacks %q", want)
+	if strings.Contains(js, "Update the WoWify addon first") {
+		t.Error("the reason a button is greyed comes from the snapshot, not from the page")
+	}
+}
+
+func TestRemovedSettingsSwitchesAreGone(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	for _, gone := range []string{"set-autoupdate", "set-fullplayer", "fullplayer-note", "upd-go", "upd-later"} {
+		if strings.Contains(html, gone) {
+			t.Errorf("index.html still has %q", gone)
 		}
 	}
-	if strings.Contains(html, `class="hint" id="fullplayer-note"`) {
-		t.Error("the note is a hint paragraph, not the settings list's small line")
+	for _, gone := range []string{"send('setAutoUpdate'", "send('setFullPlayer'"} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still has %q", gone)
+		}
 	}
-	if strings.Index(html, `id="set-fullplayer"`) < strings.Index(html, `id="set-autoupdate"`) ||
-		strings.Index(html, `id="set-fullplayer"`) > strings.Index(html, `id="set-lyrics"`) {
-		t.Error("the Full Player row is not directly after Update by itself")
+}
+
+func TestPageReadsOnlyKeysTheSnapshotHas(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, key := range []string{"parts", "allParts", "confirmFor", "notice", "autoUpdate", "canRemove", "disabled", "job"} {
+		if !strings.Contains(js, key) {
+			t.Errorf("app.js never reads %q", key)
+		}
 	}
 }
 

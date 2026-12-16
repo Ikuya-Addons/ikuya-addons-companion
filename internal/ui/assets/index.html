@@ -38,8 +38,9 @@
           <small id="st1-note" role="alert"></small>
         </div></li>
         <li id="st2"><div>
-          <strong>Install the addon</strong>
+          <strong>Get the addon</strong>
           <small id="st2-note"></small>
+          <small id="st2-self" hidden>Put the WoWify addon in the game's Interface\AddOns folder. WoWify finds it by itself.</small>
         </div></li>
         <li id="st3"><div>
           <strong>Link to the game</strong>
@@ -59,7 +60,10 @@
           <button class="text" id="open-log" type="button">Open log</button>
         </div>
       </details>
-      <div class="actions"><button class="btn go" id="install" type="button">Install addon</button></div>
+      <div class="actions">
+        <button class="btn go" id="install" type="button">Install addon</button>
+        <button class="text" id="setup-self" type="button">I will install it myself</button>
+      </div>
     </section>
 
     <section id="p-settings" class="sect" data-page="settings" hidden>
@@ -88,16 +92,6 @@
           <dt><label for="set-autostart">Start with Windows</label></dt>
           <dd>Waits quietly in the tray</dd>
           <div class="ctl"><input class="box" type="checkbox" id="set-autostart"></div>
-        </div>
-        <div>
-          <dt><label for="set-autoupdate">Update by itself</label></dt>
-          <dd>Only while the game is closed</dd>
-          <div class="ctl"><input class="box" type="checkbox" id="set-autoupdate"></div>
-        </div>
-        <div>
-          <dt><label for="set-fullplayer">Install Full Player</label></dt>
-          <dd>A large Spotify-style window inside the game. Optional.<small id="fullplayer-note" class="line" role="status" hidden></small></dd>
-          <div class="ctl"><input class="box" type="checkbox" id="set-fullplayer" aria-describedby="fullplayer-note"></div>
         </div>
         <div>
           <dt><label for="set-lyrics">Online lyrics</label></dt>
@@ -359,32 +353,47 @@
     <section id="p-updates" class="sect" data-page="updates" hidden>
       <p class="ver display" id="upd-ver"></p>
       <p id="upd-lead" class="lead"></p>
+      <small id="upd-notice" class="line" role="status" hidden></small>
       <div class="notes" id="upd-notes" tabindex="0" role="group" aria-label="What is new" hidden></div>
       <div class="meter" id="upd-meter" role="progressbar" aria-label="Update progress" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
       <small id="upd-line" class="line"></small>
-      <div><button class="text" id="upd-release" type="button" hidden>Release page</button></div>
       <dl class="set" id="upd-parts">
-        <div>
+        <div class="part" id="part-companion">
+          <input class="box" type="checkbox" id="auto-companion" aria-label="Update the companion by itself" title="Update the companion by itself">
           <dt>Companion</dt>
-          <dd id="upd-app-have"></dd>
-          <div class="ctl" id="upd-app-state"></div>
+          <dd><span id="part-companion-have"></span> <span class="state" id="part-companion-status"></span></dd>
+          <div class="ctl">
+            <button class="btn go" id="part-companion-go" type="button" hidden></button>
+          </div>
+          <small class="line" id="part-companion-line"></small>
         </div>
-        <div>
+        <div class="part" id="part-addon">
+          <input class="box" type="checkbox" id="auto-addon" aria-label="Update the WoWify addon by itself" title="Update the WoWify addon by itself">
           <dt>WoWify addon</dt>
-          <dd id="upd-addon-have"></dd>
-          <div class="ctl" id="upd-addon-state"></div>
+          <dd><span id="part-addon-have"></span> <span class="state" id="part-addon-status"></span></dd>
+          <div class="ctl">
+            <button class="btn go" id="part-addon-go" type="button" hidden></button>
+          </div>
+          <small class="line" id="part-addon-line"></small>
         </div>
-        <div>
+        <div class="part" id="part-full">
+          <input class="box" type="checkbox" id="auto-full" aria-label="Update the Full Player by itself" title="Update the Full Player by itself">
           <dt>Full Player addon</dt>
-          <dd id="upd-full-have"></dd>
-          <div class="ctl" id="upd-full-state"></div>
+          <dd><span id="part-full-have"></span> <span class="state" id="part-full-status"></span></dd>
+          <div class="ctl">
+            <button class="btn go" id="part-full-go" type="button" hidden></button>
+            <button class="text" id="part-full-remove" type="button" hidden>Remove</button>
+          </div>
+          <small class="line" id="part-full-line"></small>
         </div>
       </dl>
       <p id="upd-confirm" class="confirm" role="alert" hidden></p>
       <div class="actions">
-        <button class="btn go" id="upd-go" type="button">Update now</button>
-        <button class="btn" id="upd-later" type="button">Later</button>
-        <button class="btn go" id="upd-check" type="button">Check now</button>
+        <button class="btn go" id="upd-yes" type="button" hidden>Yes, update</button>
+        <button class="btn" id="upd-no" type="button" hidden>Not now</button>
+        <button class="btn go" id="upd-all" type="button" hidden>Update all</button>
+        <button class="btn" id="upd-check" type="button" hidden>Check now</button>
+        <button class="text" id="upd-release" type="button" hidden>Release page</button>
       </div>
     </section>
 
