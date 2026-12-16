@@ -320,11 +320,11 @@ func run() int {
 		var s string
 		switch st, ok := host.Status(); {
 		case ok:
-			s = statusText(st)
+			s = statusText(st, a.AddonNotice())
 		case host.Unavailable():
 			s = statusUnavailable
 		default:
-			s = statusText(engine.Status{})
+			s = statusText(engine.Status{}, a.AddonNotice())
 		}
 		return tooltipText(s, a.UpdateAvailable())
 	}

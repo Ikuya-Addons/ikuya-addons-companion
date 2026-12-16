@@ -505,8 +505,8 @@ func TestAddonStates(t *testing.T) {
 		{"missing", addon.State{}, "1.0.0", "missing", ""},
 		{"dev", addon.State{Installed: true, Dev: true, Version: "1.0.0"}, "1.0.0", "dev", "Development install. WoWify will not change it"},
 		{"ok", addon.State{Installed: true, Version: "1.0.0"}, "1.0.0", "ok", ""},
-		{"older", addon.State{Installed: true, Version: "0.9.0"}, "1.0.0", "older", "The addon is older than this app. Install to update it"},
-		{"newer", addon.State{Installed: true, Version: "1.1.0"}, "1.0.0", "newer", "The addon is newer than this app. Update WoWify"},
+		{"older", addon.State{Installed: true, Version: "0.9.0"}, "1.0.0", "older", wantOlderNotice},
+		{"newer", addon.State{Installed: true, Version: "1.1.0"}, "1.0.0", "newer", wantNewerNotice},
 		{"unparsable", addon.State{Installed: true, Version: "x"}, "1.0.0", "unknown", ""},
 		{"dev app", addon.State{Installed: true, Version: "0.1.0"}, "1.0.0-dev", "unknown", ""},
 	}
@@ -521,6 +521,102 @@ func TestAddonStates(t *testing.T) {
 				t.Errorf("addon = %+v", s.Addon)
 			}
 		})
+	}
+}
+
+const (
+	wantOlderNotice = "The WoWify addon is older than this companion. Some things may not work until it is updated."
+	wantNewerNotice = "The WoWify addon is newer than this companion. Update the companion."
+)
+
+func noticeApp(t *testing.T, f *fake, builtAddon string) *App {
+	t.Helper()
+	d := f.deps(t, config.Config{})
+	d.AddonVersion = builtAddon
+	return New(d)
+}
+
+func TestNoticeWhenTheAddonIsOlder(t *testing.T) {
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "0.9.0"}
+	a := noticeApp(t, f, "1.0.0")
+	s := a.Snapshot()
+	if s.Notice != wantOlderNotice || s.Addon.Hint != wantOlderNotice || a.AddonNotice() != wantOlderNotice {
+		t.Fatalf("notice %q hint %q method %q", s.Notice, s.Addon.Hint, a.AddonNotice())
+	}
+}
+
+func TestNoticeWhenTheAddonIsNewer(t *testing.T) {
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "1.1.0"}
+	a := noticeApp(t, f, "1.0.0")
+	s := a.Snapshot()
+	if s.Notice != wantNewerNotice || s.Addon.Hint != wantNewerNotice || a.AddonNotice() != wantNewerNotice {
+		t.Fatalf("notice %q hint %q method %q", s.Notice, s.Addon.Hint, a.AddonNotice())
+	}
+}
+
+func TestNoNoticeForDevUnknownMissingOrMatching(t *testing.T) {
+	tests := []struct {
+		name  string
+		st    addon.State
+		built string
+		noDir bool
+	}{
+		{"dev copy", addon.State{Installed: true, Dev: true, Version: "0.1.0"}, "1.0.0", false},
+		{"unreadable version", addon.State{Installed: true, Version: "x"}, "1.0.0", false},
+		{"development companion", addon.State{Installed: true, Version: "0.1.0"}, "1.0.0-dev", false},
+		{"not installed", addon.State{}, "1.0.0", false},
+		{"matching", addon.State{Installed: true, Version: "1.0.0"}, "1.0.0", false},
+		{"no game folder", addon.State{Installed: true, Version: "0.9.0"}, "1.0.0", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.addonState = tc.st
+			f.rootOK = !tc.noDir
+			a := noticeApp(t, f, tc.built)
+			if s := a.Snapshot(); s.Notice != "" || a.AddonNotice() != "" {
+				t.Fatalf("notice %q method %q", s.Notice, a.AddonNotice())
+			}
+		})
+	}
+}
+
+func TestCompanionOnlyReleaseDoesNotMakeTheAddonLookOld(t *testing.T) {
+	f := newFake()
+	f.latest = update.Release{Version: "2.0.0", AddonVersion: "1.0.0"}
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	a := noticeApp(t, f, "1.0.0")
+	_ = a.Do("checkUpdate", nil)
+	a.wait()
+	if s := a.Snapshot(); s.Notice != "" {
+		t.Fatalf("notice %q", s.Notice)
+	}
+}
+
+func TestSnapshotJSONKeysThePageReads(t *testing.T) {
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "0.9.0"}
+	b, err := json.Marshal(noticeApp(t, f, "1.0.0").Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"parts.companion.action", "parts.addon.status", "parts.full.disabled", "update.allParts", "update.confirmFor", "notice"} {
+		var cur any = m
+		for _, k := range strings.Split(path, ".") {
+			obj, ok := cur.(map[string]any)
+			if !ok {
+				t.Fatalf("%s: %q is not an object", path, k)
+			}
+			if cur, ok = obj[k]; !ok {
+				t.Fatalf("%s missing from %s", k, b)
+			}
+		}
 	}
 }
 

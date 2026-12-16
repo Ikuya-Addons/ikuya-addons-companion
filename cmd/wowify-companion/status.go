@@ -9,14 +9,23 @@ import (
 
 const (
 	statusAsleep  = "Waiting for World of Warcraft"
-	statusNoAddon = "WoWify addon not found"
+	statusNoAddon = "Waiting for the WoWify addon"
 	statusListen  = "Waiting for the addon (type /reload in game if this persists)"
 	statusLinked  = "Linked — "
 	statusNoTrack = "Linked — nothing playing"
 )
 
-// statusText is the one-line status shown in the tray tooltip and menu.
-func statusText(s engine.Status) string {
+// statusText is the one-line status shown in the tray tooltip and menu. A
+// notice about the addon being out of step follows it.
+func statusText(s engine.Status, notice string) string {
+	text := phaseText(s)
+	if notice != "" {
+		text += ". " + notice
+	}
+	return text
+}
+
+func phaseText(s engine.Status) string {
 	switch s.Phase {
 	case engine.Asleep:
 		return statusAsleep

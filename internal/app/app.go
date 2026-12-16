@@ -125,6 +125,9 @@ type Snapshot struct {
 		Version string `json:"version"`
 		Hint    string `json:"hint"`
 	} `json:"addon"`
+	// Notice is set when the installed addon and the one this companion was
+	// built with are out of step; "" otherwise.
+	Notice   string `json:"notice"`
 	Linked   bool   `json:"linked"`
 	LinkHint string `json:"linkHint"`
 	Settings struct {
@@ -187,8 +190,8 @@ const (
 	workDeadline    = 10 * time.Minute
 	hintChooseGame  = "Choose the game folder first"
 	hintDev         = "Development install. WoWify will not change it"
-	hintOlder       = "The addon is older than this app. Install to update it"
-	hintNewer       = "The addon is newer than this app. Update WoWify"
+	hintOlder       = "The WoWify addon is older than this companion. Some things may not work until it is updated."
+	hintNewer       = "The WoWify addon is newer than this companion. Update the companion."
 	hintReload      = "Type /reload in game"
 	hintRestart     = "Restart the game to load the new files"
 	hintNoUpdates   = "Updates are not set up in this build"
@@ -441,6 +444,7 @@ func (a *App) Snapshot() Snapshot {
 	s.Game.Error = a.folderErr
 
 	s.Addon.State, s.Addon.Version, s.Addon.Hint = a.addonViewLocked()
+	s.Notice = a.noticeLocked()
 	if a.installHint != "" {
 		s.Addon.Hint = a.installHint
 	}
@@ -571,6 +575,23 @@ func (a *App) addonViewLocked() (state, version, hint string) {
 	default:
 		return "unknown", version, ""
 	}
+}
+
+// AddonNotice is the sentence for the window and the tray when the installed
+// addon is older or newer than the one this companion was built with, and ""
+// otherwise (a development copy, an unreadable version, none installed).
+func (a *App) AddonNotice() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.noticeLocked()
+}
+
+func (a *App) noticeLocked() string {
+	switch state, _, hint := a.addonViewLocked(); state {
+	case "older", "newer":
+		return hint
+	}
+	return ""
 }
 
 // Do runs a named action. Long work starts on a goroutine and Do returns at
