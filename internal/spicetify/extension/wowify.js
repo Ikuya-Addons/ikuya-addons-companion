@@ -1842,6 +1842,12 @@
       const ack = { type: "ack", id: m.id, ok: err === null };
       if (err !== null) ack.error = err;
       send(ack);
+      if (err === null && m.name === "queueTrack") {
+        // The song shows in the queue a moment later; say so as soon as it does
+        // instead of at the next regular look.
+        setTimeout(function () { sendQueue(true); }, 300);
+        setTimeout(function () { sendQueue(false); }, 1500);
+      }
     }
 
     async function queueTrack(uri) {
