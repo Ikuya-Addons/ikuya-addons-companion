@@ -74,6 +74,11 @@
   function fixture(name) {
     var s = baseSnapshot();
     switch (name) {
+      case 'fullplayer-busy': s.settings.fullPlayer = true; s.fullPlayer = { state: 'busy', version: '', hint: '' }; break;
+      case 'fullplayer-error':
+        s.settings.fullPlayer = true;
+        s.fullPlayer = { state: 'error', version: '', hint: 'The Full Player could not be downloaded. See the log for the reason' };
+        break;
       case 'cli-none':
       case 'mode-spicetify-none':
         spicetifyMode(s, 'notFound'); s.spotify.found = false; s.spotify.installed = false; s.spotify.current = false; s.spotify.port = 0;
@@ -215,9 +220,17 @@
     if (action === 'setAutostart') { s.settings.autostart = !!arg; }
     if (action === 'setAutoUpdate') { s.settings.autoUpdate = !!arg; }
     if (action === 'setFullPlayer') {
+      // The real app answers at once with the box as left and state busy, then settles.
       s.settings.fullPlayer = !!arg;
-      s.fullPlayer = arg ? { state: 'ok', version: s.addon.version, hint: 'Restart the game to load the Full Player.' }
-        : { state: 'off', version: '', hint: 'Type /reload in the game.' };
+      if (arg) {
+        s.fullPlayer = { state: 'busy', version: '', hint: '' };
+        setTimeout(function () {
+          s.fullPlayer = { state: 'ok', version: s.addon.version, hint: 'Restart the game to load the new files' };
+          render(s);
+        }, 1200);
+      } else {
+        s.fullPlayer = { state: 'off', version: '', hint: 'Type /reload in game' };
+      }
     }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
     if (action === 'setNotifications') { s.settings.notifications = !!arg; }
@@ -480,7 +493,8 @@
     var line = f.hint || '';
     if (!line && f.state === 'busy') { line = 'Working...'; }
     if (!line && f.state === 'ok' && f.version) { line = 'Installed, version ' + f.version; }
-    $('set-fullplayer').disabled = f.state === 'busy';
+    var box = $('set-fullplayer');
+    if (f.state === 'busy') { box.setAttribute('aria-disabled', 'true'); } else { box.removeAttribute('aria-disabled'); }
     note.classList.toggle('bad', f.state === 'error');
     setText(note, line);
     show(note, line !== '');
@@ -1257,7 +1271,11 @@
     $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-autoupdate').addEventListener('change', function (e) { send('setAutoUpdate', e.target.checked); });
-    $('set-fullplayer').addEventListener('change', function (e) { send('setFullPlayer', e.target.checked); });
+    $('set-fullplayer').addEventListener('change', function (e) {
+      // While the job runs the box does not take clicks: put it back and send nothing.
+      if (e.target.getAttribute('aria-disabled') === 'true') { e.target.checked = !!(last && last.settings.fullPlayer); return; }
+      send('setFullPlayer', e.target.checked);
+    });
     $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
     $('spot-mode').addEventListener('change', function (e) {
       var to = e.target.value;

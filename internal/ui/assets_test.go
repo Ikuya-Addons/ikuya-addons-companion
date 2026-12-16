@@ -62,9 +62,9 @@ func TestFullPlayerSwitchIsWiredEndToEnd(t *testing.T) {
 	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
 	for _, want := range []string{
 		`<label for="set-fullplayer">Install Full Player</label>`,
-		`<input class="box" type="checkbox" id="set-fullplayer">`,
+		`<input class="box" type="checkbox" id="set-fullplayer" aria-describedby="fullplayer-note">`,
 		"A large Spotify-style window inside the game. Optional.",
-		`id="fullplayer-note"`,
+		`<small id="fullplayer-note" class="line" role="status" hidden></small>`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("index.html lacks %q", want)
@@ -77,10 +77,27 @@ func TestFullPlayerSwitchIsWiredEndToEnd(t *testing.T) {
 		"fullPlayer: { state: 'off', version: '', hint: '' }",
 		"action === 'setFullPlayer'",
 		"$('fullplayer-note')",
+		"    renderFullPlayer(s);",
+		"setAttribute('aria-disabled', 'true')",
+		"removeAttribute('aria-disabled')",
+		"note.classList.toggle('bad', f.state === 'error')",
+		"'Working...'",
+		"'Installed, version '",
+		"case 'fullplayer-busy':",
+		"case 'fullplayer-error':",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %q", want)
 		}
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{`.box[aria-disabled="true"]`, "small.line.bad"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css lacks %q", want)
+		}
+	}
+	if strings.Contains(html, `class="hint" id="fullplayer-note"`) {
+		t.Error("the note is a hint paragraph, not the settings list's small line")
 	}
 	if strings.Index(html, `id="set-fullplayer"`) < strings.Index(html, `id="set-autoupdate"`) ||
 		strings.Index(html, `id="set-fullplayer"`) > strings.Index(html, `id="set-lyrics"`) {

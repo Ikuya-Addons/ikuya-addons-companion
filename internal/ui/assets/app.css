@@ -117,6 +117,7 @@ ol.steps small:empty, small.line:empty, .field + small:empty { display: none; }
 ol.steps li.later strong { color: var(--faint); }
 ol.steps li.later small { color: var(--faint); }
 .field + small { color: var(--ink); font-weight: 600; margin-top: 4px; }
+small.line.bad { color: var(--ink); font-weight: 600; }
 
 .field { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; flex-wrap: wrap; }
 .field { row-gap: 6px; }
@@ -181,6 +182,7 @@ select:hover { border-color: var(--soft); }
   display: grid; place-items: center; color: var(--paper); font: 13px/1 var(--body);
   transition: background-color .16s ease, border-color .16s ease; }
 .box:hover { border-color: var(--ink); }
+.box[aria-disabled="true"] { opacity: .4; cursor: default; }
 .box::after { content: "\2713"; font-weight: 700; transform: scale(0); transition: transform .2s var(--spring); }
 .box:checked { background: var(--ink); border-color: var(--ink); }
 .box:checked::after { transform: scale(1); }
