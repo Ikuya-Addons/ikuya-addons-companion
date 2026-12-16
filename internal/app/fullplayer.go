@@ -11,8 +11,9 @@ import (
 )
 
 // The Full Player is the optional second addon, folder WoWify_FullPlayer. The
-// player turns it on with one switch. While the switch is off nothing here
-// calls a dependency of it, and nothing is written to its folder.
+// player turns it on with one switch. Its folder is read whenever the build has
+// the Full Player and a game folder is known, but while the switch is off
+// nothing is downloaded, installed or removed.
 
 const (
 	hintFullDev          = "Development install. WoWify will not change the Full Player"

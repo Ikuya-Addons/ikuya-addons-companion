@@ -144,7 +144,9 @@ type Snapshot struct {
 	} `json:"settings"`
 	// FullPlayer is the optional Full Player addon.
 	FullPlayer FullPlayerView `json:"fullPlayer"`
-	Update     struct {
+	// Parts is what each of the three updatable parts shows.
+	Parts  Parts `json:"parts"`
+	Update struct {
 		State        UpdateState `json:"state"`
 		Version      string      `json:"version"`
 		Notes        string      `json:"notes"`
@@ -210,15 +212,18 @@ type App struct {
 	rootOK   bool
 	addonDir string
 	ast      addon.State
-	// The Full Player's folder and what refresh found there; set only while the
-	// switch is on.
-	fullDir     string
-	fullSt      addon.State
-	fp          fullPlayerState
-	autostart   bool
-	refreshedAt time.Time
-	refreshing  bool
-	savingSetup bool
+	// The Full Player's folder and what refresh found there; read whenever the
+	// build has the Full Player and a game folder is known.
+	fullDir string
+	fullSt  addon.State
+	fp      fullPlayerState
+	// The jobs of the two addons, shown on their rows; the companion's row reads
+	// upd.
+	addonJob, fullJob partJob
+	autostart         bool
+	refreshedAt       time.Time
+	refreshing        bool
+	savingSetup       bool
 	// Spicetify's folder and extension file, read by refresh.
 	spotFound, spotInstalled, spotCurrent bool
 	// Spicetify itself: what refresh read and what its jobs are doing.
@@ -329,10 +334,10 @@ func (a *App) refreshWith(cli bool) {
 			st = a.d.Inspect(d)
 		}
 	}
-	// The Full Player's folder is read only while the switch is on.
+	// The Full Player's folder is read whenever this build has it.
 	var fdir string
 	var fst addon.State
-	if ok && cfg.FullPlayer && a.fullAvailable() {
+	if ok && a.fullAvailable() {
 		if d, err := a.d.FullPlayerDir(root); err == nil {
 			fdir = d
 			fst = a.d.InspectFull(d)
@@ -449,6 +454,7 @@ func (a *App) Snapshot() Snapshot {
 		s.Settings.FullPlayer = a.fp.want
 	}
 	s.FullPlayer = a.fullPlayerViewLocked(cfg)
+	s.Parts = a.partsLocked(cfg)
 	s.Settings.Appearance = config.NormalAppearance(cfg.Appearance)
 	s.Settings.Capture = captureScreen
 	if cfg.CaptureMethod == capturePrintWin {

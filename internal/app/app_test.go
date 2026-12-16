@@ -73,11 +73,20 @@ type fake struct {
 }
 
 // fullCall records a Full Player dependency being used and fails the test when
-// the switch is meant to be off.
+// the switch is meant to be off. Only the three that change something or
+// download are forbidden; reading the folder is always allowed.
 func (f *fake) fullCall(name string) {
 	if f.fullForbid {
 		f.fullT.Errorf("%s was called with the Full Player switched off", name)
 	}
+}
+
+// withAddonAsset makes the cached release carry the WoWify addon archive.
+func (f *fake) withAddonAsset() {
+	if f.latest.Assets == nil {
+		f.latest.Assets = map[string]string{}
+	}
+	f.latest.Assets["WoWify-"+f.latest.AddonVersion+".zip"] = "https://example.test/addon.zip"
 }
 
 func (f *fake) rec(s string) {
@@ -208,11 +217,9 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			return nil
 		},
 		FullPlayerDir: func(root string) (string, error) {
-			f.fullCall("FullPlayerDir")
 			return filepath.Join(root, "WoWify_FullPlayer"), nil
 		},
 		InspectFull: func(string) addon.State {
-			f.fullCall("InspectFull")
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.fullState

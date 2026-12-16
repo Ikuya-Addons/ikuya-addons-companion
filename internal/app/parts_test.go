@@ -1,0 +1,314 @@
+package app
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/update"
+)
+
+// checkedApp builds an App, lets mutate change the dependencies, and runs one
+// release check, so a release is known unless the fake's lookup fails.
+func checkedApp(t *testing.T, f *fake, cfg config.Config, mutate func(*Deps)) *App {
+	t.Helper()
+	d := f.deps(t, cfg)
+	if mutate != nil {
+		mutate(&d)
+	}
+	a := New(d)
+	if err := a.Do("checkUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	return a
+}
+
+func TestPartsAddonRow(t *testing.T) {
+	tests := []struct {
+		name        string
+		rootOK      bool
+		state       addon.State
+		noArchive   bool
+		noRelease   bool
+		wantStatus  string
+		wantAction  string
+		wantNote    string
+		wantLatest  string
+		wantVersion string
+	}{
+		{name: "no game folder", rootOK: false, wantStatus: "unavailable", wantNote: "Choose the game folder first", wantLatest: "2.0.0"},
+		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0-dev", Dev: true}, wantStatus: "dev", wantNote: "Development install. WoWify will not change it", wantLatest: "2.0.0", wantVersion: "1.0.0-dev"},
+		{name: "not installed", rootOK: true, wantStatus: "missing", wantAction: "install", wantLatest: "2.0.0"},
+		{name: "installed older", rootOK: true, state: addon.State{Installed: true, Version: "1.5.0"}, wantStatus: "available", wantAction: "update", wantLatest: "2.0.0", wantVersion: "1.5.0"},
+		{name: "installed equal", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate", wantLatest: "2.0.0", wantVersion: "2.0.0"},
+		{name: "installed newer", rootOK: true, state: addon.State{Installed: true, Version: "3.0.0"}, wantStatus: "upToDate", wantLatest: "2.0.0", wantVersion: "3.0.0"},
+		{name: "installed unreadable version", rootOK: true, state: addon.State{Installed: true, Version: "abc"}, wantStatus: "unknown", wantLatest: "2.0.0", wantVersion: "abc"},
+		{name: "not installed, release without an addon archive", rootOK: true, noArchive: true, wantStatus: "unavailable", wantNote: "This release has no addon", wantLatest: "2.0.0"},
+		{name: "not installed, no release known", rootOK: true, noRelease: true, wantStatus: "missing", wantAction: "install"},
+		{name: "installed, no release known", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0"}, noRelease: true, wantStatus: "unknown", wantVersion: "1.0.0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake()
+			f.rootOK = tt.rootOK
+			f.addonState = tt.state
+			if !tt.noArchive {
+				f.withAddonAsset()
+			}
+			if tt.noRelease {
+				f.latestErr = errors.New("offline")
+			}
+			a := checkedApp(t, f, config.Config{}, nil)
+			got := a.Snapshot().Parts.Addon
+			if got.ID != "addon" || got.Status != tt.wantStatus || got.Action != tt.wantAction || got.Note != tt.wantNote || got.Latest != tt.wantLatest || got.Version != tt.wantVersion {
+				t.Errorf("addon row = %+v", got)
+			}
+			if got.Disabled != "" {
+				t.Errorf("addon row is greyed: %q", got.Disabled)
+			}
+		})
+	}
+}
+
+func TestPartsFullPlayerRow(t *testing.T) {
+	tests := []struct {
+		name          string
+		rootOK        bool
+		state         addon.State
+		noArchive     bool
+		noFullPlayer  bool
+		wantInstalled bool
+		wantStatus    string
+		wantAction    string
+		wantNote      string
+		wantRemove    bool
+	}{
+		{name: "not installed", rootOK: true, wantStatus: "missing", wantAction: "install"},
+		{name: "installed older", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0"}, wantInstalled: true, wantStatus: "available", wantAction: "update", wantRemove: true},
+		{name: "installed current", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0"}, wantInstalled: true, wantStatus: "upToDate", wantRemove: true},
+		{name: "installed unreadable version", rootOK: true, state: addon.State{Installed: true, Version: "abc"}, wantInstalled: true, wantStatus: "unknown", wantRemove: true},
+		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0", Dev: true}, wantInstalled: true, wantStatus: "dev", wantNote: "Development install. WoWify will not change the Full Player"},
+		{name: "not available in this build", rootOK: true, noFullPlayer: true, wantStatus: "unavailable", wantNote: "The Full Player is not available in this build"},
+		{name: "no game folder", rootOK: false, wantStatus: "unavailable", wantNote: "Choose the game folder first"},
+		{name: "release without a Full Player archive", rootOK: true, noArchive: true, wantStatus: "unavailable", wantNote: "This release has no Full Player yet"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake()
+			f.rootOK = tt.rootOK
+			f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+			f.fullState = tt.state
+			if !tt.noArchive {
+				f.withFullAsset()
+			}
+			f.withAddonAsset()
+			a := checkedApp(t, f, config.Config{}, func(d *Deps) {
+				if tt.noFullPlayer {
+					d.FullPlayerDir = nil
+				}
+			})
+			got := a.Snapshot().Parts.Full
+			if got.ID != "full" || got.Status != tt.wantStatus || got.Action != tt.wantAction || got.Note != tt.wantNote || got.Installed != tt.wantInstalled || got.CanRemove != tt.wantRemove {
+				t.Errorf("full row = %+v", got)
+			}
+			if tt.wantInstalled && got.Version != tt.state.Version {
+				t.Errorf("version = %q", got.Version)
+			}
+		})
+	}
+}
+
+func TestPartsFullPlayerVersionRule(t *testing.T) {
+	tests := []struct {
+		name         string
+		wowify       addon.State
+		noRelease    bool
+		wantDisabled string
+	}{
+		{name: "WoWify older than the release", wowify: addon.State{Installed: true, Version: "1.0.0"}, wantDisabled: "Update the WoWify addon first"},
+		{name: "WoWify newer than the release", wowify: addon.State{Installed: true, Version: "3.0.0"}, wantDisabled: "The WoWify addon is newer than this release"},
+		{name: "WoWify missing", wantDisabled: "Update the WoWify addon first"},
+		{name: "WoWify unreadable version", wowify: addon.State{Installed: true, Version: "abc"}, wantDisabled: "Update the WoWify addon first"},
+		{name: "WoWify at the release version", wowify: addon.State{Installed: true, Version: "2.0.0"}},
+		{name: "no release known", wowify: addon.State{Installed: true, Version: "1.0.0"}, noRelease: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake()
+			f.addonState = tt.wowify
+			f.withFullAsset()
+			f.withAddonAsset()
+			if tt.noRelease {
+				f.latestErr = errors.New("offline")
+			}
+			a := checkedApp(t, f, config.Config{}, nil)
+			got := a.Snapshot().Parts.Full
+			if got.Action != "install" || got.Disabled != tt.wantDisabled {
+				t.Errorf("full row = %+v", got)
+			}
+		})
+	}
+}
+
+func TestPartsCompanionRow(t *testing.T) {
+	t.Run("release newer", func(t *testing.T) {
+		f := newFake()
+		a := checkedApp(t, f, config.Config{}, nil)
+		got := a.Snapshot().Parts.Companion
+		if got.ID != "companion" || !got.Installed || got.Version != "1.0.0" || got.Latest != "2.0.0" || got.Status != "available" || got.Action != "update" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+	t.Run("release the same", func(t *testing.T) {
+		f := newFake()
+		f.latest.Version = "1.0.0"
+		a := checkedApp(t, f, config.Config{}, nil)
+		got := a.Snapshot().Parts.Companion
+		if got.Status != "upToDate" || got.Action != "" || got.Latest != "1.0.0" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+	t.Run("no release known", func(t *testing.T) {
+		f := newFake()
+		f.latestErr = errors.New("offline")
+		a := checkedApp(t, f, config.Config{}, nil)
+		got := a.Snapshot().Parts.Companion
+		if got.Status != "unknown" || got.Action != "" || got.Latest != "" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+	t.Run("folder not writable", func(t *testing.T) {
+		f := newFake()
+		f.writableErr = update.ErrNotWritable
+		a := availableApp(t, f, config.Config{})
+		if err := a.Do("startUpdate", nil); err != nil {
+			t.Fatal(err)
+		}
+		a.wait()
+		got := a.Snapshot().Parts.Companion
+		if got.Job != "notWritable" || got.Action != "update" || got.Note == "" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+	t.Run("download in progress", func(t *testing.T) {
+		f := newFake()
+		f.fetchGate = make(chan struct{})
+		f.fetchProg = [][2]int64{{5, 10}}
+		a := availableApp(t, f, config.Config{})
+		if err := a.Do("startUpdate", nil); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for a.Snapshot().Parts.Companion.Done != 5 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond) // the progress callback runs on the update's worker
+		}
+		got := a.Snapshot().Parts.Companion
+		close(f.fetchGate)
+		a.wait()
+		if got.Job != "downloading" || got.Total != 10 || got.Action != "" {
+			t.Errorf("companion row = %+v", got)
+		}
+	})
+}
+
+func TestPartsNoReleaseKnownOffersOnlyInstallOfAMissingPart(t *testing.T) {
+	tests := []struct {
+		name       string
+		wowify     addon.State
+		wantAddon  string
+		wantStatus string
+	}{
+		{name: "WoWify missing", wantAddon: "install", wantStatus: "missing"},
+		{name: "WoWify installed", wowify: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake()
+			f.latestErr = errors.New("offline")
+			f.addonState = tt.wowify
+			a := checkedApp(t, f, config.Config{}, nil)
+			p := a.Snapshot().Parts
+			if p.Addon.Action != tt.wantAddon || p.Addon.Status != tt.wantStatus {
+				t.Errorf("addon row = %+v", p.Addon)
+			}
+			if p.Full.Action != "install" || p.Full.Disabled != "" {
+				t.Errorf("full row = %+v", p.Full)
+			}
+			if p.Companion.Action != "" {
+				t.Errorf("companion row = %+v", p.Companion)
+			}
+		})
+	}
+}
+
+func TestPartsSwitchesComeFromTheSettings(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  config.Config
+		want [3]bool // companion, addon, full
+	}{
+		{name: "none", cfg: config.Config{}},
+		{name: "companion", cfg: config.Config{AutoUpdate: true}, want: [3]bool{true, false, false}},
+		{name: "addon", cfg: config.Config{AutoUpdateAddon: true}, want: [3]bool{false, true, false}},
+		{name: "full player", cfg: config.Config{AutoUpdateFullPlayer: true}, want: [3]bool{false, false, true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, _ := newApp(t, newFake(), tt.cfg)
+			p := a.Snapshot().Parts
+			if got := [3]bool{p.Companion.AutoUpdate, p.Addon.AutoUpdate, p.Full.AutoUpdate}; got != tt.want {
+				t.Errorf("switches = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestPartsJobsShowOnTheirOwnRow(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	a.mu.Lock()
+	a.addonJob = partJob{state: jobDownloading, done: 5, total: 10}
+	a.fullJob = partJob{state: jobFailed, err: "The download failed.", hint: "ignored while failed"}
+	a.mu.Unlock()
+	p := a.Snapshot().Parts
+	if p.Addon.Job != "downloading" || p.Addon.Done != 5 || p.Addon.Total != 10 {
+		t.Errorf("addon row = %+v", p.Addon)
+	}
+	if p.Full.Job != "failed" || p.Full.Note != "The download failed." {
+		t.Errorf("full row = %+v", p.Full)
+	}
+	if p.Companion.Job != "" {
+		t.Errorf("companion row = %+v", p.Companion)
+	}
+	a.mu.Lock()
+	a.addonJob = partJob{hint: "Type /reload in game"}
+	a.mu.Unlock()
+	if got := a.Snapshot().Parts.Addon; got.Job != "" || got.Note != "Type /reload in game" {
+		t.Errorf("addon row = %+v", got)
+	}
+}
+
+func TestRefreshReadsTheFullPlayerFolderWithoutAnySwitch(t *testing.T) {
+	f := newFake()
+	f.fullState = addon.State{Installed: true, Version: "2.0.0"}
+	a, _ := newApp(t, f, config.Config{})
+	got := a.Snapshot().Parts.Full
+	if !got.Installed || got.Version != "2.0.0" {
+		t.Errorf("full row = %+v", got)
+	}
+}
+
+func TestRunOrderPutsTheAddonsBeforeTheCompanion(t *testing.T) {
+	want := []part{partAddon, partFull, partCompanion}
+	if len(runOrder) != len(want) {
+		t.Fatalf("runOrder = %v", runOrder)
+	}
+	for i, p := range want {
+		if runOrder[i] != p {
+			t.Errorf("runOrder = %v, want %v", runOrder, want)
+		}
+	}
+}
