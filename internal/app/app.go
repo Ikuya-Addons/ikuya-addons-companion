@@ -544,7 +544,7 @@ func headline(st engine.Status, setupDone bool, folderErr string) (head, sub str
 		if folderErr != "" {
 			return "Set up WoWify", folderErr
 		}
-		return "Set up WoWify", "The addon is not installed yet"
+		return "Waiting for the WoWify addon", "It is not in the game's AddOns folder yet"
 	default:
 		return "Waiting for World of Warcraft", "Start the game"
 	}
@@ -587,6 +587,8 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return a.pickFolder()
 	case "installAddon":
 		return a.startPart(partAddon, false)
+	case "installAddonMyself":
+		return a.installAddonMyself()
 	case "updatePart":
 		var name string
 		if err := json.Unmarshal(arg, &name); err != nil {
@@ -744,6 +746,26 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		return a.d.OpenLog()
 	}
 	return fmt.Errorf("unknown action %q", action)
+}
+
+// installAddonMyself finishes setup for a player who gets the addon elsewhere.
+// It downloads and installs nothing; it needs a known game folder so that the
+// companion has somewhere to wait for the addon.
+func (a *App) installAddonMyself() error {
+	a.mu.Lock()
+	ok := a.rootOK
+	a.mu.Unlock()
+	if !ok {
+		return errors.New(hintChooseGame)
+	}
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.SetupDone = true }); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	a.page = "settings"
+	a.clearConfirmLocked()
+	a.mu.Unlock()
+	return nil
 }
 
 func (a *App) saveAndRestart(fn func(*config.Config)) error {

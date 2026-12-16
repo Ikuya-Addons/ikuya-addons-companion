@@ -362,6 +362,96 @@ func TestSetupDoneOnFirstLink(t *testing.T) {
 	}
 }
 
+func TestInstallMyselfFinishesSetup(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if s := a.Snapshot(); s.SetupDone || s.Page != "setup" {
+		t.Fatalf("before: %+v", s)
+	}
+	if err := a.Do("installAddonMyself", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Get().SetupDone {
+		t.Error("SetupDone not saved")
+	}
+	if s := a.Snapshot(); !s.SetupDone || s.Page != "settings" {
+		t.Errorf("after: setupDone %v page %q", s.SetupDone, s.Page)
+	}
+	if got := f.order(); got != "" {
+		t.Errorf("something was fetched or installed: %s", got)
+	}
+	if err := a.Do("installAddonMyself", nil); err != nil {
+		t.Errorf("a second call failed: %v", err)
+	}
+}
+
+func TestInstallMyselfNeedsAGameFolder(t *testing.T) {
+	f := newFake()
+	f.rootOK = false
+	a, store := newApp(t, f, config.Config{})
+	err := a.Do("installAddonMyself", nil)
+	if err == nil || err.Error() != hintChooseGame {
+		t.Errorf("err = %v", err)
+	}
+	if store.Get().SetupDone || a.Snapshot().SetupDone {
+		t.Error("setup was finished without a game folder")
+	}
+}
+
+func TestInstallMyselfThenTheGameLinksChangesNothing(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if err := a.Do("installAddonMyself", nil); err != nil {
+		t.Fatal(err)
+	}
+	f.status = engine.Status{Phase: engine.Linked}
+	a.Tick()
+	a.wait()
+	if !store.Get().SetupDone || !a.Snapshot().SetupDone {
+		t.Error("setup is not done")
+	}
+	// The daily look for a newer release is not a job of setup; nothing is
+	// downloaded or installed.
+	for _, name := range []string{"FetchAsset", "Install", "InstallFull", "Fetch", "Swap"} {
+		if n := f.count(name); n != 0 {
+			t.Errorf("%s was called %d times: %s", name, n, f.order())
+		}
+	}
+}
+
+func TestInstallMyselfWithdrawsTheQuestionAndKeepsTheSetupPageReachable(t *testing.T) {
+	f := autoFake()
+	a := allApp(t, f)
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Linked}
+	f.mu.Unlock()
+	_ = a.Do("updateAll", nil)
+	if !a.Snapshot().Update.NeedsConfirm {
+		t.Fatal("setup: no question")
+	}
+	if err := a.Do("installAddonMyself", nil); err != nil {
+		t.Fatal(err)
+	}
+	if a.Snapshot().Update.NeedsConfirm {
+		t.Error("the question stayed open")
+	}
+	_ = a.Do("showPage", raw("setup"))
+	if a.Snapshot().Page != "setup" {
+		t.Error("the setup page can no longer be shown")
+	}
+	f.mu.Lock()
+	f.status = engine.Status{Phase: engine.Asleep}
+	f.addonState = addon.State{}
+	f.mu.Unlock()
+	if err := a.Do("installAddon", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if f.count("Install") != 1 || f.count("InstallFull") != 0 || f.count("Fetch") != 0 {
+		t.Errorf("order = %s", f.order())
+	}
+}
+
 func TestHeadlineByPhase(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -374,7 +464,8 @@ func TestHeadlineByPhase(t *testing.T) {
 		{"linked artist and title", engine.Status{Phase: engine.Linked, Title: "Song", Artist: "Band"}, true, "Band - Song", "Linked. Playing", true, true},
 		{"linked none", engine.Status{Phase: engine.Linked}, true, "Nothing playing", "Linked", true, false},
 		{"listening", engine.Status{Phase: engine.Listening}, true, "Waiting for the addon", "Type /reload in game if this persists", false, false},
-		{"no addon", engine.Status{Phase: engine.NoAddon}, true, "Set up WoWify", "The addon is not installed yet", false, false},
+		{"no addon", engine.Status{Phase: engine.NoAddon}, true, "Waiting for the WoWify addon", "It is not in the game's AddOns folder yet", false, false},
+		{"no addon before setup", engine.Status{Phase: engine.NoAddon}, false, "Set up WoWify", "Three steps. The last one happens by itself when the game is open.", false, false},
 		{"no engine", engine.Status{Phase: engine.Stopped}, true, "The link is not running", "See the log for the reason", false, false},
 		{"asleep", engine.Status{Phase: engine.Asleep}, true, "Waiting for World of Warcraft", "Start the game", false, false},
 		{"before setup", engine.Status{Phase: engine.Listening}, false, "Set up WoWify", "Three steps. The last one happens by itself when the game is open.", false, false},
