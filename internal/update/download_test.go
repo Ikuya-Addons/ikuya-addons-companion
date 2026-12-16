@@ -696,23 +696,46 @@ func TestFetchAssetNeedsASigningKey(t *testing.T) {
 }
 
 func TestFetchAssetRefusesOffSiteURLs(t *testing.T) {
-	old := allowInsecure
-	defer func() { allowInsecure = old }()
-	allowInsecure = false
+	oldRepo, oldInsecure, oldKey := Repo, allowInsecure, SigningKey
+	defer func() { Repo, allowInsecure, SigningKey = oldRepo, oldInsecure, oldKey }()
+	Repo, allowInsecure, SigningKey = "o/r", false, PublicKeyText(testKey)
 	good := "https://github.com/o/r/releases/download/v0.2.0/"
+	bad := []string{"https://example.com/x", "http://github.com/o/r/releases/download/v0.2.0/x",
+		"https://github.com.example.com/o/r/releases/download/v0.2.0/x",
+		"https://github.com/other/repo/releases/download/v0.2.0/x"}
 	for _, key := range []string{fpName, "checksums.txt", "checksums.txt.sig"} {
-		r := Release{Version: "0.2.0", Assets: map[string]string{
-			fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
-		}}
-		r.Assets[key] = "https://example.com/x"
-		c := &Client{HTTP: &http.Client{Transport: failTransport{t}}}
-		dir := t.TempDir()
-		if _, err := c.FetchAsset(context.Background(), r, fpName, dir, nil); err == nil {
-			t.Errorf("%s off site: want error", key)
+		for _, u := range bad {
+			r := Release{Version: "0.2.0", Assets: map[string]string{
+				fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
+			}}
+			r.Assets[key] = u
+			c := &Client{HTTP: &http.Client{Transport: failTransport{t}}}
+			dir := t.TempDir()
+			_, err := c.FetchAsset(context.Background(), r, fpName, dir, nil)
+			if err == nil || errors.Is(err, ErrNoSigningKey) {
+				t.Errorf("%s = %s: err = %v, want a refused address", key, u, err)
+			}
+			emptyDir(t, dir)
 		}
-		emptyDir(t, dir)
+	}
+	// The same release with every address on site gets past the address check
+	// (and then fails on the transport), so the refusals above are that check's.
+	r := Release{Version: "0.2.0", Assets: map[string]string{
+		fpName: good + fpName, "checksums.txt": good + "checksums.txt", "checksums.txt.sig": good + "checksums.txt.sig",
+	}}
+	reached := false
+	c := &Client{HTTP: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		reached = true
+		return nil, errors.New("no network in tests")
+	})}}
+	if _, err := c.FetchAsset(context.Background(), r, fpName, t.TempDir(), nil); err == nil || !reached {
+		t.Errorf("on-site addresses: err = %v, reached = %v", err, reached)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestFetchAssetRefusesUnknownOrUnsafeNames(t *testing.T) {
 	c := setup(t, &dlServer{checksums: fpChecksums()})
