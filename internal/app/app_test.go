@@ -608,7 +608,7 @@ func TestSnapshotJSONKeysThePageReads(t *testing.T) {
 	}
 	for _, path := range []string{"parts.companion.action", "parts.addon.status", "parts.full.disabled", "update.allParts", "update.confirmFor", "notice"} {
 		var cur any = m
-		for _, k := range strings.Split(path, ".") {
+		for k := range strings.SplitSeq(path, ".") {
 			obj, ok := cur.(map[string]any)
 			if !ok {
 				t.Fatalf("%s: %q is not an object", path, k)
