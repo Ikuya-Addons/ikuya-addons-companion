@@ -151,12 +151,12 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 		return partDev, partPlan{note: hintDev}
 	}
 	rel := a.upd.rel
-	if !a.ast.Installed {
-		if rel != nil {
-			if _, _, ok := rel.AddonAsset(); !ok {
-				return partUnavailable, partPlan{note: hintNoAddonAsset}
-			}
+	if rel != nil {
+		if _, _, ok := rel.AddonAsset(); !ok {
+			return partUnavailable, partPlan{note: hintNoAddonAsset}
 		}
+	}
+	if !a.ast.Installed {
 		return partMissing, partPlan{action: actionInstall}
 	}
 	if rel == nil {

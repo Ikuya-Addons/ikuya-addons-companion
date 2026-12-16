@@ -467,7 +467,9 @@ func TestAddonUpdatedThenSwapFailed(t *testing.T) {
 	if s.Update.State != "failed" || !strings.HasSuffix(s.Update.Error, ". The addon was already updated.") {
 		t.Errorf("update = %+v", s.Update)
 	}
-	if s.Addon.State != "ok" {
+	// The fake install leaves the release's addon version behind, which is newer
+	// than this app's own.
+	if s.Addon.State != "newer" {
 		t.Errorf("addon cache not refreshed: %q", s.Addon.State)
 	}
 

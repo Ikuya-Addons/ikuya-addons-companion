@@ -27,7 +27,7 @@ func (f *fake) reset() {
 
 func fullDirOf(f *fake) string { return filepath.Join(f.root, "WoWify_FullPlayer") }
 
-func TestFullPlayerOffByDefaultTouchesNothing(t *testing.T) {
+func TestFullPlayerOffByDefaultFetchesInstallsAndRemovesNothing(t *testing.T) {
 	f := newFake()
 	f.fullForbid = true
 	f.withFullAsset()

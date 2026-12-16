@@ -157,6 +157,9 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			f.rec("Install")
 			f.mu.Lock()
 			f.installs = append(f.installs, zip+"|"+dir)
+			if f.installErr == nil {
+				f.addonState = addon.State{Installed: true, Version: f.latest.AddonVersion}
+			}
 			f.mu.Unlock()
 			return f.installRes, f.installErr
 		},
