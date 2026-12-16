@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,6 +284,53 @@ func TestServeTrustedDropsAQuietExtension(t *testing.T) {
 	tr.hello(t)
 	tr.conn.say(t, goodState(map[string]any{"title": "Back"}))
 	eventually(t, "state", func() bool { return tr.title() == "Back" })
+}
+
+// probedConn is a memConn whose page can be asked whether it still answers.
+type probedConn struct {
+	*memConn
+	dead   atomic.Bool
+	probes atomic.Int32
+}
+
+func (c *probedConn) Probe() error {
+	c.probes.Add(1)
+	if c.dead.Load() {
+		return errors.New("the page does not answer")
+	}
+	return nil
+}
+
+// A hidden Spotify window runs its timers about once a minute, so its page
+// sends nothing for longer than the idle limit while it is perfectly well. A
+// connection that can ask the page keeps the session for as long as the page
+// answers, and drops it when the page stops answering.
+func TestServeTrustedKeepsAQuietExtensionWhosePageStillAnswers(t *testing.T) {
+	old := idleTimeout
+	idleTimeout = 30 * time.Millisecond
+	t.Cleanup(func() { idleTimeout = old })
+	conn := &probedConn{memConn: newMemConn()}
+	src := NewSource(time.Now, nil)
+	done := make(chan error, 1)
+	go func() { done <- ServeTrusted(src, conn, nil) }()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-done
+		src.Close()
+	})
+	title := func() string { return src.State(time.Now()).Title }
+	conn.say(t, map[string]any{"type": "hello", "proto": protoVersion, "extVersion": "1", "spotifyVersion": "1.2.3"})
+	if m := conn.next(t); m["type"] != "welcome" {
+		t.Fatalf("answer to hello = %v", m)
+	}
+	conn.say(t, goodState(map[string]any{"title": "Song"}))
+	eventually(t, "state", func() bool { return title() == "Song" })
+	eventually(t, "the page is asked while it is quiet", func() bool { return conn.probes.Load() >= 4 })
+	if got := title(); got != "Song" {
+		t.Fatalf("a quiet extension whose page answers was dropped: title %q", got)
+	}
+	conn.dead.Store(true)
+	eventually(t, "a page that stops answering is dropped", func() bool { return title() == "" })
 }
 
 // TestTrustedSourceMeetsTheContract runs the shared cases against a Source fed

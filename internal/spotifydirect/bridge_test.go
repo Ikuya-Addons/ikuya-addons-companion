@@ -362,6 +362,32 @@ func TestWriteTextExpression(t *testing.T) {
 	}
 }
 
+// Probe asks the page to evaluate nothing: it succeeds while the page's
+// script engine answers and fails when there is no page.
+func TestProbeAsksThePage(t *testing.T) {
+	opts := fastOpts(time.Second)
+	p, b := newFakeBrowser(t)
+	b.setTargets(pageInfo("T1", pageURL))
+	c := attach(t, p, opts)
+	if err := c.Probe(); err != nil {
+		t.Fatalf("Probe on an attached page: %v", err)
+	}
+	reqs := b.requests()
+	last := reqs[len(reqs)-1]
+	if last.Method != "Runtime.evaluate" || last.SessionID != "S-T1" || !strings.Contains(string(last.Params), `"void 0"`) {
+		t.Fatalf("last request = %+v", last)
+	}
+	b.setTargets()
+	b.emit(`{"method":"Target.targetDestroyed","params":{"targetId":"T1"}}`)
+	deadline := time.Now().Add(2 * time.Second)
+	for c.HasPage() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := c.Probe(); !errors.Is(err, ErrNotAttached) {
+		t.Fatalf("Probe without a page = %v, want ErrNotAttached", err)
+	}
+}
+
 func TestWriteTextReportsPageException(t *testing.T) {
 	opts := fastOpts(time.Second)
 	p, b := newFakeBrowser(t)

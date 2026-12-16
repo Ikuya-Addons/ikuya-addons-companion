@@ -229,6 +229,25 @@ func (c *Conn) WriteText(s string) error {
 	return c.evaluate(ctx, session, "void window.__wowifyRecv("+string(lit)+")", "")
 }
 
+// Probe asks the page to evaluate nothing and reports whether it answered:
+// nil while the page's script engine runs, ErrNotAttached when there is no
+// page, or the failure. Evaluating does not depend on the page's timers, so
+// it also works while Spotify's window is hidden.
+func (c *Conn) Probe() error {
+	if c.ctx.Err() != nil {
+		return ErrClosed
+	}
+	c.mu.Lock()
+	session, ready := c.session, c.ready
+	c.mu.Unlock()
+	if session == "" || !ready {
+		return ErrNotAttached
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, writeLimit)
+	defer cancel()
+	return c.evaluate(ctx, session, "void 0", "")
+}
+
 type targetInfo struct {
 	TargetID string `json:"targetId"`
 	Type     string `json:"type"`

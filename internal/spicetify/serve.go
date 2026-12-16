@@ -29,13 +29,23 @@ type MessageConn interface {
 	Close() error
 }
 
+// A Prober is a MessageConn that can ask its page whether it still answers,
+// without the page's own timers having to run. A Spotify window that is
+// minimised or covered has its timers slowed to about one a minute, so its
+// extension is silent for longer than the idle limit while nothing is wrong.
+type Prober interface {
+	// Probe returns nil when the page answered just now.
+	Probe() error
+}
+
 // ServeTrusted feeds src from an extension reached over conn, a connection the
 // companion made itself to a page it started, so there is no pairing: a hello
 // is answered with welcome and the messages after it are applied to src
 // exactly as the link server applies them. The page can start over at any
 // time (Spotify reloads it); each new hello replaces the session before it.
 //
-// An extension that stays silent for longer than the idle limit is dropped.
+// An extension that stays silent for longer than the idle limit is dropped,
+// unless conn is a Prober and its page still answers.
 // It does not know that, so the next message it sends while there is no
 // session is answered with an error (at most once every five seconds), which
 // makes it close its connection and say hello again on a new one. ServeTrusted returns when conn fails, with that
@@ -79,6 +89,9 @@ func ServeTrusted(src *Source, conn MessageConn, logf func(string, ...any)) erro
 	for {
 		text, err := conn.ReadTextIdle(idleTimeout)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if p, ok := conn.(Prober); ok && sess != nil && p.Probe() == nil {
+				continue
+			}
 			if sess != nil {
 				logf("spotify: the extension in Spotify went quiet")
 				drop()
