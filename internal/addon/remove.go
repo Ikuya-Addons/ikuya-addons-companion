@@ -29,8 +29,7 @@ var ErrNotOurs = errors.New("this folder is not an install of this addon")
 // is written before the rename, so no moment exists in which the renamed folder
 // is unmarked. A .old folder that WoWify did not make blocks the removal
 // (ErrStagingInTheWay). A folder holding a runtime folder (see runtimeDirs) is
-// emptied except for that folder, and the removal then reports
-// ErrStagingInTheWay.
+// refused with ErrStagingInTheWay before anything is moved or marked.
 func (p Package) Remove(addonDir string) error {
 	if !filepath.IsAbs(addonDir) {
 		return fmt.Errorf("%w: %q is not an absolute path", ErrNotOurs, addonDir)
@@ -57,6 +56,10 @@ func (p Package) Remove(addonDir string) error {
 	}
 	if ti, err := os.Lstat(filepath.Join(dir, p.TOC)); err != nil || !ti.Mode().IsRegular() {
 		return fmt.Errorf("%w: %q holds no %s", ErrNotOurs, dir, p.TOC)
+	}
+	// Runtime folders are never deleted, so a folder that holds one is left whole.
+	if err := refuseLinkdata(dir); err != nil {
+		return err
 	}
 	if err := clearOld(oldDir); err != nil {
 		return err

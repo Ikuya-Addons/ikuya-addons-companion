@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -349,5 +350,24 @@ func TestPackageRemoveFailedMoveKeepsTheInstall(t *testing.T) {
 	}
 	if exists(dir + ".old") {
 		t.Fatal("staging left behind")
+	}
+}
+
+func TestPackageRemoveLeavesAFolderWithRuntimeDataWhole(t *testing.T) {
+	for _, name := range runtimeDirs {
+		t.Run(name, func(t *testing.T) {
+			dir := installedPackage(t, Main)
+			writeFile(t, filepath.Join(dir, name, "slot"), "data")
+			before := snapshot(t, dir)
+			if err := Main.Remove(dir); !errors.Is(err, ErrStagingInTheWay) {
+				t.Fatalf("err = %v, want ErrStagingInTheWay", err)
+			}
+			if exists(dir + ".old") {
+				t.Fatal("a staging folder was made")
+			}
+			if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+				t.Fatalf("folder changed: %v -> %v", before, after)
+			}
+		})
 	}
 }
