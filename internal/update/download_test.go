@@ -775,3 +775,41 @@ func TestFetchAssetRespectsContextCancel(t *testing.T) {
 	}
 	emptyDir(t, dir)
 }
+
+func TestFetchSkipAddonTakesOnlyTheVerifiedExe(t *testing.T) {
+	d := &dlServer{checksums: goodChecksums()}
+	c := setup(t, d)
+	dir := t.TempDir()
+	r := release(c)
+	r.SkipAddon = true
+	exe, zip, err := c.Fetch(context.Background(), r, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exe != filepath.Join(dir, exeName) || zip != "" {
+		t.Errorf("paths = %q, %q", exe, zip)
+	}
+	if b, _ := os.ReadFile(exe); !bytes.Equal(b, exeBody) {
+		t.Error("exe content differs")
+	}
+	for _, req := range d.requests {
+		if req.URL.Path == "/dl/"+zipName {
+			t.Error("the addon archive was downloaded")
+		}
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+		t.Errorf("dir has %d entries", len(ents))
+	}
+}
+
+func TestFetchSkipAddonStillChecksTheExe(t *testing.T) {
+	d := &dlServer{checksums: sum([]byte("other")) + "  " + exeName + "\n"}
+	c := setup(t, d)
+	dir := t.TempDir()
+	r := release(c)
+	r.SkipAddon = true
+	if _, _, err := c.Fetch(context.Background(), r, dir, nil); err == nil {
+		t.Fatal("a mismatching exe was accepted")
+	}
+	emptyDir(t, dir)
+}
