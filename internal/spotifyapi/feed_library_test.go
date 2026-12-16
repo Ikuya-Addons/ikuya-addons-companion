@@ -13,7 +13,7 @@ import (
 func (r *rig) library() {
 	r.set("GET /me/playlists", 200, strings.ReplaceAll(`{"total":1,"next":null,"items":[
 		{"id":"`+plID+`","name":"Road Trip","uri":"spotify:playlist:`+plID+`","items":{"total":12},
-		 "images":[{"url":"IMGBASE/img/pl-big.png","width":640,"height":640},{"url":"IMGBASE/img/pl-small.png","width":96,"height":96}]},
+		 "images":[{"url":"IMGBASE/img/pl-big.png","width":640,"height":640},{"url":"IMGBASE/img/pl-small.png","width":300,"height":300}]},
 		null]}`, "IMGBASE", r.api.srv.URL))
 	r.set("GET /me/albums", 200, strings.ReplaceAll(`{"total":2,"next":null,"items":[
 		{"album":{"id":"`+alID+`","name":"zebra","uri":"spotify:album:`+alID+`","artists":[{"name":"Z Band"}],"images":[{"url":"IMGBASE/img/z.png"}]}},

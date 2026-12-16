@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/protocol"
 	"github.com/wowify/wowify/companion/internal/spicetify"
 )
@@ -92,7 +93,7 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 			return nil, nil, err
 		}
 		for _, p := range pg.Items {
-			add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, 64))
+			add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, art.CellSize))
 		}
 		if !pg.HasMore || pg.Rows == 0 {
 			break
@@ -123,7 +124,7 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 		return albums[i].URI < albums[j].URI
 	})
 	for _, a := range albums {
-		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, 64))
+		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, art.CellSize))
 	}
 	return rows[:min(len(rows), maxLibraryRows)], imgs, albumsErr
 }
@@ -185,16 +186,16 @@ func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 		rows = append(rows, row)
 	}
 	for _, t := range r.Tracks {
-		add(spicetify.Row{Kind: protocol.RowSong, Name: t.Name, Sub: firstArtist(t.Artists), URI: t.URI}, pickImage(t.Album.Images, 64))
+		add(spicetify.Row{Kind: protocol.RowSong, Name: t.Name, Sub: firstArtist(t.Artists), URI: t.URI}, pickImage(t.Album.Images, art.CellSize))
 	}
 	for _, a := range r.Artists {
-		add(spicetify.Row{Kind: protocol.RowArtist, Name: a.Name, URI: a.URI}, pickImage(a.Images, 64))
+		add(spicetify.Row{Kind: protocol.RowArtist, Name: a.Name, URI: a.URI}, pickImage(a.Images, art.CellSize))
 	}
 	for _, a := range r.Albums {
-		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, 64))
+		add(spicetify.Row{Kind: protocol.RowAlbum, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}, pickImage(a.Images, art.CellSize))
 	}
 	for _, p := range r.Playlists {
-		add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, 64))
+		add(spicetify.Row{Kind: protocol.RowPlaylist, Name: p.Name, Count: p.TrackCount, URI: p.URI}, pickImage(p.Images, art.CellSize))
 	}
 	f.mu.Lock()
 	f.findImages, f.findOrder = imgs, order
@@ -211,7 +212,7 @@ func (f *Feed) albumRows(albums []Album, kind byte) []spicetify.Row {
 	var order []string
 	for _, a := range albums {
 		row := spicetify.Row{Kind: kind, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
-		if pic := pickImage(a.Images, 64); pic != "" {
+		if pic := pickImage(a.Images, art.CellSize); pic != "" {
 			row.Art, row.CoverKey = true, coverKey(pic)
 			if _, dup := pics[row.URI]; !dup {
 				order = append(order, row.URI)

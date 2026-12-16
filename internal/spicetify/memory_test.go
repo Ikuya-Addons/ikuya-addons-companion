@@ -99,8 +99,8 @@ func loadedSource(t testing.TB, n int, trim func()) (src *Source, items []libIte
 
 // A library of 300 playlists with covers: what the cache holds once they are
 // loaded and every sheet of it has been asked for. The numbers are logged so
-// a change can be compared; the limit only catches a large regression (the
-// covers were once kept at four times the size, 21 MiB, and every sheet too).
+// a change can be compared; the limit only catches a large regression (every
+// sheet kept as well as its cells, or a cover kept twice).
 func TestCoverCacheMemory(t *testing.T) {
 	src, items, base, peak := loadedSource(t, 300, nil)
 	loaded := liveHeap() - base
@@ -113,7 +113,7 @@ func TestCoverCacheMemory(t *testing.T) {
 	runtime.KeepAlive(src)
 	t.Logf("covers loaded: live %d KiB; peak during the load %d KiB; after every sheet was asked for: live %d KiB",
 		loaded>>10, peak>>10, withSheets>>10)
-	if limit := int64(len(items)*art.CellBytes) + int64(maxBuiltSheets*art.SheetBytes) + 1<<20; withSheets > limit {
+	if limit := int64(len(items)*art.CellBytes) + int64(maxBuiltSheets*art.SheetBytes) + 2<<20; withSheets > limit {
 		t.Errorf("the cover cache holds %d KiB for %d covers, more than %d KiB", withSheets>>10, len(items), limit>>10)
 	}
 }

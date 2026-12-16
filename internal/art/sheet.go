@@ -9,8 +9,10 @@ const (
 	// SheetCells is how many covers one sheet holds. Cell n is in row
 	// n/SheetSide, column n%SheetSide, counted from the top left.
 	SheetCells = SheetSide * SheetSide
-	// CellSize is the side of one cell, in pixels: half a cover's.
-	CellSize = Size / 2
+	// CellSize is the side of one cell, in pixels: a cover's own, so a cell
+	// drawn as large as a cover (a tile in a grid, the picture at the head of
+	// a list) is as sharp as one.
+	CellSize = Size
 	// CellBytes is the length of what PrepareCell returns.
 	CellBytes = CellSize * CellSize * 4
 	// SheetBytes is the length of what Sheet returns.
@@ -19,10 +21,8 @@ const (
 
 // PrepareCell turns a cover as a media app publishes it into a cell of a
 // sheet: the centre square, CellSize x CellSize, as blue, green, red, opaque
-// alpha bytes, rows top to bottom. It is the cover Prepare makes with every
-// 2x2 block of pixels averaged (fractions dropped), which is the shape a list
-// row ever shows, at a quarter of the memory. It returns nil for a picture it
-// cannot read.
+// alpha bytes, rows top to bottom: the pixels of the cover Prepare makes,
+// without its header. It returns nil for a picture it cannot read.
 func PrepareCell(raw []byte) []byte {
 	if len(raw) == 0 {
 		return nil
@@ -35,13 +35,9 @@ func PrepareCell(raw []byte) []byte {
 	cell := make([]byte, CellBytes)
 	for y := range CellSize {
 		for x := range CellSize {
-			var r, g, b int
-			for _, o := range [4]int{0, 4, sq.Stride, sq.Stride + 4} {
-				i := 2*y*sq.Stride + 2*x*4 + o
-				r, g, b = r+int(sq.Pix[i]), g+int(sq.Pix[i+1]), b+int(sq.Pix[i+2])
-			}
+			i := y*sq.Stride + x*4
 			j := (y*CellSize + x) * 4
-			cell[j], cell[j+1], cell[j+2], cell[j+3] = byte(b/4), byte(g/4), byte(r/4), 0xff
+			cell[j], cell[j+1], cell[j+2], cell[j+3] = sq.Pix[i+2], sq.Pix[i+1], sq.Pix[i], 0xff
 		}
 	}
 	return cell

@@ -63,8 +63,8 @@ func TestSheetIsTheSameForTheSameCells(t *testing.T) {
 	}
 }
 
-// referenceSheet is how a sheet was made before cells were kept: from covers
-// prepared at Size, each cell pixel the mean of the four it covers.
+// referenceSheet makes a sheet from covers prepared at Size, each cell the
+// cover's own pixels.
 func referenceSheet(covers [][]byte) []byte {
 	side := SheetSide * CellSize
 	out := image.NewRGBA(image.Rect(0, 0, side, side))
@@ -79,13 +79,9 @@ func referenceSheet(covers [][]byte) []byte {
 		x0, y0 := (n%SheetSide)*CellSize, (n/SheetSide)*CellSize
 		for y := range CellSize {
 			for x := range CellSize {
-				var b, g, r int
-				for _, o := range [4]int{0, 4, Size * 4, Size*4 + 4} {
-					i := (2*y*Size+2*x)*4 + o
-					b, g, r = b+int(px[i]), g+int(px[i+1]), r+int(px[i+2])
-				}
+				i := (y*Size + x) * 4
 				j := out.PixOffset(x0+x, y0+y)
-				out.Pix[j], out.Pix[j+1], out.Pix[j+2] = byte(r/4), byte(g/4), byte(b/4)
+				out.Pix[j], out.Pix[j+1], out.Pix[j+2] = px[i+2], px[i+1], px[i]
 			}
 		}
 	}
@@ -117,7 +113,7 @@ func TestSheetOfCellsIsTheSheetOfCovers(t *testing.T) {
 	if got := Sheet(cells); !bytes.Equal(got, referenceSheet(covers)) {
 		t.Fatal("the sheet built from cells differs from the sheet built from covers")
 	}
-	if len(cells[0]) != CellBytes || CellBytes != 16<<10 {
+	if len(cells[0]) != CellBytes || CellBytes != 64<<10 {
 		t.Fatalf("a cell is %d bytes", len(cells[0]))
 	}
 	if PrepareCell(nil) != nil || PrepareCell([]byte("not a picture")) != nil {
