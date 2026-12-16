@@ -747,3 +747,22 @@ func TestCompanionOnlyUpdateSkipsCurrentFullPlayer(t *testing.T) {
 		t.Errorf("swap args %q", got)
 	}
 }
+
+func TestSnapshotNamesTheLatestCompanionAndAddonVersions(t *testing.T) {
+	f := newFake()
+	f.latest.AddonVersion = "1.5.0" // the release is 2.0.0
+	a := availableApp(t, f, config.Config{})
+	u := a.Snapshot().Update
+	if u.Latest != "2.0.0" || u.AddonLatest != "1.5.0" {
+		t.Errorf("latest %q, addon latest %q", u.Latest, u.AddonLatest)
+	}
+}
+
+func TestSnapshotNamesTheExpectedAddonBeforeAnyCheck(t *testing.T) {
+	f := newFake()
+	a, _ := newApp(t, f, config.Config{})
+	u := a.Snapshot().Update
+	if u.Latest != "" || u.AddonLatest != "1.0.0" {
+		t.Errorf("latest %q, addon latest %q", u.Latest, u.AddonLatest)
+	}
+}

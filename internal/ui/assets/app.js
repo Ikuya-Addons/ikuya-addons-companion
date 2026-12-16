@@ -49,7 +49,7 @@
       spotifyMark: false,
       settings: { musicApp: 'spotify', autostart: true, autoUpdate: false, fullPlayer: false, onlineLyrics: false, appearance: 'night', capture: 'screen',
         notifications: true, spicetifyAutoUpdate: false },
-      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '' },
+      update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmNote: '', latest: '', addonLatest: '' },
       direct: { state: 'off', error: '', autoReopen: true, armed: false },
       account: { state: 'off', name: '', error: '', signInNote: '', clientId: '', follow: 'pc',
         redirectUri: 'http://127.0.0.1:47620/callback' },
@@ -115,6 +115,7 @@
       case 'update':
         s.page = 'updates';
         s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
+        s.update.latest = '0.2.0'; s.update.addonLatest = '0.2.0';
         break;
       case 'updating':
         s.page = 'updates';
@@ -1098,7 +1099,40 @@
 
   function megabytes(n) { return (n / 1048576).toFixed(1); }
 
+  // One row of the Updates list: what is installed, and how it stands against
+  // the newest release. `latest` is "" while no release is known.
+  function partRow(prefix, have, installed, latest) {
+    setText($(prefix + '-have'), have);
+    var state = '';
+    if (installed && latest && isVersion(installed)) {
+      state = installed === latest ? 'Up to date' : latest + ' available';
+    }
+    setText($(prefix + '-state'), state);
+  }
+
+  function isVersion(v) { return /^\d+\.\d+\.\d+$/.test(v || ''); }
+
+  function renderParts(s) {
+    var u = s.update;
+    partRow('upd-app', 'Installed ' + (s.version || ''), s.version, u.latest || '');
+
+    var a = s.addon || {};
+    var addonHave = a.state === 'missing' ? 'Not installed'
+      : a.state === 'dev' ? 'Development copy, left as it is'
+      : 'Installed ' + (a.version || '');
+    partRow('upd-addon', addonHave, a.state === 'missing' || a.state === 'dev' ? '' : a.version, u.addonLatest || '');
+
+    var f = s.fullPlayer || {};
+    var fullHave = f.state === 'ok' ? 'Installed ' + (f.version || '')
+      : f.state === 'dev' ? 'Development copy, left as it is'
+      : f.state === 'busy' ? 'Working'
+      : f.state === 'off' ? 'Not installed. Turn it on in Settings.'
+      : 'Not installed';
+    partRow('upd-full', fullHave, f.state === 'ok' ? f.version : '', u.addonLatest || '');
+  }
+
   function renderUpdates(s) {
+    renderParts(s);
     var u = s.update;
     var state = u.state;
     var hasVersion = !!u.version;

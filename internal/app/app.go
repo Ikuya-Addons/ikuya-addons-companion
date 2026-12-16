@@ -156,6 +156,11 @@ type Snapshot struct {
 		// ConfirmNote is the sentence the page adds to its own, when going on
 		// closes something besides the game link.
 		ConfirmNote string `json:"confirmNote"`
+		// Latest is the newest released companion version the last check found,
+		// "" before any check answered. AddonLatest is the addon version that
+		// release carries, or the one this build expects while none is known.
+		Latest      string `json:"latest"`
+		AddonLatest string `json:"addonLatest"`
 	} `json:"update"`
 	Spotify SpotifyView `json:"spotify"`
 	Direct  DirectView  `json:"direct"`
@@ -458,6 +463,13 @@ func (a *App) Snapshot() Snapshot {
 		u.Version = r.Version
 		u.Notes = truncate(r.Notes, notesLimit)
 		u.PageURL = r.PageURL
+	}
+	u.AddonLatest = a.d.AddonVersion
+	if r := a.upd.rel; r != nil && u.State != updUnconfigured {
+		u.Latest = r.Version
+		if r.AddonVersion != "" {
+			u.AddonLatest = r.AddonVersion
+		}
 	}
 	closesSpotify := a.closesSpotify(cfg)
 	u.NeedsConfirm = a.upd.needsConfirm && (linked || closesSpotify)
