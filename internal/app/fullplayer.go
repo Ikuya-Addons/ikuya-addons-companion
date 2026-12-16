@@ -24,10 +24,14 @@ const (
 	hintFullBadArchive   = "The Full Player download was not in the expected form"
 	hintFullWoWify       = "WoWify could not be updated, so the Full Player was not installed. See the log for the reason"
 	hintFullLookup       = "The newest release could not be looked up. Try again later"
-	hintFullRemoveFailed = "The Full Player could not be removed. See the log for the reason"
-	hintFullNotOurs      = "The Full Player folder was not made by WoWify, so it was left alone"
-	hintFullKeptDev      = "The Full Player is a development install, so it was left in place"
-	hintFullUnavailable  = "The Full Player is not available in this build"
+	hintFullRemoveFailed = "The Full Player folder could not be removed. Close the game, then turn the switch off again"
+	hintFullSaveFailed   = "The choice could not be saved. Try again"
+	// hintFullWoWifyUpdated leads the hint of a failed Full Player install that
+	// followed a WoWify install which worked.
+	hintFullWoWifyUpdated = "WoWify was updated. "
+	hintFullNotOurs       = "The Full Player folder was not made by WoWify, so it was left alone"
+	hintFullKeptDev       = "The Full Player is a development install, so it was left in place"
+	hintFullUnavailable   = "The Full Player is not available in this build"
 )
 
 // Full Player states the page reads.
@@ -102,6 +106,8 @@ func fullInstallHint(err error) string {
 	switch {
 	case errors.Is(err, addon.ErrDevInstall):
 		return hintFullDev
+	case errors.Is(err, addon.ErrNotOurs):
+		return hintFullNotOurs
 	case errors.Is(err, addon.ErrStagingInTheWay):
 		return hintFullStaging
 	case errors.Is(err, addon.ErrBadArchive):
@@ -110,8 +116,9 @@ func fullInstallHint(err error) string {
 	return hintFullFailed
 }
 
-// setFullPlayer is the switch. The setting is saved first; the work follows as
-// the one long job, so a second request while it runs is refused.
+// setFullPlayer is the switch. The setting is saved by the job itself as its
+// first step, so a request that is refused because another job runs changes
+// nothing.
 func (a *App) setFullPlayer(arg json.RawMessage) error {
 	var on bool
 	if err := json.Unmarshal(arg, &on); err != nil {
@@ -120,34 +127,10 @@ func (a *App) setFullPlayer(arg json.RawMessage) error {
 	if on && !a.fullAvailable() {
 		return errors.New(hintFullUnavailable)
 	}
-	a.mu.Lock()
-	busy := a.busy
-	a.mu.Unlock()
-	if busy {
-		return errors.New(errAlreadyBusy)
-	}
-	prev := a.d.Store.Get().FullPlayer
-	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
-		return err
-	}
-	if !on && (a.d.RemoveFull == nil || a.d.FullPlayerDir == nil) {
-		// Nothing to remove with: the build never installed one.
-		a.mu.Lock()
-		a.fp = fullPlayerState{}
-		a.fullDir, a.fullSt = "", addon.State{}
-		a.mu.Unlock()
-		return nil
-	}
-	err := a.begin(func() error {
+	return a.begin(func() error {
 		a.fp = fullPlayerState{running: true}
 		return nil
 	}, func(ctx context.Context) { a.runSetFullPlayer(ctx, on) })
-	if err != nil {
-		// Another job started between the check and here: leave the setting as it was.
-		_, _ = a.d.Store.Update(func(c *config.Config) { c.FullPlayer = prev })
-		return err
-	}
-	return nil
 }
 
 func (a *App) runSetFullPlayer(ctx context.Context, on bool) {
@@ -156,9 +139,18 @@ func (a *App) runSetFullPlayer(ctx context.Context, on bool) {
 		a.fp.running = false
 		a.mu.Unlock()
 	}()
-	if on {
+	if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = on }); err != nil {
+		a.failFull(hintFullSaveFailed, "setting", err)
+		return
+	}
+	switch {
+	case on:
 		a.enableFullPlayer(ctx)
-	} else {
+	case !a.fullAvailable():
+		// Nothing to remove with: this build never installed one.
+		a.setFullPlayerNote(hintFullUnavailable, false)
+		a.refreshWith(false)
+	default:
 		a.disableFullPlayer()
 	}
 }
@@ -174,8 +166,15 @@ func (a *App) disableFullPlayer() {
 		a.setFullPlayerNote("", false)
 		return
 	}
+	// A folder that could not be removed is still there, so the switch goes back on.
+	keepOn := func() {
+		if _, err := a.d.Store.Update(func(c *config.Config) { c.FullPlayer = true }); err != nil {
+			a.d.Log("full player setting not restored: %v", err)
+		}
+	}
 	dir, err := a.d.FullPlayerDir(root)
 	if err != nil {
+		keepOn()
 		a.failFull(hintFullRemoveFailed, "removal", err)
 		return
 	}
@@ -193,6 +192,7 @@ func (a *App) disableFullPlayer() {
 	case errors.Is(err, addon.ErrNotOurs):
 		a.setFullPlayerNote(hintFullNotOurs, false)
 	default:
+		keepOn()
 		a.failFull(hintFullRemoveFailed, "removal", err)
 	}
 }
@@ -238,6 +238,7 @@ func (a *App) enableFullPlayer(ctx context.Context) {
 		return
 	}
 	defer func() { _ = a.d.RemoveAll(tmp) }()
+	var prior *addon.InstallResult
 	needWoWify := !wow.Installed || wow.Version != rel.Version
 	var wzip string
 	if needWoWify {
@@ -264,8 +265,9 @@ func (a *App) enableFullPlayer(ctx context.Context) {
 			return
 		}
 		a.d.Log("addon %s installed", res.Version)
+		prior = &res
 	}
-	a.installFull(fdir, fzip)
+	a.installFull(fdir, fzip, prior)
 	a.refreshWith(false)
 }
 
@@ -322,20 +324,26 @@ func (a *App) installFullIfFetched(zip string) (newFiles bool) {
 	if !ok {
 		return false
 	}
-	return a.installFull(dir, zip)
+	return a.installFull(dir, zip, nil)
 }
 
 // installFull installs the archive and records the outcome. It reports whether
-// the install added files.
-func (a *App) installFull(dir, zip string) (newFiles bool) {
+// the install added files. prior is the result of a WoWify install that ran
+// just before in the same job, or nil: its new files also call for a restart,
+// and a failure then says WoWify was updated.
+func (a *App) installFull(dir, zip string, prior *addon.InstallResult) (newFiles bool) {
 	res, err := a.d.InstallFull(zip, dir)
 	if err != nil {
-		a.failFull(fullInstallHint(err), "install", err)
+		hint := fullInstallHint(err)
+		if prior != nil {
+			hint = hintFullWoWifyUpdated + hint
+		}
+		a.failFull(hint, "install", err)
 		return false
 	}
 	a.d.Log("full player %s installed", res.Version)
 	hint := hintReload
-	if res.NewFiles {
+	if res.NewFiles || (prior != nil && prior.NewFiles) {
 		hint = hintRestart
 	}
 	a.setFullPlayerNote(hint, false)

@@ -32,6 +32,7 @@ type fake struct {
 	installErr  error
 	latest      update.Release
 	latestErr   error
+	tempErr     error
 	latestPanic bool
 	latestGate  chan struct{} // when set, Latest waits for it to close
 	fetchErr    error
@@ -196,7 +197,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		},
 		WindowOpen: func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.windowOpen },
 		Now:        func() time.Time { f.mu.Lock(); defer f.mu.Unlock(); return f.now },
-		TempDir:    func() (string, error) { return `T:\tmp`, nil },
+		TempDir:    func() (string, error) { return `T:\tmp`, f.tempErr },
 		RemoveAll: func(d string) error {
 			f.rec("RemoveAll")
 			f.mu.Lock()

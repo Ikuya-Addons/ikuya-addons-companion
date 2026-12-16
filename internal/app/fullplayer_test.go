@@ -242,41 +242,43 @@ func TestFullPlayerOffRemovesIt(t *testing.T) {
 	}
 }
 
-func TestFullPlayerOffLeavesFoldersItDoesNotOwn(t *testing.T) {
+func TestFullPlayerOffOutcomes(t *testing.T) {
 	for _, tc := range []struct {
-		err  error
-		hint string
+		name      string
+		err       error
+		wantOn    bool // the saved setting afterwards
+		wantState string
+		wantHint  string
 	}{
-		{addon.ErrNotOurs, hintFullNotOurs},
-		{addon.ErrDevInstall, hintFullKeptDev},
+		{"removed", nil, false, "off", hintReload},
+		{"not ours", addon.ErrNotOurs, false, "off", hintFullNotOurs},
+		{"development link", addon.ErrDevInstall, false, "off", hintFullKeptDev},
+		{"files in use", errors.New(`remove C:\secret: in use`), true, "error", hintFullRemoveFailed},
+		{"staging in the way", addon.ErrStagingInTheWay, true, "error", hintFullRemoveFailed},
 	} {
-		t.Run(tc.err.Error(), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newFake()
 			f.fullState = addon.State{Installed: true, Version: "2.0.0"}
 			f.fullRemoveErr = tc.err
-			a, _ := newApp(t, f, config.Config{FullPlayer: true})
-			_ = a.Do("setFullPlayer", raw(false))
+			a, store := newApp(t, f, config.Config{FullPlayer: true})
+			if err := a.Do("setFullPlayer", raw(false)); err != nil {
+				t.Fatal(err)
+			}
 			a.wait()
 			if f.count("RemoveFull") != 1 {
 				t.Errorf("order = %s", f.order())
 			}
+			if got := store.Get().FullPlayer; got != tc.wantOn {
+				t.Errorf("saved setting = %v, want %v", got, tc.wantOn)
+			}
 			s := a.Snapshot()
-			if s.FullPlayer.State != "off" || s.FullPlayer.Hint != tc.hint {
-				t.Errorf("full player = %+v", s.FullPlayer)
+			if s.Settings.FullPlayer != tc.wantOn || s.FullPlayer.State != tc.wantState || s.FullPlayer.Hint != tc.wantHint {
+				t.Errorf("settings %v full player = %+v", s.Settings.FullPlayer, s.FullPlayer)
+			}
+			if strings.Contains(s.FullPlayer.Hint, `C:\`) {
+				t.Error("the hint shows a path")
 			}
 		})
-	}
-}
-
-func TestFullPlayerOffRemovalFailureIsAnError(t *testing.T) {
-	f := newFake()
-	f.fullRemoveErr = errors.New(`remove C:\secret: denied`)
-	a, _ := newApp(t, f, config.Config{FullPlayer: true})
-	_ = a.Do("setFullPlayer", raw(false))
-	a.wait()
-	s := a.Snapshot()
-	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullRemoveFailed {
-		t.Errorf("full player = %+v", s.FullPlayer)
 	}
 }
 
@@ -315,6 +317,7 @@ func TestFullPlayerSecondRequestWhileRunningIsRefused(t *testing.T) {
 
 func TestFullPlayerRefusedWhileAnotherJobRuns(t *testing.T) {
 	f := newFake()
+	f.fullForbid = true
 	f.fetchGate = make(chan struct{})
 	a := availableApp(t, f, config.Config{})
 	if err := a.Do("startUpdate", nil); err != nil {
@@ -324,8 +327,14 @@ func TestFullPlayerRefusedWhileAnotherJobRuns(t *testing.T) {
 	if err == nil || err.Error() != errAlreadyBusy {
 		t.Errorf("err = %v", err)
 	}
+	if a.d.Store.Get().FullPlayer {
+		t.Error("a refused request saved the setting")
+	}
 	close(f.fetchGate)
 	a.wait()
+	if a.d.Store.Get().FullPlayer {
+		t.Error("the setting changed")
+	}
 }
 
 func TestFullPlayerUpdateInstallsBothBeforeSwap(t *testing.T) {
@@ -470,6 +479,123 @@ func TestFullPlayerWithoutDependenciesIsUnavailable(t *testing.T) {
 	}
 	a.wait()
 	if s := a.Snapshot(); s.FullPlayer.State != "off" {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerWithPartialDependenciesIsUnavailable(t *testing.T) {
+	f := newFake()
+	f.fullForbid = true
+	f.fullState = addon.State{Installed: true}
+	d := f.deps(t, config.Config{FullPlayer: true})
+	d.InspectFull, d.InstallFull, d.FetchAsset = nil, nil, nil // only RemoveFull and FullPlayerDir stay
+	a := New(d)
+	if err := a.Do("setFullPlayer", raw(false)); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if f.count("RemoveFull") != 0 {
+		t.Error("removal ran with a partial set")
+	}
+	s := a.Snapshot()
+	if s.FullPlayer.State != "off" || s.FullPlayer.Hint != hintFullUnavailable || s.Settings.FullPlayer {
+		t.Errorf("full player = %+v settings %v", s.FullPlayer, s.Settings.FullPlayer)
+	}
+	if err := a.Do("setFullPlayer", raw(true)); err == nil {
+		t.Error("on was accepted")
+	}
+}
+
+func TestFullPlayerInstallRefusedFolderIsClear(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullInstallErr = addon.ErrNotOurs
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullNotOurs {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerOnAfterWoWifyWithNewFilesSaysRestart(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.installRes = addon.InstallResult{NewFiles: true}
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	s := a.Snapshot()
+	if s.FullPlayer.State != "ok" || s.FullPlayer.Hint != hintRestart {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerOnLookupFailure(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.latestErr = errors.New(`get https://x: C:\secret refused`)
+	a, store := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	if got := f.order(); got != "Latest" {
+		t.Errorf("order = %s", got)
+	}
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullLookup || !store.Get().FullPlayer {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerOnTempFolderFailure(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.tempErr = errors.New(`mkdir C:\secret: denied`)
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	if got := f.order(); got != "Latest" {
+		t.Errorf("order = %s", got)
+	}
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullFailed || strings.Contains(s.FullPlayer.Hint, `C:\`) {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerOnWoWifyInstallFailure(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.installErr = errors.New(`rename C:\x: denied`)
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	if f.count("InstallFull") != 0 {
+		t.Error("the Full Player was installed after WoWify failed")
+	}
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || s.FullPlayer.Hint != hintFullWoWify || !strings.Contains(s.FullPlayer.Hint, "WoWify") {
+		t.Errorf("full player = %+v", s.FullPlayer)
+	}
+}
+
+func TestFullPlayerOnFailureAfterWoWifyUpdatedSaysSo(t *testing.T) {
+	f := newFake()
+	f.withFullAsset()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.fullInstallErr = errors.New(`rename C:\x: denied`)
+	a, _ := newApp(t, f, config.Config{})
+	_ = a.Do("setFullPlayer", raw(true))
+	a.wait()
+	if f.count("Install") != 1 {
+		t.Fatalf("order = %s", f.order())
+	}
+	s := a.Snapshot()
+	if s.FullPlayer.State != "error" || !strings.HasPrefix(s.FullPlayer.Hint, hintFullWoWifyUpdated) || strings.Contains(s.FullPlayer.Hint, `C:\`) {
 		t.Errorf("full player = %+v", s.FullPlayer)
 	}
 }
