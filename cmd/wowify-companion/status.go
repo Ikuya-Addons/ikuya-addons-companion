@@ -87,9 +87,10 @@ func tooltipText(status string, updateAvailable bool) string {
 const titleNear = 12
 
 // tooltipLine is the tray tooltip for a status and the addon notice. When the
-// whole line is too long, the song title is what gives way: the notice stays
-// whole, and the cut lands on a space when one is near. A line with no title to
-// shorten, or one where the notice itself leaves no room, is cut at its end as
+// whole line is too long, the song title is what gives way. When that is not
+// enough, the status is cut down to its first words, and then dropped, so that a
+// notice that fits the tooltip is never the part that is cut. A line with no
+// notice, or one whose notice cannot fit even alone, is cut at its end as
 // tooltipText does.
 func tooltipLine(s engine.Status, notice string, updateAvailable bool) string {
 	line := statusText(s, notice)
@@ -97,14 +98,36 @@ func tooltipLine(s engine.Status, notice string, updateAvailable bool) string {
 	if updateAvailable {
 		room -= units(updateSuffix)
 	}
-	if units(line) > room && notice != "" && strings.HasPrefix(phaseText(s), statusLinked) && s.Title != "" {
+	if units(line) <= room || notice == "" {
+		return tooltipText(line, updateAvailable)
+	}
+	phase := phaseText(s)
+	if strings.HasPrefix(phase, statusLinked) && s.Title != "" {
 		// "Linked — ", the shortened title, "…", " " and the notice.
 		budget := room - units(statusLinked) - units("…") - units(" ") - units(notice)
 		if budget >= 1 {
 			return tooltipText(joinNotice(statusLinked+shortenTitle(s.Title, budget)+"…", notice), updateAvailable)
 		}
 	}
+	if short := joinNotice(firstWords(s), notice); units(short) <= room {
+		return tooltipText(short, updateAvailable)
+	}
+	if units(notice) <= room {
+		return tooltipText(notice, updateAvailable)
+	}
 	return tooltipText(line, updateAvailable)
+}
+
+// firstWords is the status in its shortest form that still says where things
+// stand.
+func firstWords(s engine.Status) string {
+	switch s.Phase {
+	case engine.Linked:
+		return "Linked"
+	case engine.Listening:
+		return "Waiting for the addon"
+	}
+	return phaseText(s)
 }
 
 // shortenTitle is the start of title that fits in budget UTF-16 units, cut at a

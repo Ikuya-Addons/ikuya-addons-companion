@@ -93,7 +93,8 @@ func (a *App) startAll(confirmed bool) error {
 
 // runAll runs the jobs of parts one after another and stops at the first that
 // does not work. The parts after it are left as they were. Each step has the
-// whole time a single job has, not what the steps before it left over.
+// whole time a single job has, not what the steps before it left over: the
+// context begin hands the run is not used for that reason.
 func (a *App) runAll(parts []part) {
 	for _, p := range parts {
 		if !a.runStep(p) {

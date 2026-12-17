@@ -316,25 +316,29 @@ func run() int {
 			go quit()
 		}},
 	}
-	line := func() string {
+	// statusNow is what the tray reports: the engine's status, or the engine
+	// being unavailable. The one place both tooltip and menu read it from.
+	statusNow := func() (st engine.Status, unavailable bool) {
 		switch st, ok := host.Status(); {
 		case ok:
-			return statusText(st, a.AddonNotice())
+			return st, false
 		case host.Unavailable():
-			return statusUnavailable
+			return engine.Status{}, true
 		default:
-			return statusText(engine.Status{}, a.AddonNotice())
+			return engine.Status{}, false
 		}
 	}
-	status := func() string {
-		switch st, ok := host.Status(); {
-		case ok:
-			return tooltipLine(st, a.AddonNotice(), a.UpdateAvailable())
-		case host.Unavailable():
-			return tooltipText(statusUnavailable, a.UpdateAvailable())
-		default:
-			return tooltipLine(engine.Status{}, a.AddonNotice(), a.UpdateAvailable())
+	line := func() string {
+		if st, unavailable := statusNow(); !unavailable {
+			return statusText(st, a.AddonNotice())
 		}
+		return statusUnavailable
+	}
+	status := func() string {
+		if st, unavailable := statusNow(); !unavailable {
+			return tooltipLine(st, a.AddonNotice(), a.UpdateAvailable())
+		}
+		return tooltipText(statusUnavailable, a.UpdateAvailable())
 	}
 	menuStatus := func() string { return menuText(line(), a.UpdateAvailable()) }
 	trayErr := tray.RunWith(iconICO, status, items, tray.Options{MenuStatus: menuStatus, OnReady: func() {

@@ -378,7 +378,7 @@ func TestFailedCompanionUpdateIsShownOnceOnItsRow(t *testing.T) {
 func TestPageFollowsTheRowsForInstallAndRemove(t *testing.T) {
 	js := readAsset(t, "app.js")
 	for _, want := range []string{
-		"show(btn, !!s.parts.addon.action);",
+		"show(btn, !!s.parts.addon.action || !done1);",
 		"rm.disabled = !!parts.full.removeDisabled;",
 	} {
 		if !strings.Contains(js, want) {

@@ -154,7 +154,7 @@ func TestTooltipLineCutsTheTitleAtAWordWhenOneIsNear(t *testing.T) {
 		t.Fatalf("no cut in %q", got)
 	}
 	cut := strings.TrimPrefix(got[:i], statusLinked)
-	for _, word := range strings.Fields(cut) {
+	for word := range strings.FieldsSeq(cut) {
 		if !strings.Contains(st.Title, word+" ") && word != "Mu" {
 			t.Errorf("the cut split a word: %q in %q", word, got)
 		}
@@ -189,5 +189,28 @@ func TestStatusTextDoesNotDoubleAnEllipsis(t *testing.T) {
 	got := statusText(engine.Status{Phase: engine.Linked, Title: "Wait…"}, testNotice)
 	if got != "Linked — Wait… "+testNotice {
 		t.Errorf("got %q", got)
+	}
+}
+
+// A notice that fits the tooltip by itself is never the part that is cut, even
+// when the status in front of it has to give way entirely.
+func TestTooltipLineKeepsALongNoticeWhole(t *testing.T) {
+	const older = "The WoWify addon is older than this companion. Some things may not work until it is updated."
+	for _, st := range []engine.Status{
+		{Phase: engine.Linked, Title: "A song title"},
+		{Phase: engine.Listening},
+	} {
+		for _, update := range []bool{false, true} {
+			got := tooltipLine(st, older, update)
+			if units(got) > tray.TooltipMax {
+				t.Errorf("%+v update %v: %d units: %q", st, update, units(got), got)
+			}
+			if !strings.Contains(got, older) {
+				t.Errorf("%+v update %v: the notice was cut: %q", st, update, got)
+			}
+			if strings.HasSuffix(got, updateSuffix) != update {
+				t.Errorf("%+v update %v: suffix wrong: %q", st, update, got)
+			}
+		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
@@ -568,22 +567,30 @@ func TestUpdatePageLinkIsGivenWheneverAReleaseIsKnown(t *testing.T) {
 	}
 }
 
-// Each step of Update all has its own time to finish, so a slow download early
-// in the run does not use up what a later step has.
+// Each step of Update all runs under a context of its own, with its own
+// deadline, so a slow download early in the run does not use up what a later
+// step has. A step's context is over when the step is.
 func TestUpdateAllGivesEachStepItsOwnDeadline(t *testing.T) {
 	f := autoFake()
-	f.stepPause = 20 * time.Millisecond
 	a := allApp(t, f)
 	if err := a.Do("updateAll", nil); err != nil {
 		t.Fatal(err)
 	}
 	a.wait()
-	if len(f.deadlines) != 3 {
-		t.Fatalf("deadlines = %v", f.deadlines)
+	if len(f.contexts) != 3 {
+		t.Fatalf("contexts = %d, want one per step", len(f.contexts))
 	}
-	for i := 1; i < len(f.deadlines); i++ {
-		if !f.deadlines[i].After(f.deadlines[i-1]) {
-			t.Errorf("step %d shares the deadline of step %d: %v", i, i-1, f.deadlines)
+	for i, ctx := range f.contexts {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Errorf("step %d has no deadline", i)
+		}
+		if ctx.Err() == nil {
+			t.Errorf("step %d: its context outlived the step", i)
+		}
+		for j := range i {
+			if f.contexts[j] == ctx {
+				t.Errorf("steps %d and %d share a context", j, i)
+			}
 		}
 	}
 }

@@ -68,13 +68,12 @@ type fake struct {
 	fullRes        addon.InstallResult
 	fullInstallErr error
 	fullRemoveErr  error
-	assetErr       error         // FetchAsset fails, for either addon
-	assetGate      chan struct{} // when set, FetchAsset waits for it to close
-	assetPanic     bool          // FetchAsset panics
-	assetNames     []string      // the archives FetchAsset was asked for, in order
-	deadlines      []time.Time   // the deadline of each Fetch and FetchAsset call, in order
-	progressed     chan struct{} // when set, Fetch signals it once its progress is reported
-	stepPause      time.Duration // how long each Fetch and FetchAsset takes, so steps start apart
+	assetErr       error             // FetchAsset fails, for either addon
+	assetGate      chan struct{}     // when set, FetchAsset waits for it to close
+	assetPanic     bool              // FetchAsset panics
+	assetNames     []string          // the archives FetchAsset was asked for, in order
+	contexts       []context.Context // the context of each Fetch and FetchAsset call, in order
+	progressed     chan struct{}     // when set, Fetch signals it once its progress is reported
 	fullInstalls   []string
 	fullRemoved    []string
 
@@ -100,11 +99,9 @@ func (f *fake) withAddonAsset() {
 	f.latest.Assets["WoWify-"+f.latest.AddonVersion+".zip"] = "https://example.test/addon.zip"
 }
 
-// noteDeadline records when ctx runs out. f.mu is held.
-func (f *fake) noteDeadline(ctx context.Context) {
-	d, _ := ctx.Deadline()
-	f.deadlines = append(f.deadlines, d)
-	time.Sleep(f.stepPause)
+// noteContext records the context a download ran under. f.mu is held.
+func (f *fake) noteContext(ctx context.Context) {
+	f.contexts = append(f.contexts, ctx)
 }
 
 func (f *fake) rec(s string) {
@@ -197,7 +194,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 		Fetch: func(ctx context.Context, rel update.Release, dir string, p update.Progress) (string, string, error) {
 			f.rec("Fetch")
 			f.mu.Lock()
-			f.noteDeadline(ctx)
+			f.noteContext(ctx)
 			f.fetchSkipAddon = rel.SkipAddon
 			boom := f.fetchPanic
 			f.mu.Unlock()
@@ -282,7 +279,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			f.fullCall("FetchAsset")
 			f.rec("FetchAsset")
 			f.mu.Lock()
-			f.noteDeadline(ctx)
+			f.noteContext(ctx)
 			f.assetNames = append(f.assetNames, name)
 			boom := f.assetPanic
 			f.mu.Unlock()
