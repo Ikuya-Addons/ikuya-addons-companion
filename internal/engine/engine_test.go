@@ -94,6 +94,7 @@ type fakeCovers struct {
 	lastGen   uint64
 	placed    [][]byte
 	placeMap  map[string]byte // file per picture for Place; a missing picture gets 0
+	songs     songTable       // the song cells the fake keeps, see songcovers_test.go
 }
 
 func (c *fakeCovers) EnsurePool() (int, error) {

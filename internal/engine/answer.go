@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/link"
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
@@ -153,6 +154,11 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		if l.Status == protocol.ListOK && l.Total > 0 && now.Sub(p.first) < ListWait {
 			return // covers still being fetched may be here within a tick or two
 		}
+	case req.Kind == protocol.ListSongCovers || req.Kind == protocol.ListSearchSongCovers:
+		var hold bool
+		if l, hold = e.songCoversList(req, now); hold {
+			return // pictures still being fetched, or the page loading: see songCoversList
+		}
 	default:
 		l = e.player.List(req)
 		if waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
@@ -178,7 +184,8 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 // tick or two.
 func waitsForPage(kind byte) bool {
 	switch kind {
-	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearchTrackID, protocol.ListSearch, protocol.ListSearchTracks, protocol.ListLyrics:
+	case protocol.ListTracks, protocol.ListTrackID, protocol.ListSearchTrackID, protocol.ListSearch, protocol.ListSearchTracks, protocol.ListLyrics,
+		protocol.ListSongCovers, protocol.ListSearchSongCovers:
 		return true
 	}
 	return false
@@ -192,10 +199,25 @@ func (e *Engine) placeIndexCovers(l *protocol.List) {
 		return
 	}
 	l.Index = slices.Clone(l.Index) // the player's rows are not ours to change
-	for i, n := range e.placeAll(l.IndexCovers) {
+	files := e.placeAll(l.IndexCovers)
+	for i, n := range files {
 		if i < len(l.Index) {
 			l.Index[i].Art = n
 		}
+	}
+	e.registerCells(l.IndexKeys, files, l.Offset)
+}
+
+// registerCells tells the store where each row's own picture ended up: row i
+// of an answer that starts at row offset is cell (offset+i) mod SheetCells of
+// the sheet file that row was given. A row without an identity, or without a
+// file, registers nothing.
+func (e *Engine) registerCells(keys []string, files []byte, offset uint16) {
+	for i, key := range keys {
+		if key == "" || i >= len(files) || files[i] == 0 {
+			continue
+		}
+		e.covers.RegisterCell(key, files[i], byte((int(offset)+i)%art.SheetCells))
 	}
 }
 
@@ -228,8 +250,109 @@ func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	l.Covers = make([]byte, len(a.Covers))
 	if e.covers != nil {
 		l.Covers = e.placeAll(a.Covers)
+		e.registerCells(a.Keys, l.Covers, a.Offset)
 	}
 	return l
+}
+
+// songCoversList asks the player for the album picture of each song of a run
+// of rows and gives each row the file and cell the picture has in the store.
+// The store is asked before the player's bytes are used, so a picture that is
+// held already costs no cell. A row whose picture is queued in the open sheet
+// waits; once nothing else is being fetched for the request, the open sheet is
+// written, once, and the rows look their place up again. A row the store
+// refuses for good gets no picture; while the game must reload first the
+// refusal is not final and counts as pending. Total is what the answer is
+// still waiting for: the player's pending count and the rows that wait. hold
+// is true while the answer should not be sent yet: Total is above 0, or the
+// page is still loading, and ListWait has not passed since the request was
+// first seen.
+func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l protocol.List, hold bool) {
+	l = protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
+	held := func(string) bool { return false }
+	if e.covers != nil {
+		held = e.covers.Held
+	}
+	a := media.AskSongCovers(e.player, req, held)
+	l.Status, l.Rev = a.Status, a.Rev
+	p, first := e.pending, now
+	if p != nil && p.list != nil && *p.list == req {
+		first = p.first
+	} else {
+		p = nil
+	}
+	patient := now.Sub(first) < ListWait
+	if a.Status != protocol.ListOK {
+		return l, a.Status == protocol.ListLoading && waitsForPage(req.Kind) && patient
+	}
+	rows := a.Rows[:min(len(a.Rows), protocol.MaxSongCoverRows)]
+	l.SongCovers = make([]protocol.SongCover, len(rows))
+	total := int(a.Pending)
+	if e.covers != nil {
+		var waiting []int
+		for i, row := range rows {
+			if row.Key == "" {
+				continue
+			}
+			if ref, ok := e.covers.Lookup(row.Key); ok {
+				l.SongCovers[i] = songCover(ref)
+				continue
+			}
+			switch {
+			case len(row.Cell) > 0:
+				switch e.covers.QueueCell(row.Key, row.Cell) {
+				case art.CellPlaced:
+					ref, _ := e.covers.Lookup(row.Key)
+					l.SongCovers[i] = songCover(ref)
+				case art.CellQueued:
+					waiting = append(waiting, i)
+				default:
+					if e.covers.NeedsReload() {
+						total++ // not final: the game has to reload first
+					}
+				}
+			case e.covers.Held(row.Key):
+				waiting = append(waiting, i) // another list queued it
+			}
+		}
+		waiting = e.settleSongRows(l.SongCovers, rows, waiting)
+		if len(waiting) > 0 && a.Pending == 0 && (p == nil || !p.flushed) {
+			if p != nil {
+				p.flushed = true
+			}
+			e.covers.FlushOpenSheet()
+			waiting = e.settleSongRows(l.SongCovers, rows, waiting)
+		}
+		total += len(waiting)
+	}
+	l.Total = protocol.ClampU16(total)
+	return l, total > 0 && patient
+}
+
+// settleSongRows fills in the rows of out whose picture has a place by now and
+// returns those still queued. A row neither placed nor queued was refused when
+// the sheet was written: it gets no picture.
+func (e *Engine) settleSongRows(out []protocol.SongCover, rows []protocol.SongPicture, waiting []int) []int {
+	still := waiting[:0]
+	for _, i := range waiting {
+		if ref, ok := e.covers.Lookup(rows[i].Key); ok {
+			out[i] = songCover(ref)
+		} else if e.covers.Held(rows[i].Key) {
+			still = append(still, i)
+		}
+	}
+	return still
+}
+
+// songCover is a row of a song-covers answer for a stored place. The addon
+// drops a whole answer for one pair it refuses, so a place it would refuse
+// (no file, or a cell that is neither one of the sheet's nor CellWhole) is
+// sent as "no picture".
+func songCover(ref art.CellRef) protocol.SongCover {
+	if ref.File == 0 || (ref.Cell >= art.SheetCells && ref.Cell != art.CellWhole) {
+		return protocol.SongCover{}
+	}
+	return protocol.SongCover{File: ref.File, Cell: ref.Cell}
 }
 
 // sideAnswered closes a request answered beside the state: every slot the

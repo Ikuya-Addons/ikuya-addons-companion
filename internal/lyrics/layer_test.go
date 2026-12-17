@@ -712,3 +712,36 @@ func TestTraceNamesTheSourceAndNeverTheWords(t *testing.T) {
 		t.Fatal("the words were traced")
 	}
 }
+
+// coverPlayer adds song covers to fakePlayer.
+type coverPlayer struct {
+	*fakePlayer
+	asked []protocol.ListRequest
+}
+
+func (c *coverPlayer) SongCovers(req protocol.ListRequest, held func(string) bool) protocol.SongCoverAnswer {
+	c.asked = append(c.asked, req)
+	return protocol.SongCoverAnswer{Status: protocol.ListOK, Item: req.Item, Offset: req.Offset,
+		Rows: []protocol.SongPicture{{Key: "k"}}}
+}
+
+func TestLayerForwardsSongCoversToThePlayerItWraps(t *testing.T) {
+	req := protocol.ListRequest{Kind: protocol.ListSongCovers, Item: 4, Offset: 12}
+	inner := &coverPlayer{fakePlayer: newPlayer()}
+	l := Wrap(inner, Options{Web: &fakeWeb{}})
+	t.Cleanup(func() { _ = l.Close() })
+	if a := l.SongCovers(req, func(string) bool { return false }); a.Status != protocol.ListOK || len(a.Rows) != 1 || len(inner.asked) != 1 {
+		t.Fatalf("answer %+v, asked %+v", a, inner.asked)
+	}
+	var _ media.SongCoverSource = l
+}
+
+func TestLayerAnswersNoneForAPlayerWithoutSongCovers(t *testing.T) {
+	req := protocol.ListRequest{Kind: protocol.ListSearchSongCovers, Item: 4, Offset: 12}
+	l := Wrap(newPlayer(), Options{Web: &fakeWeb{}})
+	t.Cleanup(func() { _ = l.Close() })
+	a := l.SongCovers(req, func(string) bool { return false })
+	if a.Status != protocol.ListNone || a.Item != 4 || a.Offset != 12 || len(a.Rows) != 0 {
+		t.Fatalf("answer %+v", a)
+	}
+}

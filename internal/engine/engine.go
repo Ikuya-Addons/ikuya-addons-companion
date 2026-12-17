@@ -120,6 +120,14 @@ type Covers interface {
 	Slot(cover []byte, gen uint64) byte
 	// Place takes a prepared cover for a library row: see art.Store.Place.
 	Place(cover []byte) byte
+	// Held reports whether the store has the picture of an identity, placed or
+	// queued; Lookup returns where a placed one is. QueueCell, FlushOpenSheet
+	// and RegisterCell are the song-cell packer: see art.Store.
+	Held(key string) bool
+	Lookup(key string) (art.CellRef, bool)
+	QueueCell(key string, cell []byte) art.CellState
+	FlushOpenSheet() bool
+	RegisterCell(key string, file, cell byte)
 	Err() error
 }
 
@@ -151,6 +159,7 @@ type pendingRequest struct {
 	list    *protocol.ListRequest // asks for a page of the library
 	first   time.Time             // first capture of this request
 	retryAt time.Time             // not before this after a failed write
+	flushed bool                  // the open song sheet was already written for this request
 }
 
 // Engine is the loop. Only Tick, and the helpers it calls, touch anything but

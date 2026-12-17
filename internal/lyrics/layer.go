@@ -335,6 +335,11 @@ func (l *Layer) AppID() string                                      { return l.i
 func (l *Layer) Changes() <-chan struct{}                           { return l.inner.Changes() }
 func (l *Layer) Do(c protocol.Command) error                        { return l.inner.Do(c) }
 
+// SongCovers is the wrapped player's answer, or ListNone when it has none.
+func (l *Layer) SongCovers(r protocol.ListRequest, held func(string) bool) protocol.SongCoverAnswer {
+	return media.AskSongCovers(l.inner, r, held)
+}
+
 // Close stops the fetches in flight and closes the wrapped player. Safe twice.
 func (l *Layer) Close() error {
 	l.mu.Lock()

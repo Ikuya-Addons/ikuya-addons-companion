@@ -118,6 +118,11 @@ func (m *merge) List(req protocol.ListRequest) protocol.List { return m.web.List
 func (m *merge) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 	return m.web.Covers(req)
 }
+
+// SongCovers is the connection's answer: the system session has no library.
+func (m *merge) SongCovers(req protocol.ListRequest, held func(string) bool) protocol.SongCoverAnswer {
+	return AskSongCovers(m.web, req, held)
+}
 func (m *merge) AppID() string            { return m.system.AppID() }
 func (m *merge) Changes() <-chan struct{} { return m.changes }
 
