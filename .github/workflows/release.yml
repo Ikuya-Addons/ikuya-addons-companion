@@ -1,0 +1,149 @@
+name: Release
+
+# Publishes the GitHub release for a version tag: the companion exe, the
+# Spicetify extension archive, a checksum file and its signature.
+#
+# Needs the secret WOWIFY_SIGNING_KEY (made with `go run ./cmd/signsums keygen`).
+# The companion is built with that key's public half and only installs an
+# update whose checksums it signed, so the secret must stay the same from one
+# release to the next, here and in every repository whose releases the
+# companion installs from.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+# One run per tag: a re-pushed or re-run tag waits instead of racing.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # Where the companion looks for the WoWify addon's releases.
+  ADDON_REPO: Ikuya-Addons/WoWify
+
+jobs:
+  release:
+    # Windows runner: the Go tests need Windows, and 7z is preinstalled.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check the tag
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v([0-9]+\.[0-9]+\.[0-9]+)$') {
+            throw "Release tags must look like v1.2.3 (three numbers). Got '$tag'."
+          }
+          "VERSION=$($Matches[1])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Read the signing key
+        env:
+          WOWIFY_SIGNING_KEY: ${{ secrets.WOWIFY_SIGNING_KEY }}
+        run: |
+          if (-not $env:WOWIFY_SIGNING_KEY) {
+            throw 'The secret WOWIFY_SIGNING_KEY is not set.'
+          }
+          $pub = go run ./cmd/signsums pubkey
+          if ($LASTEXITCODE -ne 0 -or -not $pub) { throw 'WOWIFY_SIGNING_KEY is not a usable key.' }
+          "SIGNING_PUBLIC_KEY=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Vet and test
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'go test failed' }
+          node --test "spicetify/*.test.js"
+          if ($LASTEXITCODE -ne 0) { throw 'the script tests failed' }
+
+      - name: Build the companion
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          REPO: ${{ github.repository }}
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
+          $mod = 'github.com/Ikuya-Addons/companion/internal'
+          $ld = "-s -w -H=windowsgui " +
+            "-X $mod/version.Version=$env:VERSION " +
+            "-X $mod/update.Repo=$env:REPO " +
+            "-X $mod/update.AddonRepo=$env:ADDON_REPO " +
+            "-X $mod/update.SigningKey=$env:SIGNING_PUBLIC_KEY"
+          go build -ldflags $ld -o "$env:RUNNER_TEMP/out/IkuyaAddonCompanion.exe" ./cmd/companion
+          if ($LASTEXITCODE -ne 0) { throw 'go build failed' }
+
+      - name: Package the Spicetify extension
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "out/wowify-spicetify-$env:VERSION.zip"
+          Push-Location spicetify
+          try {
+            7z a -tzip $zip wowify.js README.md | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '7z failed' }
+          } finally { Pop-Location }
+
+      - name: Write checksums
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          $names = 'IkuyaAddonCompanion.exe', "wowify-spicetify-$env:VERSION.zip"
+          $lines = foreach ($name in $names) {
+            $h = (Get-FileHash (Join-Path $out $name) -Algorithm SHA256).Hash.ToLower()
+            "$h  $name"
+          }
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText((Join-Path $out 'checksums.txt'), (($lines -join "`n") + "`n"), $utf8)
+          Get-Content (Join-Path $out 'checksums.txt')
+
+      - name: Sign the checksums
+        env:
+          WOWIFY_SIGNING_KEY: ${{ secrets.WOWIFY_SIGNING_KEY }}
+        run: |
+          $sums = Join-Path $env:RUNNER_TEMP 'out/checksums.txt'
+          go run ./cmd/signsums sign $sums
+          if ($LASTEXITCODE -ne 0) { throw 'signing the checksums failed' }
+          go run ./cmd/signsums verify $sums
+          if ($LASTEXITCODE -ne 0) { throw 'the signature does not verify' }
+
+      # Git Bash on the runner, so the notes script runs the same as in CI. The
+      # subjects are only printed into a file, never evaluated.
+      - name: Write the release notes
+        shell: bash
+        run: bash tools/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          $tag = $env:GITHUB_REF_NAME
+          # Draft first, so a failed upload never leaves a public release with
+          # missing assets; publish only after every upload succeeded.
+          $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
+          gh release create $tag --draft --title $tag --notes-file $notes --verify-tag
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          $names = 'IkuyaAddonCompanion.exe', "wowify-spicetify-$env:VERSION.zip", 'checksums.txt', 'checksums.txt.sig'
+          foreach ($name in $names) {
+            gh release upload $tag (Join-Path $out $name) --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed for $name" }
+          }
+          gh release edit $tag --draft=false
+          if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }

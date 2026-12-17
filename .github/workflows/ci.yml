@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  go:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      # Known vulnerabilities the build can reach, the Go standard library's
+      # included: a failure here usually means the toolchain line in go.mod
+      # needs the newest patch release.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.16.0
+
+  # The scripts that run inside Spotify, and the check that the copies the
+  # companion embeds match them (that one is a Go test in the job above).
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test "spicetify/*.test.js"
+
+  release-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release notes script
+        run: bash tools/release-notes.test.sh
