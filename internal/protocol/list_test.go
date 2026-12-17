@@ -356,3 +356,127 @@ func TestEncodeListFullPageIsMultiFrame(t *testing.T) {
 		}
 	}
 }
+
+type songCoversGolden struct {
+	SongCovers struct {
+		Request        goldenListRequest `json:"request"`
+		SearchRequest  goldenListRequest `json:"searchRequest"`
+		RequestRejects []string          `json:"requestRejects"`
+		Answer         goldenSongAnswer  `json:"answer"`
+		AnswerNone     goldenSongAnswer  `json:"answerNone"`
+		AnswerStale    goldenSongAnswer  `json:"answerStale"`
+		TooMany        struct {
+			Bytes []int `json:"bytes"`
+		} `json:"tooMany"`
+	} `json:"songCovers"`
+}
+
+type goldenListRequest struct {
+	Slot   uint32 `json:"slot"`
+	Kind   byte   `json:"kind"`
+	Rev    byte   `json:"rev"`
+	Item   uint16 `json:"item"`
+	Offset uint16 `json:"offset"`
+	Hex    string `json:"hex"`
+}
+
+type goldenSongAnswer struct {
+	Kind   byte     `json:"kind"`
+	Status byte     `json:"status"`
+	Rev    byte     `json:"rev"`
+	Item   uint16   `json:"item"`
+	Offset uint16   `json:"offset"`
+	Total  uint16   `json:"total"`
+	Rows   [][2]int `json:"rows"`
+	Bytes  []int    `json:"bytes"`
+}
+
+func (a goldenSongAnswer) list() List {
+	l := List{Kind: a.Kind, Status: a.Status, Rev: a.Rev, Item: a.Item, Offset: a.Offset, Total: a.Total}
+	for _, r := range a.Rows {
+		l.SongCovers = append(l.SongCovers, SongCover{File: byte(r[0]), Cell: byte(r[1])})
+	}
+	return l
+}
+
+func loadSongCoversGolden(t *testing.T) songCoversGolden {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g songCoversGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.SongCovers.Answer.Bytes) == 0 {
+		t.Fatal("golden.json has no songCovers section")
+	}
+	return g
+}
+
+func TestSongCoversGolden(t *testing.T) {
+	if ListSongCovers != 9 || ListSearchSongCovers != 10 || MaxSongCoverRows != 30 || CellWhole != 255 {
+		t.Fatalf("song covers constants: %d %d %d %d", ListSongCovers, ListSearchSongCovers, MaxSongCoverRows, CellWhole)
+	}
+	g := loadSongCoversGolden(t).SongCovers
+	for _, r := range []goldenListRequest{g.Request, g.SearchRequest} {
+		raw, _ := hex.DecodeString(r.Hex)
+		slot, req, err := ParseListRequest(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) {
+			t.Fatalf("got slot %d %+v", slot, req)
+		}
+	}
+	for name, a := range map[string]goldenSongAnswer{"answer": g.Answer, "answerNone": g.AnswerNone, "answerStale": g.AnswerStale} {
+		if got, want := EncodeList(a.list()), toBytes(a.Bytes); !bytes.Equal(got, want) {
+			t.Errorf("%s: got % d\nwant % d", name, got, want)
+		}
+	}
+	// A status other than OK sends no rows even when some are given.
+	loading := g.Answer.list()
+	loading.Status = ListLoading
+	if got := EncodeList(loading); got[9] != 0 || len(got) != 10 {
+		t.Fatalf("loading answer sent rows: % d", got)
+	}
+	// The 31st row is dropped.
+	wire := toBytes(g.TooMany.Bytes)
+	l := List{Kind: ListSongCovers, Rev: wire[2], Item: 3}
+	for i := 10; i+1 < len(wire); i += 2 {
+		l.SongCovers = append(l.SongCovers, SongCover{File: wire[i], Cell: wire[i+1]})
+	}
+	if len(l.SongCovers) != MaxSongCoverRows+1 {
+		t.Fatalf("golden holds %d rows", len(l.SongCovers))
+	}
+	got := EncodeList(l)
+	if got[9] != MaxSongCoverRows || len(got) != 10+2*MaxSongCoverRows || !bytes.Equal(got[10:], wire[10:10+2*MaxSongCoverRows]) {
+		t.Fatalf("cap: % d", got)
+	}
+}
+
+func TestSongCoverAnswerShapes(t *testing.T) {
+	a := SongCoverAnswer{Status: ListOK, Rev: 1, Item: 2, Offset: 3, Pending: 4,
+		Rows: []SongPicture{{Key: "k", Cell: []byte{1}}, {}}}
+	c := CoverAnswer{Keys: []string{"a", ""}}
+	l := List{IndexKeys: []string{"x"}}
+	if len(a.Rows) != 2 || len(c.Keys) != 2 || len(l.IndexKeys) != 1 {
+		t.Fatal("shapes")
+	}
+}
+
+func TestParseListRequestKindRange(t *testing.T) {
+	for kind, ok := range map[byte]bool{ListSearchTrackID: true, ListSongCovers: true, ListSearchSongCovers: true, 11: false, 255: false} {
+		raw := []byte{0, 0, 0, 1, kind, 7, 0, 3, 0, 30}
+		if _, req, err := ParseListRequest(raw); (err == nil) != ok || (ok && req.Kind != kind) {
+			t.Errorf("kind %d: err %v, want ok %v", kind, err, ok)
+		}
+	}
+	for _, h := range loadSongCoversGolden(t).SongCovers.RequestRejects {
+		raw, _ := hex.DecodeString(h)
+		if _, _, err := ParseListRequest(raw); err == nil {
+			t.Errorf("%q parsed, want an error", h)
+		}
+	}
+}

@@ -36,6 +36,15 @@ const (
 	// song's index in that row when it is an album or playlist (0 when the row
 	// is itself a song). The answer has the body of ListTrackID.
 	ListSearchTrackID byte = 8
+	// ListSongCovers and ListSearchSongCovers ask for the album pictures of the
+	// songs of an opened list: Rev is the library (search) revision, Item the
+	// list's row and Offset the first song row wanted. The answer echoes Kind,
+	// Item and Offset, Rev is the current revision and Total is the count of
+	// songs of the asked range still being fetched. Each row is two bytes, file
+	// then cell: file 0 is "no picture" (cell then 0), cell 0 to 15 is the cell
+	// of a 4 x 4 sheet counted from the top left, CellWhole is the whole file.
+	ListSongCovers       byte = 9
+	ListSearchSongCovers byte = 10
 
 	// SearchWithCovers, as the item of a ListSearch request, says the game
 	// wants the rows' covers with them: the answer then names the cover files
@@ -82,6 +91,11 @@ const (
 	MaxListRows = 40
 	// MaxCoverRows is the most cover bytes one MsgList of kind ListCovers carries.
 	MaxCoverRows = 30
+	// MaxSongCoverRows is the most song rows (two bytes each) one MsgList of
+	// kind ListSongCovers or ListSearchSongCovers carries.
+	MaxSongCoverRows = 30
+	// CellWhole, as the cell of a song cover, means the whole file.
+	CellWhole byte = 255
 	// ListNameBytes and ListSubBytes are the clip limits, in bytes, for an
 	// index row's text.
 	ListNameBytes = 40
@@ -110,7 +124,7 @@ func ParseListRequest(payload []byte) (slot uint32, req ListRequest, err error) 
 	if len(payload) != listRequestBytes {
 		return 0, ListRequest{}, fmt.Errorf("list request: %d bytes, want %d", len(payload), listRequestBytes)
 	}
-	if payload[4] > ListSearchTrackID {
+	if payload[4] > ListSearchSongCovers {
 		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", payload[4])
 	}
 	return binary.BigEndian.Uint32(payload), ListRequest{
@@ -128,6 +142,27 @@ type IndexRow struct {
 	Sub   string
 	Count uint16
 	Art   byte // pool file number of the row's cover, 0 when this answer gives none
+}
+
+// SongCover is one row of a song-covers answer: the pool file and the cell in
+// it, File 0 for no picture.
+type SongCover struct{ File, Cell byte }
+
+// SongPicture is a player's answer for one song row: Key is the picture's
+// identity ("" for none) and Cell the bytes art.PrepareCell makes, or nil.
+type SongPicture struct {
+	Key  string
+	Cell []byte
+}
+
+// SongCoverAnswer is what a player says to a song-covers request. Item and
+// Offset are echoed from the request; Pending is how many songs of the range
+// are still being fetched.
+type SongCoverAnswer struct {
+	Status, Rev  byte
+	Item, Offset uint16
+	Pending      uint16
+	Rows         []SongPicture
 }
 
 // LyricLine is one line of a track's lyrics. TimeMs is when it starts, 0 for
@@ -154,6 +189,12 @@ type List struct {
 	// many of the rows' covers are wanted and still being fetched. It is never
 	// encoded.
 	CoversPending uint16
+	// IndexKeys is the identity of each index row's cover, parallel to
+	// IndexCovers, "" for none. It is never encoded.
+	IndexKeys []string
+	// SongCovers is the file and cell of each song row, when Kind is
+	// ListSongCovers or ListSearchSongCovers.
+	SongCovers []SongCover
 }
 
 // CoverAnswer is what a player says to a covers request: the rows' prepared
@@ -164,6 +205,9 @@ type CoverAnswer struct {
 	Offset  uint16
 	Pending uint16   // rows in the range whose cover is still being fetched
 	Covers  [][]byte // one entry per row answered; nil for none
+	// Keys is parallel to Covers: the identity of each row's own picture, ""
+	// for none. It is never encoded.
+	Keys []string
 }
 
 // ClampU16 converts n to a uint16, sending anything above 65535 as 65535 and
@@ -180,6 +224,7 @@ func EncodeList(l List) []byte {
 	var index []IndexRow
 	var tracks []QueueTrack
 	var covers []byte
+	var songCovers []SongCover
 	var trackID string
 	var lines []LyricLine
 	if l.Status == ListOK {
@@ -192,6 +237,8 @@ func EncodeList(l List) []byte {
 			index = l.Index[:min(len(l.Index), MaxListRows)]
 		case ListCovers, ListSearchCovers:
 			covers = l.Covers[:min(len(l.Covers), MaxCoverRows)]
+		case ListSongCovers, ListSearchSongCovers:
+			songCovers = l.SongCovers[:min(len(l.SongCovers), MaxSongCoverRows)]
 		default: // ListTracks, ListSearchTracks
 			tracks = l.Tracks[:min(len(l.Tracks), MaxListRows)]
 		}
@@ -200,12 +247,15 @@ func EncodeList(l List) []byte {
 	b = binary.BigEndian.AppendUint16(b, l.Item)
 	b = binary.BigEndian.AppendUint16(b, l.Offset)
 	b = binary.BigEndian.AppendUint16(b, l.Total)
-	rows := len(index) + len(tracks) + len(covers) + len(lines)
+	rows := len(index) + len(tracks) + len(covers) + len(songCovers) + len(lines)
 	if trackID != "" {
 		rows++
 	}
 	b = append(b, byte(rows))
 	b = append(b, covers...)
+	for _, c := range songCovers {
+		b = append(b, c.File, c.Cell)
+	}
 	if trackID != "" {
 		b = appendString(b, trackID, MaxTrackIDBytes)
 	}

@@ -203,9 +203,9 @@ func TestListSearchTrackIDGolden(t *testing.T) {
 	if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) || req.Kind != ListSearchTrackID {
 		t.Fatalf("got slot %d %+v", slot, req)
 	}
-	raw[4] = ListSearchTrackID + 1
+	raw[4] = ListSearchSongCovers + 1
 	if _, _, err := ParseListRequest(raw); err == nil {
-		t.Fatal("kind 9 accepted")
+		t.Fatal("kind 11 accepted")
 	}
 	a := g.SearchAnswer
 	got := EncodeList(List{Kind: ListSearchTrackID, Status: ListOK, Rev: a.Rev, Item: a.Item,

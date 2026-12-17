@@ -171,8 +171,8 @@ func TestEncodeListLyricsLimits(t *testing.T) {
 }
 
 func TestParseListRequestKindBound(t *testing.T) {
-	raw, _ := hex.DecodeString("12345678090701020014")
+	raw, _ := hex.DecodeString("123456780b0701020014")
 	if _, _, err := ParseListRequest(raw); err == nil {
-		t.Fatal("kind 9 parsed")
+		t.Fatal("kind 11 parsed")
 	}
 }

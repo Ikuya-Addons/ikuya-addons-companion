@@ -50,7 +50,7 @@
    "offset": 40,
    "hex": "12345678020700000028"
   },
-  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "12345678090701020014"],
+  "requestRejects": ["", "1234567801070102", "12345678010701020014ff", "123456780b0701020014"],
   "covers": {
    "_doc": "MsgList kind 2: the usual 10-byte header, then one byte per row, the pool file number (0 for none). total is the number of rows still being fetched.",
    "rev": 3,
@@ -665,7 +665,7 @@
    }
   ],
   "requestRejects": [
-   "12345678090700000000",
+   "123456780b0700000000",
    "12345678ff0700000000"
   ],
   "indexAnswer": {
@@ -1209,6 +1209,64 @@
     "byte": 255,
     "units": 4336
    }
+  ]
+ },
+ "songCovers": {
+  "_doc": "MsgList kinds 9 (library) and 10 (search): the album pictures of the songs of an opened list. The request is the usual 10-byte form: rev = library or search revision, item = the list's row, offset = first song row wanted. The answer echoes kind, item and offset, rev is the current revision, total is the count of songs of the asked range still being fetched, then one row of two bytes per song: file (0 = no picture) and cell (0..15 of a 4 x 4 sheet from the top left, 255 = the whole file; 0 whenever file is 0). At most 30 rows; a status other than ok carries none. rejects are bodies DecodeList refuses, with the reason.",
+  "request": {
+   "slot": 305419896,
+   "kind": 9,
+   "rev": 7,
+   "item": 3,
+   "offset": 30,
+   "hex": "1234567809070003001e"
+  },
+  "searchRequest": {
+   "slot": 305419896,
+   "kind": 10,
+   "rev": 7,
+   "item": 3,
+   "offset": 30,
+   "hex": "123456780a070003001e"
+  },
+  "requestRejects": ["123456780b070003001e"],
+  "answer": {
+   "kind": 9,
+   "rev": 7,
+   "item": 3,
+   "offset": 30,
+   "total": 2,
+   "rows": [[4, 0], [4, 15], [9, 255]],
+   "bytes": [9, 0, 7, 0, 3, 0, 30, 0, 2, 3, 4, 0, 4, 15, 9, 255]
+  },
+  "answerNone": {
+   "kind": 9,
+   "rev": 7,
+   "item": 3,
+   "offset": 30,
+   "total": 0,
+   "rows": [[0, 0]],
+   "bytes": [9, 0, 7, 0, 3, 0, 30, 0, 0, 1, 0, 0]
+  },
+  "answerStale": {
+   "kind": 9,
+   "status": 2,
+   "rev": 8,
+   "item": 3,
+   "offset": 30,
+   "total": 0,
+   "bytes": [9, 2, 8, 0, 3, 0, 30, 0, 0, 0]
+  },
+  "tooMany": {
+   "_doc": "31 rows on the wire: DecodeList refuses it; EncodeList given 31 rows sends the first 30.",
+   "bytes": [9, 0, 7, 0, 3, 0, 0, 0, 0, 31, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 15, 0, 16, 0, 17, 0, 18, 0, 19, 0, 20, 0, 21, 0, 22, 0, 23, 0, 24, 0, 25, 0, 26, 0, 27, 0, 28, 0, 29, 0, 30, 0, 31, 0]
+  },
+  "rejects": [
+   {"name": "cell 16", "bytes": [9, 0, 7, 0, 3, 0, 0, 0, 0, 1, 4, 16], "error": "bad cell"},
+   {"name": "cell 3 with file 0", "bytes": [9, 0, 7, 0, 3, 0, 0, 0, 0, 1, 0, 3], "error": "bad cell"},
+   {"name": "whole file with file 0", "bytes": [9, 0, 7, 0, 3, 0, 0, 0, 0, 1, 0, 255], "error": "bad cell"},
+   {"name": "odd byte count", "bytes": [9, 0, 7, 0, 3, 0, 0, 0, 0, 2, 4, 0, 4], "error": "truncated list"},
+   {"name": "kind 11", "bytes": [11, 0, 7, 0, 3, 0, 0, 0, 0, 0], "error": "bad kind"}
   ]
  }
 }
