@@ -419,8 +419,7 @@ func songRow(t *Track, pics *[]songPic) spicetify.TrackRow {
 		return row
 	}
 	if pic := pickImage(t.Album.Images, art.CellSize); pic != "" {
-		// Here the identity comes from art; the page modes (extension and direct
-		// adapter) make theirs with FNV-1a, by design.
+		// The identity comes from art, the same key the page modes make.
 		row.CoverKey = art.CoverKey(pic)
 		*pics = append(*pics, songPic{trackURIPrefix + row.TrackID, pic})
 	}

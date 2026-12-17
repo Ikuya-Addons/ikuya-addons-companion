@@ -1,8 +1,8 @@
 package art
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
+	"hash/fnv"
 	"strings"
 )
 
@@ -35,10 +35,13 @@ func ImageKey(address string) string {
 }
 
 // CoverKey is the short, fixed-width form of ImageKey that goes over the
-// wire: the first 12 hex digits of its SHA-256.
+// wire: the first 12 hex digits of its FNV-1a 64-bit hash. The page scripts
+// make the same key from the same identity, so a picture has one key in
+// every mode; testdata/imagekey.json holds the vectors both sides run.
 func CoverKey(address string) string {
-	sum := sha256.Sum256([]byte(ImageKey(address)))
-	return hex.EncodeToString(sum[:6])
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(ImageKey(address)))
+	return hex.EncodeToString(h.Sum(nil)[:6])
 }
 
 // imageID returns the 40 lowercase hex digits of an image address of one of

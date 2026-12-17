@@ -16,6 +16,7 @@ func TestImageKeyVectors(t *testing.T) {
 		Name    string `json:"name"`
 		Address string `json:"address"`
 		Key     string `json:"key"`
+		Cover   string `json:"coverKey"`
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -27,6 +28,9 @@ func TestImageKeyVectors(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			if got := ImageKey(c.Address); got != c.Key {
 				t.Errorf("ImageKey(%q) = %q, want %q", c.Address, got, c.Key)
+			}
+			if got := CoverKey(c.Address); got != c.Cover {
+				t.Errorf("CoverKey(%q) = %q, want %q", c.Address, got, c.Cover)
 			}
 		})
 	}
