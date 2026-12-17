@@ -42,7 +42,13 @@ func Set(on bool) error {
 
 // Migrate moves a Run value left by an earlier release to the current name,
 // with the same data. See migrate.
-func Migrate() (Outcome, error) { return migrate(registryKey{}) }
+func Migrate() (Outcome, error) {
+	exe, err := currentExe()
+	if err != nil {
+		return Unchanged, fmt.Errorf("autostart: locate executable: %w", err)
+	}
+	return migrate(registryKey{}, exe)
+}
 
 // registryKey is the real Run key. Each call opens and closes it.
 type registryKey struct{}

@@ -615,6 +615,11 @@ func (a *App) addonViewLocked() (state, version, hint string) {
 	if a.ast.Dev {
 		return "dev", version, hintDev
 	}
+	if update.SeparateAddons() {
+		// The addons have releases and version numbers of their own: comparing them
+		// with the companion's says nothing.
+		return "unknown", version, ""
+	}
 	switch addon.MatchVersions(a.d.AddonVersion, version) {
 	case addon.MatchSame:
 		return "ok", version, ""

@@ -85,6 +85,12 @@ const (
 	// hintFullDev is the row's note while the Full Player's folder is a
 	// development copy: updates leave it alone and only WoWify is installed.
 	hintFullDev = "The large window is a development install, so updates leave it in place"
+	// hintFullSkipped ends the hint after an install that left a development
+	// Full Player alone.
+	hintFullSkipped = "The large window was left as it is, because it is a development install"
+	// The notes of the row when the update is offered only for the Full Player.
+	hintFullMissing      = "The large window is missing, so this puts it in place"
+	hintFullOtherVersion = "The large window is of another version than the addon, so this puts it in step"
 )
 
 // Job values on a row beyond the states of partJob.
@@ -183,7 +189,10 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 			// place by installing the release again, as long as the release is the
 			// WoWify in place and is not known to carry none.
 			if plan.action == "" && a.fullWantedLocked(rel) {
-				status, plan = partAvailable, partPlan{action: actionUpdate}
+				status, plan = partAvailable, partPlan{action: actionUpdate, note: hintFullOtherVersion}
+				if !a.fullSt.Installed {
+					plan.note = hintFullMissing
+				}
 			}
 		}
 	}

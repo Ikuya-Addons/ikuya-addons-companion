@@ -305,7 +305,11 @@ func (a *App) installAddon(dir, fdir string, zips []string) bool {
 	}
 	a.d.Log("addon %s installed", res.Version)
 	a.refresh()
-	a.finishInstall(partAddon, reloadHint(res.NewFiles))
+	hint := reloadHint(res.NewFiles)
+	if res.FullPlayerSkipped {
+		hint += ". " + hintFullSkipped
+	}
+	a.finishInstall(partAddon, hint)
 	return true
 }
 

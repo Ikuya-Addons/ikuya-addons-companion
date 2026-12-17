@@ -62,6 +62,7 @@ func TestNames(t *testing.T) {
 }
 
 func TestMigrate(t *testing.T) {
+	const exe = `C:\Games\wowify-companion.exe`
 	const cmd = `"C:\Games\wowify-companion.exe"`
 	cases := []struct {
 		name    string
@@ -70,7 +71,8 @@ func TestMigrate(t *testing.T) {
 		wantNew string // "" means the new value must be absent
 		wantOld bool
 	}{
-		{"old only: moved with the same data", []string{LegacyValueName, cmd}, Renamed, cmd, false},
+		{"old only, pointing here: moved with the same data", []string{LegacyValueName, cmd}, Renamed, cmd, false},
+		{"old only, pointing elsewhere: this program's own command", []string{LegacyValueName, `"C:\Tools\wowify-companion.exe"`}, Renamed, cmd, false},
 		{"new only: nothing to do", []string{ValueName, cmd}, Unchanged, cmd, false},
 		{"both: the new one is kept, the old removed", []string{LegacyValueName, `"C:\old.exe"`, ValueName, cmd}, OldRemoved, cmd, false},
 		{"neither: autostart stays off", nil, Unchanged, "", false},
@@ -78,7 +80,7 @@ func TestMigrate(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := newFakeKey(c.start...)
-			got, err := migrate(k)
+			got, err := migrate(k, exe)
 			if err != nil || got != c.want {
 				t.Fatalf("migrate = %v, %v; want %v", got, err, c.want)
 			}
@@ -93,20 +95,34 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
-func TestMigrateKeepsTheValueKind(t *testing.T) {
+// A value that needs expanding cannot be compared with this program's path, so
+// it is replaced by the plain command line of the running copy.
+func TestMigrateReplacesAnExpandingValue(t *testing.T) {
 	k := newFakeKey()
 	k.values[LegacyValueName] = fakeEntry{`%LOCALAPPDATA%\x.exe`, true}
-	if _, err := migrate(k); err != nil {
+	if _, err := migrate(k, `C:\x.exe`); err != nil {
 		t.Fatal(err)
 	}
-	if e := k.values[ValueName]; e.data != `%LOCALAPPDATA%\x.exe` || !e.expand {
+	if e := k.values[ValueName]; e.data != CommandLine(`C:\x.exe`) || e.expand {
+		t.Errorf("new value = %+v", e)
+	}
+}
+
+func TestMigrateElsewhereWithTheDeleteFailingStillWritesThisProgram(t *testing.T) {
+	k := newFakeKey(LegacyValueName, `"C:\Tools\old.exe"`)
+	k.removeErr = map[string]error{LegacyValueName: errors.New("denied")}
+	got, err := migrate(k, `C:\New\x.exe`)
+	if err == nil || got != Renamed {
+		t.Fatalf("migrate = %v, %v", got, err)
+	}
+	if e := k.values[ValueName]; e.data != CommandLine(`C:\New\x.exe`) {
 		t.Errorf("new value = %+v", e)
 	}
 }
 
 func TestMigrateWithNothingToMoveReadsOnce(t *testing.T) {
 	k := newFakeKey()
-	if _, err := migrate(k); err != nil {
+	if _, err := migrate(k, `C:\x.exe`); err != nil {
 		t.Fatal(err)
 	}
 	if k.reads != 1 || len(k.removed) != 0 {
@@ -117,7 +133,7 @@ func TestMigrateWithNothingToMoveReadsOnce(t *testing.T) {
 func TestMigrateDoesNotDeleteTheOldValueWhenTheNewOneIsNotWritten(t *testing.T) {
 	k := newFakeKey(LegacyValueName, "cmd")
 	k.putErr = errors.New("denied")
-	if got, err := migrate(k); err == nil || got != Unchanged {
+	if got, err := migrate(k, `C:\x.exe`); err == nil || got != Unchanged {
 		t.Fatalf("migrate = %v, %v", got, err)
 	}
 	if _, ok := k.values[LegacyValueName]; !ok {
@@ -128,7 +144,7 @@ func TestMigrateDoesNotDeleteTheOldValueWhenTheNewOneIsNotWritten(t *testing.T) 
 func TestMigrateReportsReadError(t *testing.T) {
 	k := newFakeKey()
 	k.getErr = errors.New("denied")
-	if _, err := migrate(k); err == nil {
+	if _, err := migrate(k, `C:\x.exe`); err == nil {
 		t.Fatal("want an error")
 	}
 }

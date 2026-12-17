@@ -102,7 +102,11 @@ func (r Release) checkAssetURL(raw string) error {
 	if u.RawPath != "" || strings.ContainsAny(u.Path, `\%`) || path.Clean(u.Path) != u.Path {
 		return bad
 	}
-	if !strings.HasPrefix(u.Path, "/"+repo+"/releases/download/") {
+	// The owner and name are compared without regard to case, as GitHub does; the
+	// rest of the path must match exactly.
+	const downloads = "/releases/download/"
+	n := 1 + len(repo)
+	if len(u.Path) < n || !strings.EqualFold(u.Path[:n], "/"+repo) || !strings.HasPrefix(u.Path[n:], downloads) {
 		return bad
 	}
 	return nil

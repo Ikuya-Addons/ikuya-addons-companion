@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/brand"
@@ -197,9 +198,9 @@ func (a *App) reloadHintsLocked(st engine.Status) {
 		j.goneSeen = true
 	}
 	switch {
-	case j.hint == hintReload && linked && st.Loads > j.loads:
+	case strings.HasPrefix(j.hint, hintReload) && linked && st.Loads > j.loads:
 		j.hint = ""
-	case j.hint == hintRestart && linked && j.goneSeen:
+	case strings.HasPrefix(j.hint, hintRestart) && linked && j.goneSeen:
 		j.hint = ""
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/engine"
 )
 
 // oldShapeFake is an addon behind a release in the old shape: two archives,
@@ -88,6 +89,43 @@ func TestOldShapeSecondDownloadCancelledInstallsNothing(t *testing.T) {
 	}
 	if row := a.Snapshot().Parts.Addon; row.Version != "1.0.0" {
 		t.Errorf("addon row = %+v", row)
+	}
+}
+
+// An install that left a development Full Player alone says so after the reload
+// hint.
+func TestInstallThatSkippedADevelopmentFullPlayerSaysSo(t *testing.T) {
+	f := newFake()
+	f.withAddonAsset()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.installRes = addon.InstallResult{Version: "2.0.0", FullPlayerSkipped: true}
+	a := availableApp(t, f, config.Config{})
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	want := hintReload + ". " + hintFullSkipped
+	if s := a.Snapshot(); s.Addon.Hint != want || s.Toast == nil || s.Toast.Text != want {
+		t.Errorf("hint %q toast %+v, want %q", s.Addon.Hint, s.Toast, want)
+	}
+}
+
+// The combined hint ends like the plain one when the game has loaded the files.
+func TestReloadHintWithTheSkippedNoteEndsAfterAReload(t *testing.T) {
+	for _, h := range []string{hintReload + ". " + hintFullSkipped, hintRestart + ". " + hintFullSkipped} {
+		a := availableApp(t, newFake(), config.Config{})
+		a.mu.Lock()
+		a.jobLocked(partAddon).hint = h
+		a.jobLocked(partAddon).loads = 1
+		a.mu.Unlock()
+		a.mu.Lock()
+		a.reloadHintsLocked(engine.Status{Phase: engine.Asleep})
+		a.reloadHintsLocked(engine.Status{Phase: engine.Linked, Loads: 2})
+		got := a.jobLocked(partAddon).hint
+		a.mu.Unlock()
+		if got != "" {
+			t.Errorf("hint %q stayed: %q", h, got)
+		}
 	}
 }
 

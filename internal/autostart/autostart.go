@@ -40,10 +40,13 @@ const (
 	OldRemoved                // both existed: the new one was kept, the old removed
 )
 
-// migrate moves the old value to the new name with the same data, then removes
-// the old one. With nothing under the old name it does one read and nothing
-// else. The old value is removed only once the new one is in place.
-func migrate(k runKey) (Outcome, error) {
+// migrate moves the old value to the new name, then removes the old one. When
+// the old value starts the program at exe the same data is carried over; when it
+// starts another copy, this program's own command line is written instead (the
+// same form Set(true) writes), so autostart stays on for the copy that is
+// running. With nothing under the old name it does one read and nothing else.
+// The old value is removed only once the new one is in place.
+func migrate(k runKey, exe string) (Outcome, error) {
 	data, expand, found, err := k.Get(LegacyValueName)
 	if err != nil {
 		return Unchanged, fmt.Errorf("autostart: read %s: %w", LegacyValueName, err)
@@ -57,6 +60,9 @@ func migrate(k runKey) (Outcome, error) {
 	}
 	out := OldRemoved
 	if !haveNew {
+		if expand || !strings.EqualFold(data, CommandLine(exe)) {
+			data, expand = CommandLine(exe), false
+		}
 		if err := k.Put(ValueName, data, expand); err != nil {
 			return Unchanged, fmt.Errorf("autostart: write %s: %w", ValueName, err)
 		}

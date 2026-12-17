@@ -575,6 +575,34 @@ func TestNoticeWhenTheAddonIsNewer(t *testing.T) {
 	}
 }
 
+// With the addons published apart from the companion the two carry unrelated
+// version numbers, so the notice is never shown, in either direction.
+func TestNoNoticeWhenTheAddonsHaveTheirOwnRepository(t *testing.T) {
+	oldRepo, oldAddonRepo := update.Repo, update.AddonRepo
+	t.Cleanup(func() { update.Repo, update.AddonRepo = oldRepo, oldAddonRepo })
+	update.Repo, update.AddonRepo = "owner/companion", "owner/addons"
+	for _, installed := range []string{"0.9.0", "1.1.0"} {
+		f := newFake()
+		f.addonState = addon.State{Installed: true, Version: installed}
+		a := noticeApp(t, f, "1.0.0")
+		s := a.Snapshot()
+		if s.Notice != "" || s.Addon.Hint != "" || a.AddonNotice() != "" {
+			t.Errorf("addon %s: notice %q hint %q method %q", installed, s.Notice, s.Addon.Hint, a.AddonNotice())
+		}
+	}
+}
+
+func TestNoticeStillShownWhenTheAddonsRideOnTheCompanionsRelease(t *testing.T) {
+	oldRepo, oldAddonRepo := update.Repo, update.AddonRepo
+	t.Cleanup(func() { update.Repo, update.AddonRepo = oldRepo, oldAddonRepo })
+	update.Repo, update.AddonRepo = "owner/companion", "owner/companion"
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "0.9.0"}
+	if got := noticeApp(t, f, "1.0.0").AddonNotice(); got != wantOlderNotice {
+		t.Errorf("notice = %q", got)
+	}
+}
+
 func TestNoNoticeForDevUnknownMissingOrMatching(t *testing.T) {
 	tests := []struct {
 		name  string

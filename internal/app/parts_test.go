@@ -87,10 +87,10 @@ func TestPartsAddonRowWithTheFullPlayer(t *testing.T) {
 		wantNote   string
 	}{
 		{name: "both current", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate"},
-		{name: "Full Player behind", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "available", wantAction: "update"},
-		{name: "Full Player ahead", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "2.1.0"}, wantStatus: "available", wantAction: "update"},
-		{name: "Full Player unreadable", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true}, wantStatus: "available", wantAction: "update"},
-		{name: "Full Player missing comes with the addon", wowify: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "available", wantAction: "update"},
+		{name: "Full Player behind", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "available", wantAction: "update", wantNote: hintFullOtherVersion},
+		{name: "Full Player ahead", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "2.1.0"}, wantStatus: "available", wantAction: "update", wantNote: hintFullOtherVersion},
+		{name: "Full Player unreadable", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true}, wantStatus: "available", wantAction: "update", wantNote: hintFullOtherVersion},
+		{name: "Full Player missing comes with the addon", wowify: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "available", wantAction: "update", wantNote: hintFullMissing},
 		{name: "Full Player missing, WoWify newer than the release", wowify: addon.State{Installed: true, Version: "3.0.0"}, wantStatus: "upToDate"},
 		{name: "both behind", wowify: addon.State{Installed: true, Version: "1.0.0"}, full: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "available", wantAction: "update"},
 		{name: "WoWify newer than the release is never replaced", wowify: addon.State{Installed: true, Version: "3.0.0"}, full: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate"},

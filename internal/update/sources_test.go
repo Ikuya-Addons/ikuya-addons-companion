@@ -339,6 +339,37 @@ func TestCheckAssetURLFollowsTheReleasesOwnRepository(t *testing.T) {
 	}
 }
 
+// GitHub names are not case-sensitive, so the owner and name may be spelled in
+// any case; the rest of the address stays as strict as before.
+func TestCheckAssetURLComparesTheRepositoryIgnoringCase(t *testing.T) {
+	r := Release{Repo: "Owner/Name"}
+	for _, ok := range []string{
+		"https://github.com/Owner/Name/releases/download/v1/a.zip",
+		"https://github.com/owner/name/releases/download/v1/a.zip",
+		"https://github.com/OWNER/NAME/releases/download/v1/a.zip",
+	} {
+		if err := r.checkAssetURL(ok); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{
+		"https://github.com/other/Name/releases/download/v1/a.zip",
+		"https://github.com/Owner/Other/releases/download/v1/a.zip",
+		"https://github.com/Owner/NameX/releases/download/v1/a.zip",
+		"https://github.com/Owner/Nam/releases/download/v1/a.zip",
+		"https://github.com/Owner/Name",
+		"https://github.com/Owner/Name/releases/download",
+		"https://github.com/owner/name/RELEASES/download/v1/a.zip",
+		"http://github.com/owner/name/releases/download/v1/a.zip",
+		"https://github.com/owner/name/releases/download/v1/../a.zip",
+		"https://github.com/owner/name/releases/download/v1/%61.zip",
+	} {
+		if err := r.checkAssetURL(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
 func TestLatestAddonFailureIsAnError(t *testing.T) {
 	c := setup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusInternalServerError)
