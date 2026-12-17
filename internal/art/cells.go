@@ -107,7 +107,7 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 		return CellRefused
 	}
 	if len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget) {
-		s.refused[key] = struct{}{}
+		s.refuse(key)
 		return CellRefused
 	}
 	// The cell is kept: the caller reuses its buffer for the next picture.
@@ -166,7 +166,7 @@ func (s *Store) writeOpen() bool {
 	case file == 0:
 		// The pool is used up: these pictures will not get a place.
 		for _, q := range s.open {
-			s.refused[q.key] = struct{}{}
+			s.refuse(q.key)
 		}
 	default:
 		for i, q := range s.open {
@@ -176,4 +176,15 @@ func (s *Store) writeOpen() bool {
 	s.open = nil
 	clear(s.openKeys)
 	return file != 0
+}
+
+// maxRefusedKeys bounds the refusals that are remembered: the keys come from
+// the player's pages. A refusal past the bound is simply decided again.
+const maxRefusedKeys = 4096
+
+// refuse remembers that key's picture gets no place in this load.
+func (s *Store) refuse(key string) {
+	if len(s.refused) < maxRefusedKeys {
+		s.refused[key] = struct{}{}
+	}
 }

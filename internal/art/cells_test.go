@@ -615,3 +615,18 @@ func TestRefusesWhenTheRowBudgetIsUsedUp(t *testing.T) {
 		t.Fatal("the row budget is used up")
 	}
 }
+
+func TestRefusedKeysAreRememberedOnlyUpToABound(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		s.Place(cover(t, byte(i)))
+	}
+	for i := range maxRefusedKeys + 10 {
+		if got := s.QueueCell(keyN(i), cellN(i)); got != CellRefused {
+			t.Fatalf("key %d: %v", i, got)
+		}
+	}
+	if len(s.refused) != maxRefusedKeys {
+		t.Fatalf("%d refused keys remembered, want %d", len(s.refused), maxRefusedKeys)
+	}
+}
