@@ -23,11 +23,21 @@ import (
 // It is set at build time; empty means updates are not set up.
 var Repo = ""
 
+// AddonRepo is the "owner/name" of the GitHub repository that publishes the
+// addon archives (WoWify-X.Y.Z.zip and WoWify_FullPlayer-X.Y.Z.zip). It is set
+// at build time. Empty, or equal to Repo, means the addons ride on the same
+// release as the companion.
+var AddonRepo = ""
+
 var (
 	// ErrNotConfigured means this build has no release repository.
 	ErrNotConfigured = errors.New("updates are not set up in this build")
 	// ErrNoRelease means GitHub has no published release to offer.
 	ErrNoRelease = errors.New("no published release yet")
+	// ErrSameSource means the addons are published in the same repository as the
+	// companion, so the one release Latest returns serves both and LatestAddon
+	// makes no request.
+	ErrSameSource = errors.New("the addons are released with the companion")
 )
 
 // UserAgent is the User-Agent every request the companion makes carries.
@@ -36,7 +46,6 @@ const UserAgent = "WoWify-companion"
 const (
 	defaultBaseURL   = "https://api.github.com"
 	defaultUserAgent = UserAgent
-	companionAsset   = "wowify-companion.exe"
 	checksumsAsset   = "checksums.txt"
 
 	maxReleaseJSON   = 2 << 20
@@ -67,8 +76,21 @@ var allowInsecure = false
 // maxAssetBytes caps one downloaded asset. A variable so tests can lower it.
 var maxAssetBytes int64 = 200 << 20
 
+// companionAssets are the names a release may give the companion executable,
+// the one to prefer first.
+var companionAssets = [...]string{"IkuyaAddonCompanion.exe", "wowify-companion.exe"}
+
+// SeparateAddons reports whether the addon archives come from another
+// repository than the companion's own releases.
+func SeparateAddons() bool {
+	return AddonRepo != "" && AddonRepo != Repo
+}
+
 // Release describes one published release.
 type Release struct {
+	// Repo is the repository the release was looked up in. Its assets are only
+	// ever downloaded from there. Empty (a release made by hand) means Repo.
+	Repo    string
 	Version string // tag without the leading v, e.g. "0.2.0"
 	// AddonVersion is the version of the addon archives, which can be older
 	// than Version. It comes from the one asset named WoWify-X.Y.Z.zip and is
@@ -163,10 +185,26 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	if Repo == "" {
 		return Release{}, ErrNotConfigured
 	}
-	if !validRepo(Repo) {
-		return Release{}, fmt.Errorf("update repository %q is not valid", Repo)
+	return c.latestOf(ctx, Repo)
+}
+
+// LatestAddon returns the newest published release of the repository that
+// carries the addon archives. It returns ErrSameSource, without any request,
+// when that is the companion's own repository: the release Latest found serves
+// both.
+func (c *Client) LatestAddon(ctx context.Context) (Release, error) {
+	if !SeparateAddons() {
+		return Release{}, ErrSameSource
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/repos/"+Repo+"/releases/latest", nil)
+	return c.latestOf(ctx, AddonRepo)
+}
+
+// latestOf looks up the newest release of repo.
+func (c *Client) latestOf(ctx context.Context, repo string) (Release, error) {
+	if !validRepo(repo) {
+		return Release{}, fmt.Errorf("update repository %q is not valid", repo)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/repos/"+repo+"/releases/latest", nil)
 	if err != nil {
 		return Release{}, err
 	}
@@ -201,7 +239,7 @@ func (c *Client) Latest(ctx context.Context) (Release, error) {
 	if !versionPattern.MatchString(version) {
 		return Release{}, fmt.Errorf("the release tag %q is not a version", rj.TagName)
 	}
-	r := Release{Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}, Sizes: map[string]int64{}}
+	r := Release{Repo: repo, Version: version, Notes: rj.Body, PageURL: rj.HTMLURL, Assets: map[string]string{}, Sizes: map[string]int64{}}
 	addonVersions := 0
 	for _, a := range rj.Assets {
 		r.Assets[a.Name] = a.URL
@@ -224,10 +262,15 @@ func (r Release) Newer(than string) bool {
 	return ok && cmp > 0
 }
 
-// CompanionAsset returns the download URL of the companion executable.
-func (r Release) CompanionAsset() (url string, ok bool) {
-	url, ok = r.Assets[companionAsset]
-	return url, ok && url != ""
+// CompanionAsset returns the name and download URL of the companion
+// executable: the new name when the release has it, the old one otherwise.
+func (r Release) CompanionAsset() (name, url string, ok bool) {
+	for _, n := range companionAssets {
+		if u := r.Assets[n]; u != "" {
+			return n, u, true
+		}
+	}
+	return "", "", false
 }
 
 // AddonAsset returns the name and download URL of the addon archive.

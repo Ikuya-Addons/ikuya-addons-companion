@@ -73,17 +73,22 @@ func safeName(name string) error {
 	return nil
 }
 
-// checkAssetURL requires an asset to live under this build's own release
-// downloads: https://github.com/<Repo>/releases/download/. The check is made
-// on the parsed URL; userinfo, a port, a query, a fragment, escaped path
-// characters and unclean paths are all refused. Tests that set allowInsecure
-// may use their own server.
-func checkAssetURL(raw string) error {
+// checkAssetURL requires an asset to live under the release downloads of the
+// repository the release was looked up in (Repo for a release made by hand):
+// https://github.com/<repo>/releases/download/. The check is made on the parsed
+// URL; userinfo, a port, a query, a fragment, escaped path characters and
+// unclean paths are all refused. Tests that set allowInsecure may use their own
+// server.
+func (r Release) checkAssetURL(raw string) error {
 	if allowInsecure {
 		return nil
 	}
 	bad := errors.New("refusing to download from outside this project's GitHub releases")
-	if !validRepo(Repo) {
+	repo := r.Repo
+	if repo == "" {
+		repo = Repo
+	}
+	if !validRepo(repo) {
 		return bad
 	}
 	u, err := url.Parse(raw)
@@ -96,7 +101,7 @@ func checkAssetURL(raw string) error {
 	if u.RawPath != "" || strings.ContainsAny(u.Path, `\%`) || path.Clean(u.Path) != u.Path {
 		return bad
 	}
-	if !strings.HasPrefix(u.Path, "/"+Repo+"/releases/download/") {
+	if !strings.HasPrefix(u.Path, "/"+repo+"/releases/download/") {
 		return bad
 	}
 	return nil
@@ -124,19 +129,21 @@ func (c *Client) get(ctx context.Context, url string) (*http.Response, error) {
 }
 
 // Fetch downloads checksums.txt and its signature, the companion executable
-// and (unless r.SkipAddon, which leaves zipPath empty) the addon archive for r into dir (which must exist). The checksums are
+// (under whichever name the release gives it) and (unless r.SkipAddon, which
+// leaves zipPath empty, as a companion-only release needs) the addon archive for
+// r into dir (which must exist). The checksums are
 // used only once their signature by SigningKey holds; both files' SHA-256
 // digests are then checked against them. It returns the final paths. On any
 // error every file it created is removed.
 func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (exePath, zipPath string, err error) {
 	zipName, zipURL, zipOK := r.AddonAsset()
-	exeURL, exeOK := r.CompanionAsset()
+	exeName, exeURL, exeOK := r.CompanionAsset()
 	sumsURL, sigURL := r.Assets[checksumsAsset], r.Assets[signatureAsset]
 	switch {
 	case SigningKey == "":
 		return "", "", ErrNoSigningKey
 	case !exeOK:
-		return "", "", fmt.Errorf("the release has no %s", companionAsset)
+		return "", "", fmt.Errorf("the release has no %s", companionAssets[0])
 	case !zipOK && !r.SkipAddon:
 		if zipName == "" {
 			zipName = "addon archive"
@@ -147,7 +154,7 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	case sigURL == "":
 		return "", "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
-	items := []fetchItem{{companionAsset, exeURL}}
+	items := []fetchItem{{exeName, exeURL}}
 	if !r.SkipAddon {
 		items = append(items, fetchItem{zipName, zipURL})
 	}
@@ -207,7 +214,7 @@ func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Pro
 		}
 	}
 	for _, u := range append([]string{sumsURL, sigURL}, itemURLs(items)...) {
-		if err := checkAssetURL(u); err != nil {
+		if err := r.checkAssetURL(u); err != nil {
 			return nil, err
 		}
 	}

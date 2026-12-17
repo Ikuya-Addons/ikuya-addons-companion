@@ -101,16 +101,51 @@ func (a *App) removeFullPlayer() error {
 	}, func(context.Context) { a.disableFullPlayer() })
 }
 
-// releaseFor is the release the jobs work from: the cached one, or the newest
-// one looked up now and then cached.
+// lookupAddonRelease asks for the release that carries the addons. It answers
+// update.ErrSameSource, without any request, when that is the companion's own.
+func (a *App) lookupAddonRelease(ctx context.Context) (update.Release, error) {
+	if a.d.LatestAddon == nil {
+		return update.Release{}, update.ErrSameSource
+	}
+	return a.d.LatestAddon(ctx)
+}
+
+// setAddonReleaseLocked records the outcome of lookupAddonRelease. A lookup that
+// failed keeps the release known before it; the row says it could not be looked
+// up only when none is known. a.mu is held.
+func (a *App) setAddonReleaseLocked(rel update.Release, err error) {
+	switch {
+	case errors.Is(err, update.ErrSameSource):
+		a.upd.split, a.upd.addonRel, a.upd.addonErr = false, nil, false
+	case err == nil:
+		a.upd.split, a.upd.addonRel, a.upd.addonErr = true, &rel, false
+	case errors.Is(err, update.ErrNoRelease) || errors.Is(err, update.ErrNotConfigured):
+		a.upd.split, a.upd.addonRel, a.upd.addonErr = true, nil, false
+	default:
+		a.upd.split, a.upd.addonErr = true, true
+	}
+}
+
+// releaseFor is the release the addon jobs work from: the cached one, or the
+// newest one looked up now and then cached. It is the companion's own release
+// when the addons are published with it.
 func (a *App) releaseFor(ctx context.Context) (update.Release, error) {
 	a.mu.Lock()
-	if a.upd.rel != nil {
-		rel := *a.upd.rel
+	if rel := a.addonRelLocked(); rel != nil {
+		rel := *rel
 		a.mu.Unlock()
 		return rel, nil
 	}
 	a.mu.Unlock()
+	if arel, aerr := a.lookupAddonRelease(ctx); !errors.Is(aerr, update.ErrSameSource) {
+		a.mu.Lock()
+		a.setAddonReleaseLocked(arel, aerr)
+		a.mu.Unlock()
+		if aerr != nil {
+			return update.Release{}, fmt.Errorf("look up the newest release: %w", aerr)
+		}
+		return arel, nil
+	}
 	rel, err := a.d.Latest(ctx)
 	if errors.Is(err, update.ErrNotConfigured) {
 		a.mu.Lock()
@@ -151,8 +186,8 @@ func (a *App) failLookup(p part, err error) {
 func (a *App) failPartLocked(p part, sentence string) {
 	j := a.jobLocked(p)
 	j.state, j.err, j.hint = jobFailed, sentence, ""
-	if a.upd.rel != nil {
-		j.failedFor = a.upd.rel.Version
+	if rel := a.addonRelLocked(); rel != nil {
+		j.failedFor = rel.Version
 	}
 	a.setToastLocked(Toast{Text: sentence}, "", true)
 }
@@ -184,8 +219,8 @@ func (a *App) finishInstall(p part, hint string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.finishPartLocked(p, hint, loads)
-	if a.upd.rel != nil && a.planLocked(p).action != "" {
-		a.jobLocked(p).failedFor = a.upd.rel.Version
+	if rel := a.addonRelLocked(); rel != nil && a.planLocked(p).action != "" {
+		a.jobLocked(p).failedFor = rel.Version
 	}
 }
 

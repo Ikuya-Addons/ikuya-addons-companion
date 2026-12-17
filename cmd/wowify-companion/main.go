@@ -210,6 +210,7 @@ func run() int {
 		RemoveFull:    addon.FullPlayer.Remove,
 		FetchAsset:    client.FetchAsset,
 		Latest:        client.Latest,
+		LatestAddon:   client.LatestAddon,
 		Fetch:         client.Fetch,
 		Swap:          swapper.Swap,
 		Writable:      swapper.Writable,

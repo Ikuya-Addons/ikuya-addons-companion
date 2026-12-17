@@ -40,19 +40,23 @@ type Deps struct {
 	AddonVersion string
 	Status       func() engine.Status
 	// Detect returns the game folder to use for a configuration.
-	Detect     func(config.Config) (root string, ok bool)
-	Validate   func(root string) error
-	AddonDir   func(root string) (string, error)
-	Inspect    func(addonDir string) addon.State
-	Install    func(zipPath, addonDir string) (addon.InstallResult, error)
-	Latest     func(ctx context.Context) (update.Release, error)
-	Fetch      func(ctx context.Context, r update.Release, dir string, p update.Progress) (exe, zip string, err error)
-	Swap       func(newExe string, args []string) error
-	Writable   func() error
-	Autostart  Autostart
-	PickFolder func(start string) (string, bool)
-	OpenLog    func() error
-	Restart    func() // the engine picks up folder, music app and capture method
+	Detect   func(config.Config) (root string, ok bool)
+	Validate func(root string) error
+	AddonDir func(root string) (string, error)
+	Inspect  func(addonDir string) addon.State
+	Install  func(zipPath, addonDir string) (addon.InstallResult, error)
+	Latest   func(ctx context.Context) (update.Release, error)
+	// LatestAddon looks up the release that carries the addon archives. It
+	// answers update.ErrSameSource, without a request, when they are published
+	// with the companion; nil means the same.
+	LatestAddon func(ctx context.Context) (update.Release, error)
+	Fetch       func(ctx context.Context, r update.Release, dir string, p update.Progress) (exe, zip string, err error)
+	Swap        func(newExe string, args []string) error
+	Writable    func() error
+	Autostart   Autostart
+	PickFolder  func(start string) (string, bool)
+	OpenLog     func() error
+	Restart     func() // the engine picks up folder, music app and capture method
 	// PicturesChanged is called after the keep-pictures setting was stored.
 	// Nil does nothing.
 	PicturesChanged func()
@@ -274,8 +278,16 @@ const (
 )
 
 type updateState struct {
-	state        UpdateState
-	rel          *update.Release
+	state UpdateState
+	rel   *update.Release
+	// addonRel is the newest release of the repository that carries the addon
+	// archives, kept only while split is true (that repository is not the
+	// companion's own). Otherwise rel carries the addons too: see addonRelLocked.
+	addonRel *update.Release
+	split    bool
+	// addonErr says the last lookup of addonRel failed, so a row can tell why it
+	// knows no release.
+	addonErr     bool
 	done, total  int64
 	err          string
 	needsConfirm bool

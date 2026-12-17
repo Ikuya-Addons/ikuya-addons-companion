@@ -3,6 +3,7 @@ package app
 import (
 	"github.com/wowify/wowify/companion/internal/addon"
 	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/wowify/wowify/companion/internal/update"
 )
 
 // The companion has three parts that can be updated on their own: the companion
@@ -153,6 +154,16 @@ func (a *App) judgeCompanionLocked() (string, partPlan) {
 	return partAvailable, partPlan{}
 }
 
+// addonRelLocked is the release the addon rows judge against: the companion's
+// own release when the addons ride on it, otherwise the one looked up in the
+// addon repository (nil until one is known). a.mu is held.
+func (a *App) addonRelLocked() *update.Release {
+	if a.upd.split {
+		return a.upd.addonRel
+	}
+	return a.upd.rel
+}
+
 func (a *App) judgeAddonLocked() (string, partPlan) {
 	switch {
 	case a.addonDir == "":
@@ -160,7 +171,7 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 	case a.ast.Dev:
 		return partDev, partPlan{note: hintDev}
 	}
-	rel := a.upd.rel
+	rel := a.addonRelLocked()
 	if rel != nil {
 		if _, _, ok := rel.AddonAsset(); !ok {
 			return partUnavailable, partPlan{note: hintNoAddonAsset}
@@ -184,7 +195,7 @@ func (a *App) judgeFullLocked() (string, partPlan) {
 	case a.ast.Dev || a.fullSt.Dev:
 		return partDev, partPlan{note: hintFullDev}
 	}
-	rel := a.upd.rel
+	rel := a.addonRelLocked()
 	if rel != nil {
 		if _, _, ok := rel.FullPlayerAsset(); !ok {
 			return partUnavailable, partPlan{note: hintFullNoAsset}
@@ -289,8 +300,10 @@ func (a *App) partViewLocked(p part, cfg config.Config) PartView {
 		}
 		v.AutoUpdate = cfg.AutoUpdateFullPlayer
 	}
-	if rel != nil {
-		v.Latest = rel.AddonVersion
+	if arel := a.addonRelLocked(); arel != nil {
+		v.Latest = arel.AddonVersion
+	} else if a.upd.split && a.upd.addonErr && v.Note == "" {
+		v.Note = hintLookupFailed
 	}
 	if j := a.jobLocked(p); j != nil {
 		v.Job = string(j.state)

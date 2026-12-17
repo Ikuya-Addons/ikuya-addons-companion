@@ -18,7 +18,8 @@ var errNothingToUpdate = errors.New("There is nothing to update")
 // greyed only because the WoWify addon is behind and that addon is in the run.
 // The companion counts when its own update is due. a.mu is held.
 func (a *App) allPlanLocked() []part {
-	if a.upd.rel == nil {
+	arel := a.addonRelLocked()
+	if a.upd.rel == nil && arel == nil {
 		return nil
 	}
 	var parts []part
@@ -29,12 +30,12 @@ func (a *App) allPlanLocked() []part {
 				parts = append(parts, p)
 			}
 		case partAddon:
-			if a.planLocked(p).action != "" {
+			if arel != nil && a.planLocked(p).action != "" {
 				parts = append(parts, p)
 			}
 		case partFull:
 			plan := a.planLocked(p)
-			if plan.action == "" || !a.fullSt.Installed {
+			if arel == nil || plan.action == "" || !a.fullSt.Installed {
 				continue
 			}
 			if plan.disabled == "" || (plan.disabled == hintWoWifyFirst && slices.Contains(parts, partAddon)) {

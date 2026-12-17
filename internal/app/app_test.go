@@ -73,6 +73,7 @@ type fake struct {
 	assetGate      chan struct{}     // when set, FetchAsset waits for it to close
 	assetPanic     bool              // FetchAsset panics
 	assetNames     []string          // the archives FetchAsset was asked for, in order
+	assetRels      []string          // the version of the release each of them came from
 	contexts       []context.Context // the context of each Fetch and FetchAsset call, in order
 	progressed     chan struct{}     // when set, Fetch signals it once its progress is reported
 	fullInstalls   []string
@@ -81,6 +82,8 @@ type fake struct {
 	// installNoEffect makes Install succeed without changing what Inspect reads,
 	// as when something else puts the old files back.
 	installNoEffect bool
+	// installVersion, when set, is the version an install leaves behind.
+	installVersion string
 }
 
 // fullCall records a Full Player dependency being used and fails the test when
@@ -90,6 +93,16 @@ func (f *fake) fullCall(name string) {
 	if f.fullForbid {
 		f.fullT.Errorf("%s was called with the Full Player switched off", name)
 	}
+}
+
+// installedVersion is what an install of the addon leaves in the folder: the
+// version of the release that carries the addons. A test whose addons come from
+// another release sets installVersion.
+func (f *fake) installedVersion() string {
+	if f.installVersion != "" {
+		return f.installVersion
+	}
+	return f.latest.AddonVersion
 }
 
 // withAddonAsset makes the cached release carry the WoWify addon archive.
@@ -177,7 +190,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			f.mu.Lock()
 			f.installs = append(f.installs, zip+"|"+dir)
 			if f.installErr == nil && !f.installNoEffect {
-				f.addonState = addon.State{Installed: true, Version: f.latest.AddonVersion}
+				f.addonState = addon.State{Installed: true, Version: f.installedVersion()}
 			}
 			f.mu.Unlock()
 			return f.installRes, f.installErr
@@ -277,12 +290,13 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			}
 			return f.fullRemoveErr
 		},
-		FetchAsset: func(ctx context.Context, _ update.Release, name, dir string, _ update.Progress) (string, error) {
+		FetchAsset: func(ctx context.Context, rel update.Release, name, dir string, _ update.Progress) (string, error) {
 			f.fullCall("FetchAsset")
 			f.rec("FetchAsset")
 			f.mu.Lock()
 			f.noteContext(ctx)
 			f.assetNames = append(f.assetNames, name)
+			f.assetRels = append(f.assetRels, rel.Version)
 			boom := f.assetPanic
 			f.mu.Unlock()
 			if boom {

@@ -176,7 +176,11 @@ func TestFetchMissingAsset(t *testing.T) {
 		delete(r.Assets, drop)
 		dir := t.TempDir()
 		_, _, err := c.Fetch(context.Background(), r, dir, nil)
-		if err == nil || err.Error() != "the release has no "+drop {
+		want := drop
+		if drop == exeName {
+			want = newExeName // a release with neither name is asked for the new one
+		}
+		if err == nil || err.Error() != "the release has no "+want {
 			t.Errorf("%s: err = %v", drop, err)
 		}
 		emptyDir(t, dir)
@@ -508,7 +512,7 @@ func TestCheckAssetURLBindsRepo(t *testing.T) {
 	defer func() { allowInsecure, Repo = oldI, oldR }()
 	allowInsecure, Repo = false, "owner/wowify"
 	base := "https://github.com/owner/wowify/releases/download/v1.0.0/"
-	if err := checkAssetURL(base + "wowify-companion.exe"); err != nil {
+	if err := (Release{}).checkAssetURL(base + "wowify-companion.exe"); err != nil {
 		t.Errorf("own release asset: %v", err)
 	}
 	for _, bad := range []string{
@@ -526,12 +530,12 @@ func TestCheckAssetURLBindsRepo(t *testing.T) {
 		base + "a.exe?x=1", base + "a.exe#f", base + "a.exe?",
 		"http://github.com/owner/wowify/releases/download/v1/a.exe",
 	} {
-		if err := checkAssetURL(bad); err == nil {
+		if err := (Release{}).checkAssetURL(bad); err == nil {
 			t.Errorf("%s: want refusal", bad)
 		}
 	}
 	Repo = ""
-	if err := checkAssetURL(base + "a.exe"); err == nil {
+	if err := (Release{}).checkAssetURL(base + "a.exe"); err == nil {
 		t.Error("empty Repo must refuse every URL")
 	}
 }

@@ -243,7 +243,7 @@ func (a *App) addonDueLocked(p part, cfg config.Config, st engine.Status) bool {
 	if p == partFull {
 		on = cfg.AutoUpdateFullPlayer && a.fullSt.Installed
 	}
-	rel := a.upd.rel
+	rel := a.addonRelLocked()
 	if !on || rel == nil || st.Phase != engine.Asleep || a.jobLocked(p).failedFor == rel.Version {
 		return false
 	}
@@ -271,6 +271,9 @@ func (a *App) startCheck(manual bool) error {
 
 func (a *App) runCheck(ctx context.Context, manual bool) {
 	rel, err := a.d.Latest(ctx)
+	// The addons' own release is asked right after, and one failing does not
+	// hide the other. In the same place there is no second request.
+	arel, aerr := a.lookupAddonRelease(ctx)
 	now := a.d.Now()
 	open := a.d.WindowOpen()
 
@@ -278,6 +281,10 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	told := a.d.Store.Get().NotifiedVersion
 	a.mu.Lock()
 	a.nextCheck = now.Add(checkEvery)
+	a.setAddonReleaseLocked(arel, aerr)
+	if aerr != nil && !errors.Is(aerr, update.ErrSameSource) && !errors.Is(aerr, update.ErrNoRelease) {
+		a.nextCheck = now.Add(retryAfter)
+	}
 	switch {
 	case errors.Is(err, update.ErrNotConfigured):
 		a.upd.state, a.upd.rel, a.upd.err = updUnconfigured, nil, ""

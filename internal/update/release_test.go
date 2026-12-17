@@ -54,7 +54,7 @@ func TestLatestParsesRelease(t *testing.T) {
 	if r.PageURL != "https://github.com/example/wowify/releases/tag/v0.2.0" {
 		t.Errorf("PageURL = %q", r.PageURL)
 	}
-	if u, ok := r.CompanionAsset(); !ok || !strings.HasSuffix(u, "/wowify-companion.exe") {
+	if _, u, ok := r.CompanionAsset(); !ok || !strings.HasSuffix(u, "/wowify-companion.exe") {
 		t.Errorf("CompanionAsset = %q, %v", u, ok)
 	}
 	if n, u, ok := r.AddonAsset(); !ok || n != "WoWify-0.2.0.zip" || !strings.HasSuffix(u, "/WoWify-0.2.0.zip") {
