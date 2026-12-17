@@ -743,9 +743,8 @@
   // are listed; otherwise only a well-formed album or playlist address is, and
   // never for a cover.
   // Returns {ok:true, uri, offset, limit, index} or {ok:false, error}.
-  function validateListArg(name, arg, libraryItems, songCovers) {
+  function validateListArg(name, arg, libraryItems) {
     if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
-    if (name === "cover" && songCovers && trackUri(arg.uri) && songCovers.has(arg.uri)) return { ok: true, uri: arg.uri };
     const known = (libraryItems || []).some(function (it) { return it.uri === arg.uri; });
     if (!known && !(name !== "cover" && listUri(arg.uri))) return { ok: false, error: "unknown list" };
     if (name === "cover") {
