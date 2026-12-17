@@ -68,11 +68,12 @@ type fake struct {
 	fullRes        addon.InstallResult
 	fullInstallErr error
 	fullRemoveErr  error
-	fullAssetErr   error
+	assetErr       error         // FetchAsset fails, for either addon
 	assetGate      chan struct{} // when set, FetchAsset waits for it to close
 	assetPanic     bool          // FetchAsset panics
 	assetNames     []string      // the archives FetchAsset was asked for, in order
 	deadlines      []time.Time   // the deadline of each Fetch and FetchAsset call, in order
+	progressed     chan struct{} // when set, Fetch signals it once its progress is reported
 	stepPause      time.Duration // how long each Fetch and FetchAsset takes, so steps start apart
 	fullInstalls   []string
 	fullRemoved    []string
@@ -206,6 +207,12 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			for _, pr := range f.fetchProg {
 				p(pr[0], pr[1])
 			}
+			if f.progressed != nil {
+				select {
+				case f.progressed <- struct{}{}:
+				default:
+				}
+			}
 			if f.fetchGate != nil {
 				<-f.fetchGate
 			}
@@ -285,7 +292,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			if f.assetGate != nil {
 				<-f.assetGate
 			}
-			return filepath.Join(dir, name), f.fullAssetErr
+			return filepath.Join(dir, name), f.assetErr
 		},
 	}
 }

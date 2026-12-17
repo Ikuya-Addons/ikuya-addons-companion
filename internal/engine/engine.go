@@ -175,8 +175,8 @@ type Engine struct {
 	// load that began after both existed.
 	coversWithLink bool
 	// repairing: the addon folder was replaced and its files are being made
-	// again. The repair has its own log line, so setup adds none of the
-	// first-start ones until it succeeds.
+	// again. The repair has its own log line, so the setup attempt that does it
+	// adds none of the first-start ones. The mark ends with that attempt.
 	repairing bool
 
 	// player
@@ -430,6 +430,8 @@ func (e *Engine) setup(now time.Time, dir string) {
 	if now.Before(e.setupRetry) {
 		return
 	}
+	// A repair ends with this attempt, whether or not it worked.
+	defer func() { e.repairing = false }()
 	var w *link.Writer
 	if e.d.NewWriter != nil {
 		w = e.d.NewWriter(dir)
@@ -438,6 +440,11 @@ func (e *Engine) setup(now time.Time, dir string) {
 	}
 	// The cover files come first: a game load that can read the session file
 	// made below has then seen them too.
+	// HasSession counts a lookup error other than "not there" (access denied, a
+	// sharing violation) as a session, so such an error reads as an old link, not
+	// a new one. That is safe here: newLink only decides whether the cover store
+	// may trust that the game has seen the cover files made just below, and an old
+	// link makes it fall back to inferring that from the hello's nonce instead.
 	newLink := !w.HasSession()
 	e.setupCovers(dir)
 	e.coversWithLink = newLink && e.covers != nil
@@ -466,7 +473,6 @@ func (e *Engine) setup(now time.Time, dir string) {
 	}
 	e.clearLogged("session")
 	e.dir, e.w = dir, w
-	e.repairing = false
 }
 
 // setupCovers makes the cover store for the link directory dir. A failure

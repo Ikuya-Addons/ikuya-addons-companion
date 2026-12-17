@@ -233,17 +233,67 @@ func reloadHint(newFiles bool) string {
 	return hintReload
 }
 
-// addonInstallHint is the plain-words reason an addon install failed.
-func addonInstallHint(err error) string {
+// installHints are the plain-words reasons an addon install failed, one per
+// kind of failure. A part with no notOurs sentence reports that failure as any
+// other.
+type installHints struct {
+	dev, notOurs, staging, badArchive, failed string
+}
+
+// forError is the sentence for the failure err.
+func (h installHints) forError(err error) string {
 	switch {
 	case errors.Is(err, addon.ErrDevInstall):
-		return hintDev
+		return h.dev
+	case errors.Is(err, addon.ErrNotOurs) && h.notOurs != "":
+		return h.notOurs
 	case errors.Is(err, addon.ErrStagingInTheWay):
-		return hintAddonStaging
+		return h.staging
 	case errors.Is(err, addon.ErrBadArchive):
-		return hintAddonBadArchive
+		return h.badArchive
 	}
-	return hintAddonFailed
+	return h.failed
+}
+
+var (
+	addonHints = installHints{dev: hintDev, staging: hintAddonStaging, badArchive: hintAddonBadArchive, failed: hintAddonFailed}
+	fullHints  = installHints{dev: hintFullDev, notOurs: hintFullNotOurs, staging: hintFullStaging, badArchive: hintFullBadArchive, failed: hintFullFailed}
+)
+
+// downloadAndInstall is the part of an addon job both addons share: a temporary
+// folder, the download of the archive called name, and then install, which puts
+// the files in place and records the outcome on the row. fetchHint and tmpHint
+// are what the row says when the download or the folder fails. It reports
+// whether the install worked.
+func (a *App) downloadAndInstall(ctx context.Context, p part, rel update.Release, name, fetchHint, tmpHint string, install func(zip string) bool) bool {
+	tmp, err := a.d.TempDir()
+	if err != nil {
+		a.failPart(p, tmpHint, err)
+		return false
+	}
+	defer func() { _ = a.d.RemoveAll(tmp) }()
+	zip, err := a.d.FetchAsset(ctx, rel, name, tmp, a.partProgress(p))
+	a.trim()
+	if err != nil {
+		a.failPart(p, fetchHint, err)
+		return false
+	}
+	a.setJobState(p, jobInstalling)
+	return install(zip)
+}
+
+// installAddon installs the archive into dir and records the outcome on the
+// addon's row. It reports whether the install worked.
+func (a *App) installAddon(dir, zip string) bool {
+	res, err := a.d.Install(zip, dir)
+	if err != nil {
+		a.failPart(partAddon, addonHints.forError(err), err)
+		return false
+	}
+	a.d.Log("addon %s installed", res.Version)
+	a.refresh()
+	a.finishInstall(partAddon, reloadHint(res.NewFiles))
+	return true
 }
 
 // runAddon downloads the WoWify addon archive of the release and installs it.
@@ -279,28 +329,9 @@ func (a *App) runAddon(ctx context.Context) bool {
 		a.finishPart(partAddon, "")
 		return true
 	}
-	tmp, err := a.d.TempDir()
-	if err != nil {
-		a.failPart(partAddon, hintAddonFailed, err)
-		return false
-	}
-	defer func() { _ = a.d.RemoveAll(tmp) }()
-	zip, err := a.d.FetchAsset(ctx, rel, name, tmp, a.partProgress(partAddon))
-	a.trim()
-	if err != nil {
-		a.failPart(partAddon, hintAddonFetch, err)
-		return false
-	}
-	a.setJobState(partAddon, jobInstalling)
-	res, err := a.d.Install(zip, dir)
-	if err != nil {
-		a.failPart(partAddon, addonInstallHint(err), err)
-		return false
-	}
-	a.d.Log("addon %s installed", res.Version)
-	a.refresh()
-	a.finishInstall(partAddon, reloadHint(res.NewFiles))
-	return true
+	return a.downloadAndInstall(ctx, partAddon, rel, name, hintAddonFetch, hintAddonFailed, func(zip string) bool {
+		return a.installAddon(dir, zip)
+	})
 }
 
 // woWifyBehind is the reason the Full Player may not be installed against the
@@ -350,20 +381,9 @@ func (a *App) runFull(ctx context.Context) bool {
 		a.failPart(partFull, hintFullNoAsset, errors.New("the release has no Full Player archive"))
 		return false
 	}
-	tmp, err := a.d.TempDir()
-	if err != nil {
-		a.failPart(partFull, hintFullFailed, err)
-		return false
-	}
-	defer func() { _ = a.d.RemoveAll(tmp) }()
-	zip, err := a.d.FetchAsset(ctx, rel, name, tmp, a.partProgress(partFull))
-	a.trim()
-	if err != nil {
-		a.failPart(partFull, hintFullFetch, err)
-		return false
-	}
-	a.setJobState(partFull, jobInstalling)
-	return a.installFull(fdir, zip)
+	return a.downloadAndInstall(ctx, partFull, rel, name, hintFullFetch, hintFullFailed, func(zip string) bool {
+		return a.installFull(fdir, zip)
+	})
 }
 
 // saveFullPlayer records in the settings file whether the Full Player was

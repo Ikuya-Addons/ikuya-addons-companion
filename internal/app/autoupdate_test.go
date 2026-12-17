@@ -157,7 +157,7 @@ func TestAddonsDoNotWaitForMusicButTheCompanionDoes(t *testing.T) {
 
 func TestFailedAddonIsNotRetriedUntilANewerRelease(t *testing.T) {
 	f := autoFake()
-	f.fullAssetErr = errors.New("offline")
+	f.assetErr = errors.New("offline")
 	a, _ := newApp(t, f, config.Config{AutoUpdateAddon: true})
 	autoTicks(a, 2) // checks, tries once
 	if f.count("FetchAsset") != 1 || a.Snapshot().Parts.Addon.Job != "failed" {
@@ -252,7 +252,7 @@ func TestFullPlayerWaitsWhenTheWoWifyAddonIsBehind(t *testing.T) {
 	})
 	t.Run("addon job failed", func(t *testing.T) {
 		f := autoFake()
-		f.fullAssetErr = errors.New("offline")
+		f.assetErr = errors.New("offline")
 		a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
 		autoTicks(a, 6)
 		if f.count("FetchAsset") != 1 || f.count("InstallFull") != 0 {

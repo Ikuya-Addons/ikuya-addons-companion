@@ -2497,3 +2497,45 @@ func TestEngineRepairLogsOneLine(t *testing.T) {
 		t.Fatalf("a repair logged %q, want one line", added)
 	}
 }
+
+// The mark that a repair is under way ends with the attempt, whether or not
+// the folder could be written: a later first setup, here another link folder,
+// then logs its own first-start lines.
+func TestEngineFailedRepairEndsTheRepairMark(t *testing.T) {
+	r := newRigFresh(t)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	r.link(nonceA)
+	r.see(win1, helloPx(nonceA, r.token())) // the game has read the current files: no hint
+	if r.e.Status().ReloadNeeded {
+		t.Fatalf("setup: hint before anything was replaced: %+v", r.e.Status())
+	}
+	good := r.e.d.NewWriter
+	r.e.d.NewWriter = func(d string) *link.Writer {
+		// The parent of this folder does not exist, so EnsurePool refuses.
+		return link.NewWriter(filepath.Join(d, "missing", "linkdata"), 0, link.WithPool(testPool))
+	}
+	r.removeSession()
+	r.idle()
+	if n := r.logged("addon folder was replaced"); n != 1 {
+		t.Fatalf("setup: the repair was announced %d times", n)
+	}
+	if r.e.repairing {
+		t.Fatal("the repair mark outlived the failed attempt")
+	}
+	if st := r.e.Status(); st.ReloadNeeded {
+		t.Fatalf("a repair that wrote nothing raised the reload hint: %+v", st)
+	}
+	if r.exists(r.sessionPath()) {
+		t.Fatal("a failed repair left a session file")
+	}
+	// The game is set up somewhere else, which now works: a first setup says so.
+	other := filepath.Join(t.TempDir(), "WoWify", "linkdata")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.e.d.NewWriter = good
+	r.e.setup(r.now, other)
+	if n := r.logged("reload needed: created"); n != 1 {
+		t.Fatalf("the first setup elsewhere logged %d first-start lines: %q", n, r.logs)
+	}
+}

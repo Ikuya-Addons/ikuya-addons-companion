@@ -32,25 +32,11 @@ func (a *App) fullAvailable() bool {
 		d.RemoveFull != nil && d.FetchAsset != nil
 }
 
-// fullInstallHint is the plain-words reason an install failed.
-func fullInstallHint(err error) string {
-	switch {
-	case errors.Is(err, addon.ErrDevInstall):
-		return hintFullDev
-	case errors.Is(err, addon.ErrNotOurs):
-		return hintFullNotOurs
-	case errors.Is(err, addon.ErrStagingInTheWay):
-		return hintFullStaging
-	case errors.Is(err, addon.ErrBadArchive):
-		return hintFullBadArchive
-	}
-	return hintFullFailed
-}
-
 // disableFullPlayer removes the Full Player's folder and records that in the
 // settings file, which older companions still read. A folder that could not be
-// removed is still there, so the record stays as it was and the row says why. A development link or a folder that is not
-// WoWify's own is left, and the row says so.
+// removed is still there, so the record stays as it was and the row says why. A
+// development link or a folder that is not WoWify's own is left, and the row
+// says so.
 func (a *App) disableFullPlayer() {
 	hint, sentence, err := a.removeFullFolder()
 	a.refreshWith(false)
@@ -103,7 +89,7 @@ func (a *App) removeFullFolder() (hint, sentence string, err error) {
 func (a *App) installFull(dir, zip string) bool {
 	res, err := a.d.InstallFull(zip, dir)
 	if err != nil {
-		a.failPart(partFull, fullInstallHint(err), err)
+		a.failPart(partFull, fullHints.forError(err), err)
 		return false
 	}
 	a.d.Log("full player %s installed", res.Version)

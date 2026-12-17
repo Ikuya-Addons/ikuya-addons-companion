@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -269,7 +270,7 @@ func TestAddonJobFailureStaysOnItsRow(t *testing.T) {
 	f := newFake()
 	f.withAddonAsset()
 	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
-	f.fullAssetErr = errors.New(`get C:\secret\x`)
+	f.assetErr = errors.New(`get C:\secret\x`)
 	a := availableApp(t, f, config.Config{})
 	_ = a.Do("updatePart", raw("addon"))
 	a.wait()
@@ -301,7 +302,7 @@ func TestAddonJobFailureStaysOnItsRow(t *testing.T) {
 		t.Errorf("the companion update did not run: %s", f.order())
 	}
 
-	f.fullAssetErr = nil
+	f.assetErr = nil
 	if err := a.Do("updatePart", raw("addon")); err != nil {
 		t.Fatalf("no retry: %v", err)
 	}
@@ -324,7 +325,7 @@ func TestAddonJobFailuresAreInPlainWords(t *testing.T) {
 		set  func(*fake)
 		hint string
 	}{
-		{"download", func(f *fake) { f.fullAssetErr = errors.New(`get C:\secret\x: refused`) }, hintAddonFetch},
+		{"download", func(f *fake) { f.assetErr = errors.New(`get C:\secret\x: refused`) }, hintAddonFetch},
 		{"install", func(f *fake) { f.installErr = errors.New(`rename C:\secret\x: denied`) }, hintAddonFailed},
 		{"staging", func(f *fake) { f.installErr = addon.ErrStagingInTheWay }, hintAddonStaging},
 		{"archive", func(f *fake) { f.installErr = addon.ErrBadArchive }, hintAddonBadArchive},
@@ -475,7 +476,7 @@ func TestFullPlayerJobFailuresAreInPlainWords(t *testing.T) {
 		set  func(*fake)
 		hint string
 	}{
-		{"download", func(f *fake) { f.fullAssetErr = errors.New(`get C:\secret\x: refused`) }, hintFullFetch},
+		{"download", func(f *fake) { f.assetErr = errors.New(`get C:\secret\x: refused`) }, hintFullFetch},
 		{"install", func(f *fake) { f.fullInstallErr = errors.New(`rename C:\secret\x: denied`) }, hintFullFailed},
 		{"staging", func(f *fake) { f.fullInstallErr = addon.ErrStagingInTheWay }, hintFullStaging},
 		{"archive", func(f *fake) { f.fullInstallErr = addon.ErrBadArchive }, hintFullBadArchive},
@@ -870,5 +871,176 @@ func TestAPanickingPartJobDoesNotDelayTheNextCheck(t *testing.T) {
 				t.Errorf("rows = %+v", row)
 			}
 		})
+	}
+}
+
+// The jobs look at the folders and the release once more when they run, so the
+// answer can differ from the one the click was given. Each refusal inside a job
+// fails its own row, in plain words, before anything is downloaded.
+func TestAddonJobRefusesInsideTheJob(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		set   func(*fake, *App)
+		known bool // a release is known before the job runs
+		hint  string
+	}{
+		{"no game folder", func(f *fake, _ *App) { f.rootOK = false }, true, hintChooseGame},
+		{"development install", func(f *fake, _ *App) { f.addonState = addon.State{Installed: true, Dev: true} }, true, hintDev},
+		{"release without an addon", func(_ *fake, a *App) {
+			a.mu.Lock()
+			a.upd.rel.Assets = nil
+			a.mu.Unlock()
+		}, true, hintNoAddonAsset},
+		{"release cannot be looked up", func(f *fake, _ *App) { f.latestErr = errors.New("offline") }, false, hintLookupFailed},
+		{"no updates in this build", func(f *fake, _ *App) { f.latestErr = update.ErrNotConfigured }, false, hintNoUpdates},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.withAddonAsset()
+			f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+			var a *App
+			if tc.known {
+				a = availableApp(t, f, config.Config{})
+			} else {
+				a, _ = newApp(t, f, config.Config{})
+			}
+			f.reset()
+			tc.set(f, a)
+			if a.runAddon(context.Background()) {
+				t.Error("the job reported success")
+			}
+			row := a.Snapshot().Parts.Addon
+			if row.Job != "failed" || row.Note != tc.hint {
+				t.Errorf("addon row = %+v, want a failure saying %q", row, tc.hint)
+			}
+			for _, name := range []string{"FetchAsset", "Install", "Fetch", "Swap"} {
+				if f.count(name) != 0 {
+					t.Errorf("%s was called: %s", name, f.order())
+				}
+			}
+		})
+	}
+}
+
+func TestFullPlayerJobRefusesInsideTheJob(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		set   func(*fake, *App)
+		known bool
+		hint  string
+	}{
+		{"no game folder", func(f *fake, _ *App) { f.rootOK = false }, true, hintChooseGame},
+		{"WoWify is a development install", func(f *fake, _ *App) { f.addonState = addon.State{Installed: true, Dev: true, Version: "2.0.0"} }, true, hintFullDev},
+		{"Full Player is a development install", func(f *fake, _ *App) { f.fullState = addon.State{Installed: true, Dev: true} }, true, hintFullDev},
+		{"WoWify fell behind the release", func(f *fake, _ *App) { f.addonState = addon.State{Installed: true, Version: "1.0.0"} }, true, hintWoWifyFirst},
+		{"WoWify is newer than the release", func(f *fake, _ *App) { f.addonState = addon.State{Installed: true, Version: "3.0.0"} }, true, hintWoWifyNewer},
+		{"release without a Full Player", func(_ *fake, a *App) {
+			a.mu.Lock()
+			a.upd.rel.Assets = nil
+			a.mu.Unlock()
+		}, true, hintFullNoAsset},
+		{"release cannot be looked up", func(f *fake, _ *App) { f.latestErr = errors.New("offline") }, false, hintLookupFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.bothArchives()
+			f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+			f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+			var a *App
+			if tc.known {
+				a = availableApp(t, f, config.Config{})
+			} else {
+				a, _ = newApp(t, f, config.Config{})
+			}
+			f.reset()
+			tc.set(f, a)
+			if a.runFull(context.Background()) {
+				t.Error("the job reported success")
+			}
+			row := a.Snapshot().Parts.Full
+			if row.Job != "failed" || row.Note != tc.hint {
+				t.Errorf("full row = %+v, want a failure saying %q", row, tc.hint)
+			}
+			for _, name := range []string{"FetchAsset", "InstallFull", "Install", "Fetch", "Swap"} {
+				if f.count(name) != 0 {
+					t.Errorf("%s was called: %s", name, f.order())
+				}
+			}
+		})
+	}
+}
+
+func TestCompanionJobRefusesInsideTheJob(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*fake, *App)
+		job  string
+		note string
+	}{
+		{"no release is known", func(_ *fake, a *App) {
+			a.mu.Lock()
+			a.upd.rel = nil
+			a.mu.Unlock()
+		}, "failed", "No release is known."},
+		{"its folder cannot be written", func(f *fake, _ *App) { f.writableErr = update.ErrNotWritable }, "notWritable", errText(update.ErrNotWritable)},
+		{"the check of its folder fails", func(f *fake, _ *App) { f.writableErr = errors.New("no such drive") }, "failed", "No such drive."},
+		{"no temporary folder", func(f *fake, _ *App) { f.tempErr = errors.New("disk full") }, "failed", "Disk full."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			a := availableApp(t, f, config.Config{})
+			f.reset()
+			tc.set(f, a)
+			if a.runCompanion(context.Background()) {
+				t.Error("the job reported success")
+			}
+			row := a.Snapshot().Parts.Companion
+			if row.Job != tc.job || row.Note != tc.note {
+				t.Errorf("companion row = %+v, want job %q note %q", row, tc.job, tc.note)
+			}
+			for _, name := range []string{"Fetch", "Swap", "Quit"} {
+				if f.count(name) != 0 {
+					t.Errorf("%s was called: %s", name, f.order())
+				}
+			}
+			if f.count("Install") != 0 || f.count("InstallFull") != 0 {
+				t.Errorf("an addon was touched: %s", f.order())
+			}
+		})
+	}
+}
+
+// A release whose addon version is empty (no archive named like an addon, or
+// several) has no addon: both addon rows say so, and no job downloads anything,
+// whatever is installed. The Full Player's version rule does not apply to it.
+func TestAReleaseWithoutAnAddonVersionOffersNoAddonWork(t *testing.T) {
+	f := newFake()
+	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	f.latest.AddonVersion = ""
+	f.latest.Assets = map[string]string{"WoWify-2.0.0.zip": "https://example.test/a.zip", "WoWify_FullPlayer-2.0.0.zip": "https://example.test/f.zip"}
+	a := checkedApp(t, f, config.Config{}, nil)
+	f.reset()
+	s := a.Snapshot()
+	if s.Parts.Addon.Status != "unavailable" || s.Parts.Addon.Action != "" || s.Parts.Addon.Note != hintNoAddonAsset {
+		t.Errorf("addon row = %+v", s.Parts.Addon)
+	}
+	if s.Parts.Full.Status != "unavailable" || s.Parts.Full.Action != "" || s.Parts.Full.Note != hintFullNoAsset {
+		t.Errorf("full row = %+v", s.Parts.Full)
+	}
+	if reason := woWifyBehind(addon.State{Installed: true, Version: "1.0.0"}, ""); reason != "" {
+		t.Errorf("the version rule applied to a release without an addon: %q", reason)
+	}
+	if got := s.Update.AllParts; len(got) != 0 {
+		t.Errorf("AllParts = %v", got)
+	}
+	for _, p := range []string{"addon", "full"} {
+		if err := a.Do("updatePart", raw(p)); err == nil {
+			t.Errorf("%s: the click was accepted", p)
+		}
+	}
+	a.wait()
+	if got := f.order(); got != "" {
+		t.Errorf("a dependency was called: %s", got)
 	}
 }

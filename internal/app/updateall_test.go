@@ -46,7 +46,7 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 		f := autoFake()
 		a := allApp(t, f)
 		f.mu.Lock()
-		f.fullAssetErr = errors.New("offline")
+		f.assetErr = errors.New("offline")
 		f.mu.Unlock()
 		if err := a.Do("updateAll", nil); err != nil {
 			t.Fatal(err)
@@ -162,10 +162,14 @@ func TestUpdateAllPanicInOneStepFailsOnlyThatStep(t *testing.T) {
 		f.mu.Lock()
 		f.assetPanic = false
 		f.mu.Unlock()
-		if err := a.Do("updatePart", raw("full")); err != nil && err.Error() == errAlreadyBusy {
-			t.Errorf("the gate stayed closed after the panic: %v", err)
+		// The gate is open again: the addon's own retry is accepted, and runs.
+		if err := a.Do("updatePart", raw("addon")); err != nil {
+			t.Errorf("the retry after the panic: %v", err)
 		}
 		a.wait()
+		if f.count("Install") != 1 {
+			t.Errorf("the retry did not install: %s", f.order())
+		}
 	})
 	t.Run("companion", func(t *testing.T) {
 		f := autoFake()
@@ -185,10 +189,16 @@ func TestUpdateAllPanicInOneStepFailsOnlyThatStep(t *testing.T) {
 			t.Errorf("the finished steps changed: %+v / %+v", s.Parts.Addon, s.Parts.Full)
 		}
 		// The gate is open again: the next click is not refused as busy.
-		if err := a.Do("updatePart", raw("companion")); err != nil && err.Error() == errAlreadyBusy {
-			t.Errorf("the gate stayed closed after the panic: %v", err)
+		f.mu.Lock()
+		f.fetchPanic = false
+		f.mu.Unlock()
+		if err := a.Do("updatePart", raw("companion")); err != nil {
+			t.Errorf("the retry after the panic: %v", err)
 		}
 		a.wait()
+		if f.quits != 1 {
+			t.Errorf("the retry did not finish: %s", f.order())
+		}
 	})
 }
 
@@ -611,5 +621,35 @@ func TestUpdateAllQuestionClosesWhenNothingIsLeftToUpdate(t *testing.T) {
 	}
 	if got := f.order(); got != "" {
 		t.Errorf("a dependency was called: %s", got)
+	}
+}
+
+// Whichever step panics, no row is left showing work in progress.
+func TestUpdateAllPanicLeavesNoRowWorking(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*fake)
+	}{
+		{"addon", func(f *fake) { f.assetPanic = true }},
+		{"companion", func(f *fake) { f.fetchPanic = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := autoFake()
+			a := allApp(t, f)
+			tc.set(f)
+			if err := a.Do("updateAll", nil); err != nil {
+				t.Fatal(err)
+			}
+			a.wait()
+			s := a.Snapshot()
+			for _, row := range []PartView{s.Parts.Companion, s.Parts.Addon, s.Parts.Full} {
+				if row.Job == "downloading" || row.Job == "installing" {
+					t.Errorf("row %s still working: %+v", row.ID, row)
+				}
+			}
+			if s.Update.State == "downloading" || s.Update.State == "installing" {
+				t.Errorf("update state = %s", s.Update.State)
+			}
+		})
 	}
 }

@@ -667,3 +667,43 @@ func TestRefusalsStartWithACapital(t *testing.T) {
 	a.busy = false
 	a.mu.Unlock()
 }
+
+// Finishing setup by hand needs the choice saved: when it cannot be, the player
+// is told and stays on the setup page.
+func TestInstallAddonMyselfReportsASaveError(t *testing.T) {
+	f := newFake()
+	d := f.deps(t, config.Config{})
+	d.Store = config.NewStore(t.TempDir(), config.Config{}) // a folder is not a settings file
+	a := New(d)
+	if err := a.Do("installAddonMyself", nil); err == nil {
+		t.Fatal("a failed save was not reported")
+	}
+	if s := a.Snapshot(); s.SetupDone || s.Page != "setup" {
+		t.Errorf("setupDone %v page %q", s.SetupDone, s.Page)
+	}
+}
+
+// A Yes that arrives while a job runs is refused as busy, and the job goes on.
+func TestConfirmUpdateWhileAJobRunsIsRefused(t *testing.T) {
+	f := newFake()
+	a := availableApp(t, f, config.Config{})
+	f.status = engine.Status{Phase: engine.Linked}
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !a.Snapshot().Update.NeedsConfirm {
+		t.Fatal("setup: no question")
+	}
+	a.mu.Lock()
+	a.busy = true // a job of another kind holds the gate
+	a.mu.Unlock()
+	if err := a.Do("confirmUpdate", nil); err == nil || err.Error() != errAlreadyBusy {
+		t.Errorf("err = %v", err)
+	}
+	if f.count("Fetch") != 0 || f.count("Swap") != 0 {
+		t.Errorf("the update started: %s", f.order())
+	}
+	a.mu.Lock()
+	a.busy = false
+	a.mu.Unlock()
+}

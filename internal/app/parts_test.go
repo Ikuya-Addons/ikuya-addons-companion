@@ -92,6 +92,7 @@ func TestPartsFullPlayerRow(t *testing.T) {
 		{name: "installed older", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0"}, wantInstalled: true, wantStatus: "available", wantAction: "update", wantRemove: true},
 		{name: "installed current", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0"}, wantInstalled: true, wantStatus: "upToDate", wantRemove: true},
 		{name: "installed unreadable version", rootOK: true, state: addon.State{Installed: true, Version: "abc"}, wantInstalled: true, wantStatus: "unknown", wantRemove: true},
+		{name: "installed, newer than the release", rootOK: true, state: addon.State{Installed: true, Version: "3.0.0"}, wantInstalled: true, wantStatus: "upToDate", wantRemove: true},
 		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0", Dev: true}, wantInstalled: true, wantStatus: "dev", wantNote: "Development install. WoWify will not change the Full Player"},
 		{name: "not available in this build", rootOK: true, noFullPlayer: true, wantStatus: "unavailable", wantNote: "The Full Player is not available in this build"},
 		{name: "no game folder", rootOK: false, wantStatus: "unavailable", wantNote: "Choose the game folder first"},
@@ -199,13 +200,15 @@ func TestPartsCompanionRow(t *testing.T) {
 		f := newFake()
 		f.fetchGate = make(chan struct{})
 		f.fetchProg = [][2]int64{{5, 10}}
+		f.progressed = make(chan struct{}, 1)
 		a := availableApp(t, f, config.Config{})
 		if err := a.Do("startUpdate", nil); err != nil {
 			t.Fatal(err)
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for a.Snapshot().Parts.Companion.Done != 5 && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond) // the progress callback runs on the update's worker
+		select {
+		case <-f.progressed: // the worker has reported its progress
+		case <-time.After(5 * time.Second):
+			t.Fatal("the download never reported progress")
 		}
 		got := a.Snapshot().Parts.Companion
 		close(f.fetchGate)
@@ -303,15 +306,23 @@ func TestRefreshReadsTheFullPlayerFolderWithoutAnySwitch(t *testing.T) {
 	}
 }
 
-func TestRunOrderPutsTheAddonsBeforeTheCompanion(t *testing.T) {
-	want := []part{partAddon, partFull, partCompanion}
-	if len(runOrder) != len(want) {
-		t.Fatalf("runOrder = %v", runOrder)
-	}
-	for i, p := range want {
-		if runOrder[i] != p {
-			t.Errorf("runOrder = %v, want %v", runOrder, want)
+// With every switch on and every part behind, the automatic updates come one
+// per tick: the addon, then the Full Player, then the companion. Reordering the
+// run changes what each tick does.
+func TestAutomaticUpdatesTakeTheAddonThenTheFullPlayerThenTheCompanion(t *testing.T) {
+	f := autoFake()
+	a := availableApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+	f.reset()
+	for i, want := range []string{
+		"FetchAsset,Install,RemoveAll",
+		"FetchAsset,InstallFull,RemoveAll",
+		"Writable,Fetch,Swap,RemoveAll,Quit",
+	} {
+		autoTicks(a, 1)
+		if got := f.order(); got != want {
+			t.Fatalf("tick %d did %s, want %s", i+1, got, want)
 		}
+		f.reset()
 	}
 }
 
@@ -447,4 +458,42 @@ func TestFullPlayerRemoveIsGreyedWhileAJobOrACheckRuns(t *testing.T) {
 			t.Errorf("row = %+v", row)
 		}
 	})
+}
+
+func TestPartsFullPlayerBlockedByADevelopmentWoWify(t *testing.T) {
+	f := newFake()
+	f.bothArchives()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0", Dev: true}
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	a := checkedApp(t, f, config.Config{}, nil)
+	got := a.Snapshot().Parts.Full
+	if got.Status != "dev" || got.Action != "" || got.Note != hintFullDev || got.CanRemove {
+		t.Errorf("full row = %+v", got)
+	}
+}
+
+func TestPartsFullPlayerInstalledWithNoReleaseKnown(t *testing.T) {
+	f := newFake()
+	f.latestErr = errors.New("offline")
+	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
+	a := checkedApp(t, f, config.Config{}, nil)
+	got := a.Snapshot().Parts.Full
+	if got.Status != "unknown" || got.Action != "" || !got.CanRemove || got.Version != "1.0.0" {
+		t.Errorf("full row = %+v", got)
+	}
+}
+
+// A failed update of the companion leaves its sentence on the companion's row.
+func TestPartsFailedCompanionUpdateKeepsItsNote(t *testing.T) {
+	f := newFake()
+	f.fetchErr = errors.New("the download did not finish")
+	a := availableApp(t, f, config.Config{})
+	if err := a.Do("startUpdate", nil); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	got := a.Snapshot().Parts.Companion
+	if got.Job != "failed" || got.Note != "The download did not finish." || got.Action != "update" {
+		t.Errorf("companion row = %+v", got)
+	}
 }
