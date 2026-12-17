@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
@@ -156,5 +157,26 @@ func TestAnArtistsAlbumsAddToTheKnownCoversAndStayBounded(t *testing.T) {
 	r.feed.mu.Unlock()
 	if n != maxKnownImages || oldest != "" || newest == "" {
 		t.Fatalf("known covers: %d, oldest %q, newest %q", n, oldest, newest)
+	}
+}
+
+func TestRecentTracksCarryIt(t *testing.T) {
+	r := newRig(t, rigOpts{follow: FollowAny})
+	r.library()
+	played := func(it map[string]any) map[string]any { return map[string]any{"track": it, "played_at": "x"} }
+	body := mustJSON(map[string]any{"items": []any{played(songOn(tid1, "A", "IMGBASE/img/alb1.png")), played(songOn(tid2, "B"))}})
+	r.set("GET /me/player/recently-played", 200, strings.ReplaceAll(body, "IMGBASE", r.api.srv.URL))
+	r.start()
+	r.healthy()
+	rep, err := r.feed.Ask("tracks", map[string]any{"uri": recentURI, "offset": 0}, time.Second)
+	if err != nil || rep.Err != nil || rep.Tracks == nil || len(rep.Tracks.Rows) != 2 {
+		t.Fatalf("tracks: %+v, %v", rep, err)
+	}
+	rows := rep.Tracks.Rows
+	if rows[0].CoverKey != art.CoverKey(r.api.srv.URL+"/img/alb1.png") || rows[1].CoverKey != "" {
+		t.Fatalf("rows: %+v", rows)
+	}
+	if rep, _ := r.feed.Ask("cover", map[string]any{"uri": "spotify:track:" + tid1}, time.Second); rep.Err != nil || len(rep.Image) == 0 {
+		t.Fatalf("cover of a recent song: %+v", rep)
 	}
 }

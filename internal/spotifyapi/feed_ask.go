@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/protocol"
 	"github.com/wowify/wowify/companion/internal/spicetify"
@@ -391,19 +392,39 @@ func (f *Feed) askTracks(ctx context.Context, arg any) spicetify.Reply {
 		return spicetify.Reply{Err: err}
 	}
 	out := &spicetify.TrackPage{Total: pg.Total, Offset: off}
+	var pics []songPic
 	for i := range pg.Items[:min(len(pg.Items), protocol.MaxListRows)] {
 		t := &pg.Items[i]
-		row := spicetify.TrackRow{Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(t)}
+		row := songRow(t, &pics)
 		if t.Placeholder {
 			// A row Spotify counts but has no song for: shown, not playable.
 			row.Title = "Unavailable"
 		}
 		out.Rows = append(out.Rows, row)
 	}
+	f.rememberSongImages(pics)
 	if f.isLikedURI(uri) {
 		f.noteLikedPage(off, out.Rows)
 	}
 	return spicetify.Reply{Tracks: out}
+}
+
+// songRow maps a track to the row the game lists. A song of the catalogue whose
+// album has a picture gets its identity as CoverKey, and the picture's address
+// is added to pics. An album's own track list carries no pictures, so its rows
+// have none.
+func songRow(t *Track, pics *[]songPic) spicetify.TrackRow {
+	row := spicetify.TrackRow{Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(t)}
+	if row.TrackID == "" {
+		return row
+	}
+	if pic := pickImage(t.Album.Images, art.CellSize); pic != "" {
+		// Here the identity comes from art; the page modes (extension and direct
+		// adapter) make theirs with FNV-1a, by design.
+		row.CoverKey = art.CoverKey(pic)
+		*pics = append(*pics, songPic{trackURIPrefix + row.TrackID, pic})
+	}
+	return row
 }
 
 // askRecentTracks answers for the Recent row: the list is one page, whose
@@ -418,10 +439,11 @@ func (f *Feed) askRecentTracks(ctx context.Context, off int) spicetify.Reply {
 	f.mu.Unlock()
 	off = min(max(off, 0), len(tracks))
 	out := &spicetify.TrackPage{Total: len(tracks), Offset: off}
+	var pics []songPic
 	for i := range tracks[off:min(len(tracks), off+protocol.MaxListRows)] {
-		t := &tracks[off+i]
-		out.Rows = append(out.Rows, spicetify.TrackRow{Title: t.Name, Artist: firstArtist(t.Artists), DurationMs: int64(t.DurationMs), TrackID: trackIDOf(t)})
+		out.Rows = append(out.Rows, songRow(&tracks[off+i], &pics))
 	}
+	f.rememberSongImages(pics)
 	return spicetify.Reply{Tracks: out}
 }
 
@@ -473,7 +495,14 @@ func (f *Feed) askArtist(ctx context.Context, arg any) spicetify.Reply {
 }
 
 func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
-	pic := f.imageOf(strOf(argMap(arg), "uri"))
+	uri := strOf(argMap(arg), "uri")
+	pic := ""
+	if strings.HasPrefix(uri, trackURIPrefix) {
+		pic = f.songImage(uri)
+	}
+	if pic == "" {
+		pic = f.imageOf(uri)
+	}
 	if pic == "" {
 		return spicetify.Reply{Err: errors.New("spotify: no picture is known for this row")}
 	}

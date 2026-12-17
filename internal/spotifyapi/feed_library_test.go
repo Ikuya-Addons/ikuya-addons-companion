@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/art"
 	"github.com/wowify/wowify/companion/internal/protocol"
 )
 
@@ -227,7 +228,7 @@ func TestLibraryRefreshWithUnchangedDataChangesNothing(t *testing.T) {
 	r.healthy()
 	l1 := r.index()
 	rows := slices.Clone(r.feed.lib)
-	if len(rows) != 4 || rows[1].CoverKey == "" || rows[1].CoverKey != coverKey(r.api.srv.URL+"/img/pl-small.png") {
+	if len(rows) != 4 || rows[1].CoverKey == "" || rows[1].CoverKey != art.CoverKey(r.api.srv.URL+"/img/pl-small.png") {
 		t.Fatalf("rows: %+v", rows)
 	}
 	for range 400 {

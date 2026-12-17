@@ -93,6 +93,8 @@ type Feed struct {
 	libImages    map[string]string // address -> picture, of the library rows
 	findImages   map[string]string // address -> picture, of the last search and the artist pages since
 	findOrder    []string          // the addresses in findImages, oldest first
+	songImages   map[string]string // song address -> its album picture, of the songs listed last (at most maxKnownImages)
+	songOrder    []string          // the addresses in songImages, oldest first
 	recentTracks []Track           // the last good read of the recently played songs
 	hasRecent    bool
 	recentShown  []Track        // the songs of the Recent page the game was last given

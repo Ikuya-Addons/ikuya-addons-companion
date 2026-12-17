@@ -2,9 +2,8 @@ package spotifyapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,13 +44,6 @@ func pickImage(imgs []Image, minWidth int) string {
 	return first
 }
 
-// coverKey is the identity of a picture: the first 12 hex digits of the
-// SHA-256 of its address.
-func coverKey(rawURL string) string {
-	sum := sha256.Sum256([]byte(rawURL))
-	return hex.EncodeToString(sum[:6])
-}
-
 func firstArtist(as []Artist) string {
 	if len(as) == 0 {
 		return ""
@@ -67,7 +59,7 @@ func (f *Feed) libraryRows() ([]spicetify.Row, map[string]string, error) {
 	imgs := map[string]string{}
 	add := func(r spicetify.Row, pic string) {
 		if pic != "" {
-			r.Art, r.CoverKey = true, coverKey(pic)
+			r.Art, r.CoverKey = true, art.CoverKey(pic)
 			imgs[r.URI] = pic
 		}
 		rows = append(rows, r)
@@ -179,7 +171,7 @@ func (f *Feed) searchRows(r SearchResults) []spicetify.Row {
 	var order []string
 	add := func(row spicetify.Row, pic string) {
 		if _, dup := imgs[row.URI]; pic != "" && !dup && len(imgs) < maxKnownImages {
-			row.Art, row.CoverKey = true, coverKey(pic)
+			row.Art, row.CoverKey = true, art.CoverKey(pic)
 			imgs[row.URI] = pic
 			order = append(order, row.URI)
 		}
@@ -213,7 +205,7 @@ func (f *Feed) albumRows(albums []Album, kind byte) []spicetify.Row {
 	for _, a := range albums {
 		row := spicetify.Row{Kind: kind, Name: a.Name, Sub: firstArtist(a.Artists), URI: a.URI}
 		if pic := pickImage(a.Images, art.CellSize); pic != "" {
-			row.Art, row.CoverKey = true, coverKey(pic)
+			row.Art, row.CoverKey = true, art.CoverKey(pic)
 			if _, dup := pics[row.URI]; !dup {
 				order = append(order, row.URI)
 			}
@@ -249,6 +241,43 @@ func (f *Feed) imageOf(uri string) string {
 		return u
 	}
 	return f.findImages[uri]
+}
+
+// songPic is a song's address and the address of its album's picture.
+type songPic struct{ uri, pic string }
+
+// rememberSongImages keeps the picture addresses of songs just listed, so that
+// a later ask for a song's cover can be answered. At most maxKnownImages are
+// kept; a song met again counts as new, and the oldest are forgotten first.
+func (f *Feed) rememberSongImages(pics []songPic) {
+	if len(pics) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.songImages == nil {
+		f.songImages = make(map[string]string, len(pics))
+	}
+	for _, p := range pics {
+		if _, known := f.songImages[p.uri]; known {
+			f.songOrder = slices.DeleteFunc(f.songOrder, func(u string) bool { return u == p.uri })
+		}
+		f.songImages[p.uri] = p.pic
+		f.songOrder = append(f.songOrder, p.uri)
+		if over := len(f.songOrder) - maxKnownImages; over > 0 {
+			for _, u := range f.songOrder[:over] {
+				delete(f.songImages, u)
+			}
+			f.songOrder = f.songOrder[over:]
+		}
+	}
+}
+
+// songImage is the album picture remembered for a song's address.
+func (f *Feed) songImage(uri string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.songImages[uri]
 }
 
 // recentRow is the Recent row. It has no picture of its own, and its count is
