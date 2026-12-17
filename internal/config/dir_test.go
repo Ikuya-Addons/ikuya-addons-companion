@@ -114,6 +114,20 @@ func TestChooseDir(t *testing.T) {
 	}
 }
 
+// Attempts of zero or less count as one: the rename is tried once and the
+// failure is reported, with no panic.
+func TestChooseDirWithNoAttemptsTriesOnce(t *testing.T) {
+	for _, attempts := range []int{0, -3} {
+		base := t.TempDir()
+		mkdir(t, filepath.Join(base, "WoWify"), "config.json")
+		calls := 0
+		dir, note := ChooseDir(base, func(string, string) error { calls++; return errors.New("busy") }, attempts, 0, func(time.Duration) {})
+		if calls != 1 || dir != filepath.Join(base, "WoWify") || !strings.HasPrefix(note, "settings folder could not be moved") {
+			t.Errorf("attempts %d: calls = %d, dir = %q, note = %q", attempts, calls, dir, note)
+		}
+	}
+}
+
 func TestChooseDirEmptyBase(t *testing.T) {
 	if dir, note := ChooseDir("", func(string, string) error { t.Fatal("rename"); return nil }, 5, 0, func(time.Duration) {}); dir != "" || note != "" {
 		t.Errorf("dir=%q note=%q", dir, note)

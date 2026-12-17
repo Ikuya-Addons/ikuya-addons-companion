@@ -80,7 +80,7 @@ const (
 
 const (
 	hintNoAddonAsset   = "This release has no addon"
-	hintNoAddonRelease = "There is no addon release yet."
+	hintNoAddonRelease = "There is no addon release yet"
 	hintBusy           = "Another update is running"
 	// hintFullDev is the row's note while the Full Player's folder is a
 	// development copy: updates leave it alone and only WoWify is installed.
@@ -178,13 +178,12 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 		status, plan = partUnknown, partPlan{}
 		if rel != nil {
 			status, plan = compareInstalled(rel.AddonVersion, a.ast.Version)
-			// A Full Player of another version than WoWify (half an update, or a copy
-			// made by hand) is replaced by installing the release again, as long as the
-			// release is not older than the WoWify in place.
-			if plan.action == "" && a.fullMismatchLocked() {
-				if cmp, ok := addon.Compare(rel.AddonVersion, a.ast.Version); ok && cmp == 0 {
-					status, plan = partAvailable, partPlan{action: actionUpdate}
-				}
+			// The Full Player comes with the addon: one that is missing, or of another
+			// version than WoWify (half an update, or a copy made by hand), is put in
+			// place by installing the release again, as long as the release is the
+			// WoWify in place and is not known to carry none.
+			if plan.action == "" && a.fullWantedLocked(rel) {
+				status, plan = partAvailable, partPlan{action: actionUpdate}
 			}
 		}
 	}
@@ -194,11 +193,25 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 	return status, plan
 }
 
-// fullMismatchLocked reports whether an installed Full Player, that is not a
-// development copy, is of another version than the installed WoWify. a.mu is
-// held.
-func (a *App) fullMismatchLocked() bool {
-	return a.fullSt.Installed && !a.fullSt.Dev && a.fullSt.Version != a.ast.Version
+// fullOutOfStepLocked reports whether the Full Player folder is missing or, when
+// it is not a development copy, of another version than the installed WoWify.
+// a.mu is held.
+func (a *App) fullOutOfStepLocked() bool {
+	if !a.fullSt.Installed {
+		return true
+	}
+	return !a.fullSt.Dev && a.fullSt.Version != a.ast.Version
+}
+
+// fullWantedLocked reports whether installing rel again would put the Full Player
+// in step with WoWify: it is out of step, rel is the version of the WoWify in
+// place, and no install of rel has left the Full Player as it was. a.mu is held.
+func (a *App) fullWantedLocked(rel *update.Release) bool {
+	if !a.fullOutOfStepLocked() || a.upd.noFullFor == rel.AddonVersion {
+		return false
+	}
+	cmp, ok := addon.Compare(rel.AddonVersion, a.ast.Version)
+	return ok && cmp == 0
 }
 
 // compareInstalled judges an installed addon against the version a release

@@ -90,7 +90,7 @@ func ChooseDir(base string, rename func(from, to string) error, attempts int, de
 		return newDir, ""
 	}
 	var last error
-	for i := range attempts {
+	for i := range max(attempts, 1) {
 		if i > 0 {
 			sleep(delay)
 		}

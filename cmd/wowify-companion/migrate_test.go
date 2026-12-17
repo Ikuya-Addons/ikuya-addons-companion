@@ -20,6 +20,8 @@ func TestLogAutostartMigration(t *testing.T) {
 		{"renamed", autostart.Renamed, nil, []string{"main: autostart entry renamed to IkuyaAddonCompanion"}},
 		{"both existed", autostart.OldRemoved, nil, []string{"main: autostart entry renamed to IkuyaAddonCompanion"}},
 		{"failed", autostart.Unchanged, errors.New("denied"), []string{"main: autostart entry could not be renamed: denied"}},
+		{"written, the old one not deleted", autostart.Renamed, errors.New("denied"), []string{"main: autostart entry written as IkuyaAddonCompanion, but the old entry could not be deleted: denied"}},
+		{"already there, the old one not deleted", autostart.OldRemoved, errors.New("denied"), []string{"main: autostart entry written as IkuyaAddonCompanion, but the old entry could not be deleted: denied"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

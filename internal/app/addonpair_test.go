@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -67,6 +68,29 @@ func TestOldShapeSecondDownloadFailingInstallsNothing(t *testing.T) {
 	}
 }
 
+func TestOldShapeSecondDownloadCancelledInstallsNothing(t *testing.T) {
+	f := oldShapeFake()
+	a := availableApp(t, f, config.Config{})
+	f.reset()
+	f.mu.Lock()
+	f.assetErr = context.Canceled
+	f.assetErrAt = 2
+	f.mu.Unlock()
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if got, want := f.order(), "FetchAsset,FetchAsset,RemoveAll"; got != want {
+		t.Errorf("order = %s, want %s: nothing may be installed and the folder holding both files is removed", got, want)
+	}
+	if len(f.removed) != 1 {
+		t.Errorf("removed = %v", f.removed)
+	}
+	if row := a.Snapshot().Parts.Addon; row.Version != "1.0.0" {
+		t.Errorf("addon row = %+v", row)
+	}
+}
+
 func TestOnlyOneAddonRowAndNoWayToRemoveTheFullPlayer(t *testing.T) {
 	a := availableApp(t, oldShapeFake(), config.Config{})
 	if got := a.Snapshot().Update.AllParts; !reflect.DeepEqual(got, []string{"addon", "companion"}) {
@@ -89,14 +113,112 @@ func TestADevelopmentFullPlayerIsNotedAndLeftInPlace(t *testing.T) {
 	}
 }
 
-func TestAMissingFullPlayerAloneOffersNothing(t *testing.T) {
+// The Full Player comes with the addon: a player with an up-to-date WoWify and no
+// Full Player is offered it, in either shape of release.
+func TestAMissingFullPlayerIsOfferedAndInstalledWithTheAddon(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		old  bool
+	}{{"one archive", false}, {"two archives", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.withAddonAsset()
+			if tc.old {
+				f.withFullAsset()
+			}
+			f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+			f.fullState = addon.State{}
+			a := availableApp(t, f, config.Config{})
+			if row := a.Snapshot().Parts.Addon; row.Action != "update" {
+				t.Fatalf("addon row = %+v", row)
+			}
+			f.reset()
+			if err := a.Do("updatePart", raw("addon")); err != nil {
+				t.Fatal(err)
+			}
+			a.wait()
+			if f.count("Install") != 1 {
+				t.Fatalf("order = %s", f.order())
+			}
+			if row := a.Snapshot().Parts.Addon; row.Action != "" || row.Job != "" {
+				t.Errorf("addon row after = %+v", row)
+			}
+		})
+	}
+}
+
+// A Deps built without the Full Player's two functions reads its folder as absent
+// instead of panicking.
+func TestAppWithoutTheFullPlayerFunctionsDoesNotPanic(t *testing.T) {
+	f := newFake()
+	f.withAddonAsset()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	a := checkedApp(t, f, config.Config{}, func(d *Deps) {
+		d.FullPlayerDir, d.InspectFull = nil, nil
+	})
+	a.refresh()
+	_ = a.Snapshot()
+}
+
+func TestAMissingFullPlayerIsInstalledByTheAutomaticSwitch(t *testing.T) {
 	f := newFake()
 	f.withAddonAsset()
 	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
 	f.fullState = addon.State{}
+	a := checkedApp(t, f, config.Config{AutoUpdateAddon: true}, nil)
+	f.reset()
+	autoTicks(a, 4)
+	if f.count("Install") != 1 {
+		t.Errorf("order = %s", f.order())
+	}
+}
+
+func TestADevelopmentFullPlayerIsNotReplacedByTheOffer(t *testing.T) {
+	f := newFake()
+	f.withAddonAsset()
+	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+	f.fullState = addon.State{Installed: true, Version: "", Dev: true}
 	a := availableApp(t, f, config.Config{})
 	if row := a.Snapshot().Parts.Addon; row.Action != "" {
 		t.Errorf("addon row = %+v", row)
+	}
+}
+
+// When the release turns out to carry no Full Player (the install leaves the
+// folder as it was), nothing more is offered for that release and the job is not
+// counted as failed.
+func TestAReleaseWithoutAFullPlayerStopsBeingOfferedForIt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		full addon.State
+	}{
+		{"missing", addon.State{}},
+		{"another version", addon.State{Installed: true, Version: "1.0.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake()
+			f.withAddonAsset()
+			f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+			f.fullState = tc.full
+			f.installLeavesFull = true
+			a := availableApp(t, f, config.Config{})
+			if row := a.Snapshot().Parts.Addon; row.Action != "update" {
+				t.Fatalf("addon row = %+v", row)
+			}
+			if err := a.Do("updatePart", raw("addon")); err != nil {
+				t.Fatal(err)
+			}
+			a.wait()
+			row := a.Snapshot().Parts.Addon
+			if row.Action != "" || row.Job == "failed" {
+				t.Errorf("addon row after = %+v", row)
+			}
+			f.reset()
+			a.Tick()
+			if f.count("Install") != 0 {
+				t.Errorf("tried again: %s", f.order())
+			}
+		})
 	}
 }
 

@@ -191,7 +191,16 @@ func (a *App) finishInstall(p part, hint string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.finishPartLocked(p, hint, loads)
-	if rel := a.addonRelLocked(); rel != nil && a.planLocked(p).action != "" {
+	rel := a.addonRelLocked()
+	if rel == nil {
+		return
+	}
+	// WoWify is in place at the release's version but the Full Player is still out
+	// of step: this release carries none, so the offer for it ends here.
+	if a.ast.Installed && a.fullOutOfStepLocked() && a.fullWantedLocked(rel) {
+		a.upd.noFullFor = rel.AddonVersion
+	}
+	if a.planLocked(p).action != "" {
 		a.jobLocked(p).failedFor = rel.Version
 	}
 }

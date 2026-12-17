@@ -206,6 +206,17 @@ func TestSplitAddonRowOffersNothingUntilTheAddonReleaseIsKnown(t *testing.T) {
 	}
 }
 
+// The sentence is written out here, so a change of its words or punctuation is
+// noticed: it ends like the other short row notes, without a stop.
+func TestSplitNoAddonReleaseSentence(t *testing.T) {
+	f, src := splitFake()
+	src.err = update.ErrNoRelease
+	a := checkedApp(t, f, config.Config{}, withSource(f, src))
+	if got := a.Snapshot().Parts.Addon.Note; got != "There is no addon release yet" {
+		t.Errorf("note = %q", got)
+	}
+}
+
 func TestSplitFailedAddonLookupDoesNotBringTheNextCheckSooner(t *testing.T) {
 	// A check that fails only on the addons' side waits as long as one that fails on
 	// the companion's side does.

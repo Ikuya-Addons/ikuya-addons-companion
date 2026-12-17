@@ -9,6 +9,8 @@ import (
 // entry is worth: nothing when there was nothing to move.
 func logAutostartMigration(logf func(string, ...any), out autostart.Outcome, err error) {
 	switch {
+	case err != nil && out != autostart.Unchanged:
+		logf("main: autostart entry written as %s, but the old entry could not be deleted: %v", brand.Short, err)
 	case err != nil:
 		logf("main: autostart entry could not be renamed: %v", err)
 	case out != autostart.Unchanged:

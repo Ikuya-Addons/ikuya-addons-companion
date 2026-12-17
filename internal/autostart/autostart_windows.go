@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -20,28 +19,11 @@ var currentExe = os.Executable
 // Enabled reports whether the Run value exists and points at this executable.
 // A missing key or value is not an error; a value pointing elsewhere is off.
 func Enabled() (bool, error) {
-	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
-	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("autostart: open run key: %w", err)
-	}
-	defer k.Close()
-
-	got, _, err := k.GetStringValue(ValueName)
-	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("autostart: read %s: %w", ValueName, err)
-	}
-
 	exe, err := currentExe()
 	if err != nil {
 		return false, fmt.Errorf("autostart: locate executable: %w", err)
 	}
-	return strings.EqualFold(got, CommandLine(exe)), nil
+	return enabledOn(registryKey{}, exe)
 }
 
 // Set writes the Run value when on is true and deletes it when on is false.

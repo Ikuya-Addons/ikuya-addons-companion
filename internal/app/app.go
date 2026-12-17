@@ -289,7 +289,11 @@ type updateState struct {
 	split    bool
 	// addonErr says the last lookup of addonRel failed, so a row can tell why it
 	// knows no release.
-	addonErr     bool
+	addonErr bool
+	// noFullFor is the addon version of a release whose install left the Full
+	// Player as it was: that release carries none, so it is not offered again
+	// only to put the Full Player in place.
+	noFullFor    string
 	done, total  int64
 	err          string
 	needsConfirm bool
@@ -360,7 +364,7 @@ func (a *App) refreshWith(cli bool) {
 	}
 	var fdir string
 	var fst addon.State
-	if ok {
+	if ok && a.d.FullPlayerDir != nil && a.d.InspectFull != nil {
 		if d, err := a.d.FullPlayerDir(root); err == nil {
 			fdir = d
 			fst = a.d.InspectFull(d)

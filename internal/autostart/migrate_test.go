@@ -17,6 +17,8 @@ type fakeKey struct {
 	getErr  error
 	putErr  error
 	removed []string
+	// removeErr makes Remove of that name fail without removing it.
+	removeErr map[string]error
 }
 
 func newFakeKey(kv ...string) *fakeKey {
@@ -46,6 +48,9 @@ func (k *fakeKey) Put(name, data string, expand bool) error {
 
 func (k *fakeKey) Remove(name string) error {
 	k.removed = append(k.removed, name)
+	if err := k.removeErr[name]; err != nil {
+		return err
+	}
 	delete(k.values, name)
 	return nil
 }
@@ -138,6 +143,44 @@ func TestSetOnWritesTheNewValueAndDropsALeftoverOne(t *testing.T) {
 	}
 	if _, ok := k.values[LegacyValueName]; ok {
 		t.Error("the leftover old value is still there")
+	}
+}
+
+// Turning autostart off removes the old value even when removing the new one
+// failed, and still reports the failure.
+func TestSetOffRemovesTheOldValueEvenWhenTheNewOneStays(t *testing.T) {
+	k := newFakeKey(LegacyValueName, "stale", ValueName, "cmd")
+	k.removeErr = map[string]error{ValueName: errors.New("denied")}
+	if err := setOn(k, "", false); err == nil {
+		t.Fatal("the failure to remove the new value was swallowed")
+	}
+	if _, ok := k.values[LegacyValueName]; ok {
+		t.Error("the old value survived")
+	}
+}
+
+// The window never shows autostart off while Windows still starts the program: a
+// value of the old name that points at this program counts.
+func TestEnabledOnCountsTheOldValueToo(t *testing.T) {
+	const exe = `C:\Games\x.exe`
+	cmd := CommandLine(exe)
+	for _, c := range []struct {
+		name  string
+		start []string
+		want  bool
+	}{
+		{"new value", []string{ValueName, cmd}, true},
+		{"old value only (the move failed)", []string{LegacyValueName, cmd}, true},
+		{"old value only, another program", []string{LegacyValueName, `"C:\other.exe"`}, false},
+		{"new value elsewhere, old value here", []string{ValueName, `"C:\other.exe"`, LegacyValueName, cmd}, true},
+		{"none", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := enabledOn(newFakeKey(c.start...), exe)
+			if err != nil || got != c.want {
+				t.Errorf("enabledOn = %v, %v; want %v", got, err, c.want)
+			}
+		})
 	}
 }
 

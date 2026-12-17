@@ -56,7 +56,7 @@ func TestPartsAddonRow(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFake()
 			f.rootOK = tt.rootOK
-			f.addonState = tt.state
+			f.addonState, f.fullState = tt.state, tt.state
 			if !tt.noArchive {
 				f.withAddonAsset()
 			}
@@ -90,7 +90,8 @@ func TestPartsAddonRowWithTheFullPlayer(t *testing.T) {
 		{name: "Full Player behind", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "available", wantAction: "update"},
 		{name: "Full Player ahead", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "2.1.0"}, wantStatus: "available", wantAction: "update"},
 		{name: "Full Player unreadable", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true}, wantStatus: "available", wantAction: "update"},
-		{name: "Full Player missing is not offered on its own", wowify: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate"},
+		{name: "Full Player missing comes with the addon", wowify: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "available", wantAction: "update"},
+		{name: "Full Player missing, WoWify newer than the release", wowify: addon.State{Installed: true, Version: "3.0.0"}, wantStatus: "upToDate"},
 		{name: "both behind", wowify: addon.State{Installed: true, Version: "1.0.0"}, full: addon.State{Installed: true, Version: "1.0.0"}, wantStatus: "available", wantAction: "update"},
 		{name: "WoWify newer than the release is never replaced", wowify: addon.State{Installed: true, Version: "3.0.0"}, full: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate"},
 		{name: "Full Player a development copy is not a mismatch", wowify: addon.State{Installed: true, Version: "2.0.0"}, full: addon.State{Installed: true, Version: "0.0.0-dev", Dev: true}, wantStatus: "upToDate", wantNote: hintFullDev},

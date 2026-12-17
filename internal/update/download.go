@@ -239,11 +239,11 @@ func (it fetchItem) choose(sums map[string]string) fetchItem {
 func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Progress, sumsURL, sigURL string, items []fetchItem) (paths []string, err error) {
 	urls := []string{sumsURL, sigURL}
 	for _, it := range items {
-		for _, c := range append([]fetchItem{it}, it.alts...) {
-			if err := safeName(c.name); err != nil {
+		for _, cand := range append([]fetchItem{it}, it.alts...) {
+			if err := safeName(cand.name); err != nil {
 				return nil, err
 			}
-			urls = append(urls, c.url)
+			urls = append(urls, cand.url)
 		}
 	}
 	for _, u := range urls {

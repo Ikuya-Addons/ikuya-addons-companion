@@ -3,7 +3,9 @@
 package autostart
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/wowify/wowify/companion/internal/brand"
 )
@@ -69,15 +71,34 @@ func migrate(k runKey) (Outcome, error) {
 // setOn writes the value for exe when on is true and removes it when it is
 // false. Either way a leftover old value is removed too.
 func setOn(k runKey, exe string, on bool) error {
+	var first error
 	if on {
 		if err := k.Put(ValueName, CommandLine(exe), false); err != nil {
 			return fmt.Errorf("autostart: write %s: %w", ValueName, err)
 		}
 	} else if err := k.Remove(ValueName); err != nil {
-		return fmt.Errorf("autostart: delete %s: %w", ValueName, err)
+		// The old value is still removed: it would start the program on its own.
+		first = fmt.Errorf("autostart: delete %s: %w", ValueName, err)
 	}
 	if err := k.Remove(LegacyValueName); err != nil {
-		return fmt.Errorf("autostart: delete %s: %w", LegacyValueName, err)
+		return errors.Join(first, fmt.Errorf("autostart: delete %s: %w", LegacyValueName, err))
 	}
-	return nil
+	return first
+}
+
+// enabledOn reports whether Windows starts the program at exe with the player's
+// sign-in: the value under the current name or, when that move has not happened,
+// the one under the old name points at it. A value pointing elsewhere is off.
+func enabledOn(k runKey, exe string) (bool, error) {
+	want := CommandLine(exe)
+	for _, name := range []string{ValueName, LegacyValueName} {
+		got, _, found, err := k.Get(name)
+		if err != nil {
+			return false, fmt.Errorf("autostart: read %s: %w", name, err)
+		}
+		if found && strings.EqualFold(got, want) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

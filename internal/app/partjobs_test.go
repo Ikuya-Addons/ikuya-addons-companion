@@ -187,7 +187,10 @@ func TestAddonJobRefusals(t *testing.T) {
 	}{
 		{"no game folder", func(f *fake) { f.rootOK = false }, hintChooseGame},
 		{"development install", func(f *fake) { f.addonState = addon.State{Installed: true, Dev: true} }, hintDev},
-		{"already at the release", func(f *fake) { f.addonState = addon.State{Installed: true, Version: "2.0.0"} }, "There is nothing to install"},
+		{"already at the release", func(f *fake) {
+			f.addonState = addon.State{Installed: true, Version: "2.0.0"}
+			f.fullState = f.addonState
+		}, "There is nothing to install"},
 		{"release without an addon", func(f *fake) { f.latest.Assets = nil }, hintNoAddonAsset},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,7 +233,7 @@ func TestAddonJobLooksAtTheFolderAgainBeforeInstalling(t *testing.T) {
 			f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 			a := checkedApp(t, f, config.Config{}, nil)
 			f.mu.Lock()
-			f.addonState = tc.now
+			f.addonState, f.fullState = tc.now, tc.now
 			f.mu.Unlock()
 			f.reset()
 			if err := a.Do("updatePart", raw("addon")); err != nil {

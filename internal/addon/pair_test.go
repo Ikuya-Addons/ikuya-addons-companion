@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,9 +195,7 @@ func TestInstallAddonsRefusesBadArchivesAndTouchesNothing(t *testing.T) {
 	good := pairFiles("1.1.0", "1.1.0")
 	with := func(extra map[string]string) map[string]string {
 		m := map[string]string{}
-		for k, v := range good {
-			m[k] = v
-		}
+		maps.Copy(m, good)
 		for k, v := range extra {
 			if v == "<delete>" {
 				delete(m, k)
