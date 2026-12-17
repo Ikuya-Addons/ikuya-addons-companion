@@ -23,6 +23,9 @@ const recentURI = "spotify:collection:recently-played"
 // maxKnownImages bounds the address-to-picture memory of a search.
 const maxKnownImages = 200
 
+// maxKnownSongs bounds the song-to-album-picture memory: ten pages of songs.
+const maxKnownSongs = 400
+
 // pickImage chooses a picture: the smallest at least minWidth pixels wide when
 // sizes are given, else the first. "" when there is none.
 func pickImage(imgs []Image, minWidth int) string {
@@ -247,7 +250,7 @@ func (f *Feed) imageOf(uri string) string {
 type songPic struct{ uri, pic string }
 
 // rememberSongImages keeps the picture addresses of songs just listed, so that
-// a later ask for a song's cover can be answered. At most maxKnownImages are
+// a later ask for a song's cover can be answered. At most maxKnownSongs are
 // kept; a song met again counts as new, and the oldest are forgotten first.
 func (f *Feed) rememberSongImages(pics []songPic) {
 	if len(pics) == 0 {
@@ -264,7 +267,7 @@ func (f *Feed) rememberSongImages(pics []songPic) {
 		}
 		f.songImages[p.uri] = p.pic
 		f.songOrder = append(f.songOrder, p.uri)
-		if over := len(f.songOrder) - maxKnownImages; over > 0 {
+		if over := len(f.songOrder) - maxKnownSongs; over > 0 {
 			for _, u := range f.songOrder[:over] {
 				delete(f.songImages, u)
 			}

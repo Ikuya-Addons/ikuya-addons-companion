@@ -496,10 +496,7 @@ func (f *Feed) askArtist(ctx context.Context, arg any) spicetify.Reply {
 
 func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
 	uri := strOf(argMap(arg), "uri")
-	pic := ""
-	if strings.HasPrefix(uri, trackURIPrefix) {
-		pic = f.songImage(uri)
-	}
+	pic := f.songImage(uri)
 	if pic == "" {
 		pic = f.imageOf(uri)
 	}

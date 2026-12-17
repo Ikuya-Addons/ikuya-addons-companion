@@ -2,6 +2,8 @@ package spotifyapi
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -171,6 +173,34 @@ func songOn(id, title string, pics ...string) map[string]any {
 	return it
 }
 
+// sized is a picture address with its width in pixels.
+type sized struct {
+	url   string
+	width int
+}
+
+// songSized is a song of an album whose pictures are given with their sizes.
+func songSized(id, title string, pics ...sized) map[string]any {
+	it := item(id, title, "X")
+	imgs := []map[string]any{}
+	for _, p := range pics {
+		imgs = append(imgs, map[string]any{"url": p.url, "width": p.width, "height": p.width})
+	}
+	it["album"] = map[string]any{"name": "Album", "images": imgs}
+	return it
+}
+
+// webCalls counts the requests the fake server saw that are not picture downloads.
+func (r *rig) webCalls() int {
+	n := 0
+	for _, q := range r.api.requests() {
+		if !strings.HasPrefix(q.Path, "/img/") {
+			n++
+		}
+	}
+	return n
+}
+
 // playlistOf gives the rig's playlist the songs, one entry per row ("null" for
 // a row Spotify counts but has no song for), with IMGBASE read as the image host.
 func (r *rig) playlistOf(rows ...string) {
@@ -178,7 +208,7 @@ func (r *rig) playlistOf(rows ...string) {
 	for i, row := range rows {
 		items[i] = `{"item":` + row + `}`
 	}
-	body := `{"total":` + fmt.Sprint(len(rows)) + `,"next":null,"items":[` + strings.Join(items, ",") + `]}`
+	body := `{"total":` + strconv.Itoa(len(rows)) + `,"next":null,"items":[` + strings.Join(items, ",") + `]}`
 	r.set("GET /playlists/"+plID+"/items", 200, strings.ReplaceAll(body, "IMGBASE", r.api.srv.URL))
 }
 
@@ -203,9 +233,13 @@ func TestTracksCarryTheAlbumPictureIdentity(t *testing.T) {
 	)
 	r.start()
 	r.healthy()
+	before := r.webCalls()
 	rows := r.askTracksOf("spotify:playlist:" + plID)
 	if len(rows) != 4 {
 		t.Fatalf("rows: %+v", rows)
+	}
+	if n := r.webCalls() - before; n != 1 {
+		t.Errorf("listing the songs made %d Web API requests, want the one for the list", n)
 	}
 	want := art.CoverKey(r.api.srv.URL + "/img/alb1.png")
 	if len(want) != 12 || rows[0].CoverKey != want || rows[1].CoverKey != want {
@@ -235,7 +269,7 @@ func TestLikedSongsCarryTheAlbumPictureIdentity(t *testing.T) {
 	}
 }
 
-func TestTheSameImageInTwoSizesHasOneKey(t *testing.T) {
+func TestTwoSizesOfOneImageGiveOneKeyByIdentityAlone(t *testing.T) {
 	const tail = "0123456789abcdef01234567"
 	host := "https://i.scdn.co/image/"
 	r := newRig(t, rigOpts{follow: FollowAny})
@@ -267,6 +301,12 @@ func TestAskCoverForASongUsesItsAlbumPicture(t *testing.T) {
 	r.start()
 	r.healthy()
 	r.askTracksOf("spotify:playlist:" + plID)
+	before := r.webCalls()
+	defer func() {
+		if n := r.webCalls() - before; n != 0 {
+			t.Errorf("asking for covers made %d Web API requests", n)
+		}
+	}()
 	for i := 1; i <= 2; i++ {
 		rep, err := r.feed.Ask("cover", map[string]any{"uri": "spotify:track:" + tid1}, time.Second)
 		if err != nil || rep.Err != nil || len(rep.Image) == 0 {
@@ -295,20 +335,58 @@ func TestSongImagesAreBounded(t *testing.T) {
 	r.start()
 	r.healthy()
 	uri := func(i int) string { return fmt.Sprintf("spotify:track:%022d", i) }
+	pic := func(i int) songPic { return songPic{uri(i), fmt.Sprintf("%s/img/%d.png", r.api.srv.URL, i)} }
 	var many []songPic
-	for i := range maxKnownImages + 30 {
-		many = append(many, songPic{uri(i), fmt.Sprintf("%s/img/%d.png", r.api.srv.URL, i)})
+	for i := range maxKnownSongs + 30 {
+		many = append(many, pic(i))
 	}
 	r.feed.rememberSongImages(many)
-	// A song met again is not stored twice and counts as new.
-	r.feed.rememberSongImages(many[30:31])
+	// A song met again is not stored twice and counts as new: with one more
+	// song listed after it, the next oldest goes and it stays.
+	r.feed.rememberSongImages([]songPic{pic(30)})
+	r.feed.rememberSongImages([]songPic{pic(maxKnownSongs + 30)})
 	r.feed.mu.Lock()
 	n, order := len(r.feed.songImages), len(r.feed.songOrder)
 	_, oldest := r.feed.songImages[uri(0)]
-	_, kept := r.feed.songImages[uri(30)]
-	_, newest := r.feed.songImages[uri(maxKnownImages+29)]
+	_, next := r.feed.songImages[uri(31)]
+	_, renewed := r.feed.songImages[uri(30)]
+	_, newest := r.feed.songImages[uri(maxKnownSongs+30)]
 	r.feed.mu.Unlock()
-	if n != maxKnownImages || order != maxKnownImages || oldest || !kept || !newest {
-		t.Fatalf("known songs: %d (order %d), oldest kept %v, renewed kept %v, newest kept %v", n, order, oldest, kept, newest)
+	if n != maxKnownSongs || order != maxKnownSongs || oldest || next || !renewed || !newest {
+		t.Fatalf("known songs: %d (order %d), oldest kept %v, next oldest kept %v, renewed kept %v, newest kept %v", n, order, oldest, next, renewed, newest)
+	}
+}
+
+func TestASongFetchesTheSizeItsAlbumCoverFetches(t *testing.T) {
+	big, mid, small := "IMGBASE/img/big.png", "IMGBASE/img/mid.png", "IMGBASE/img/small.png"
+	copies := []sized{{big, 640}, {mid, 300}, {small, 64}}
+	r := newRig(t, rigOpts{follow: FollowAny})
+	albumImgs := []map[string]any{}
+	for _, c := range copies {
+		albumImgs = append(albumImgs, map[string]any{"url": c.url, "width": c.width, "height": c.width})
+	}
+	r.set("GET /me/albums", 200, strings.ReplaceAll(`{"total":1,"next":null,"items":[
+		{"album":{"id":"`+alID+`","name":"LP","uri":"spotify:album:`+alID+`","artists":[{"name":"Band"}],"images":`+mustJSON(albumImgs)+`}}]}`, "IMGBASE", r.api.srv.URL))
+	r.playlistOf(mustJSON(songSized(tid1, "One", copies...)))
+	r.start()
+	r.healthy()
+	l := r.index()
+	// The library's own cover of the album is fetched once, at the middle size.
+	eventually(t, "the album cover", func() bool { return r.count("GET", "/img/mid.png") == 1 })
+	var album spicetify.Row
+	for _, row := range slices.Clone(r.feed.lib) {
+		if row.URI == "spotify:album:"+alID {
+			album = row
+		}
+	}
+	rows := r.askTracksOf("spotify:playlist:" + plID)
+	if len(l.Index) != 1 || album.CoverKey == "" || len(rows) != 1 || rows[0].CoverKey != album.CoverKey {
+		t.Fatalf("album row %+v, song rows %+v", album, rows)
+	}
+	if rep, _ := r.feed.Ask("cover", map[string]any{"uri": "spotify:track:" + tid1}, time.Second); rep.Err != nil || len(rep.Image) == 0 {
+		t.Fatalf("cover of the song: %+v", rep)
+	}
+	if r.count("GET", "/img/mid.png") != 2 || r.count("GET", "/img/big.png") != 0 || r.count("GET", "/img/small.png") != 0 {
+		t.Fatalf("fetched: mid %d, big %d, small %d", r.count("GET", "/img/mid.png"), r.count("GET", "/img/big.png"), r.count("GET", "/img/small.png"))
 	}
 }
