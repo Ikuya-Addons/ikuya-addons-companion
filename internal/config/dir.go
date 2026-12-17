@@ -103,8 +103,7 @@ func ChooseDir(base string, rename func(from, to string) error, attempts int, de
 
 // reason is err without the paths a failed rename carries.
 func reason(err error) string {
-	var le *os.LinkError
-	if errors.As(err, &le) {
+	if le, ok := errors.AsType[*os.LinkError](err); ok {
 		return le.Err.Error()
 	}
 	return err.Error()
