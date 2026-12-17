@@ -465,3 +465,44 @@ func BenchmarkWarmCacheLibraryToSheet0(b *testing.B) {
 		})
 	}
 }
+
+func TestDiskCoverPruneDeletesPicturesNotUsedForAMonth(t *testing.T) {
+	d, _ := newDisk(t)
+	raw := fakeCover(1)
+	d.store("old", "aaaaaaaaaaaa", raw)
+	d.store("new", "aaaaaaaaaaaa", raw)
+	long := time.Now().Add(-maxDiskAge - time.Hour)
+	_ = os.Chtimes(d.name("old", "aaaaaaaaaaaa"), long, long)
+	d.Prune() // far under both limits: only the age counts
+	if got := coverFiles(t, d); len(got) != 1 {
+		t.Fatalf("files after prune: %v", got)
+	}
+	if d.load("new", "aaaaaaaaaaaa") == nil {
+		t.Fatal("a picture used today was deleted")
+	}
+	if d.count != 1 || d.bytes != int64(len(raw)) {
+		t.Fatalf("the folder is counted as %d files, %d bytes", d.count, d.bytes)
+	}
+}
+
+func TestSourceWithoutAServerKeepsCoversInItsFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "covers")
+	s := NewSource(time.Now, nil)
+	defer s.Close()
+	s.KeepCovers("") // no per-user folder: nothing is kept
+	if s.disk != nil {
+		t.Fatal("a source without a folder keeps covers")
+	}
+	s.KeepCovers(dir)
+	if s.disk == nil || s.disk.dir != dir {
+		t.Fatal("the source does not keep covers in the folder it was given")
+	}
+	raw := fakeCover(2)
+	s.disk.store(imageDiskKey, "bbbbbbbbbbbb", raw)
+	again := NewSource(time.Now, nil)
+	defer again.Close()
+	again.KeepCovers(dir)
+	if got := again.disk.load(imageDiskKey, "bbbbbbbbbbbb"); !bytes.Equal(got, raw) {
+		t.Fatal("a later run does not find the picture an earlier one kept")
+	}
+}

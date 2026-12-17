@@ -38,6 +38,9 @@ type accountOptions struct {
 	linked   func() bool // the game is linked; false means no request at all
 	hostname string
 	now      func() time.Time
+	// coverDir is the folder fetched pictures are kept in between runs; ""
+	// keeps none.
+	coverDir string
 	// open starts the browser on the sign-in page and returns at once.
 	open func(url string) error
 	// restart rebuilds the engine, so its player gains the connection the
@@ -147,6 +150,7 @@ func (a *spotifyAccount) Start() {
 func (a *spotifyAccount) newStackLocked(id string) *stack {
 	if a.source == nil {
 		a.source = spicetify.NewSource(a.o.now, a.o.logf)
+		a.source.KeepCovers(a.o.coverDir)
 	}
 	st := &stack{clientID: id, quit: make(chan struct{})}
 	st.ts = spotifyapi.NewTokenSource(a.o.ep, id, a.o.secrets, a.o.now)

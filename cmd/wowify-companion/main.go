@@ -129,6 +129,7 @@ func run() int {
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim
 	direct := newDirectLink(logger)
+	direct.src.KeepCovers(coverDir())
 	spot.direct = direct
 	var host *linkHost
 	hostname, _ := os.Hostname()
@@ -138,6 +139,7 @@ func run() int {
 		ep:       spotifyapi.Default(),
 		logf:     logger,
 		hostname: hostname,
+		coverDir: coverDir(),
 		linked: func() bool {
 			st, ok := host.Status()
 			return ok && st.Phase == engine.Linked

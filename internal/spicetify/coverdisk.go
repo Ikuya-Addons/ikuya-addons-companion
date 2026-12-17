@@ -12,12 +12,14 @@ import (
 	"time"
 )
 
-// maxDiskCovers and maxDiskBytes bound the cover folder. A file is the picture
-// as the extension sent it, a few KiB for a typical cover. Variables so a test
-// can shrink them.
+// maxDiskCovers and maxDiskBytes bound the cover folder: over either, the least
+// recently used files go. A file is the picture as the page sent it, a few KiB
+// for a typical cover. maxDiskAge is how long a picture nothing asked for is
+// kept. Variables so a test can shrink them.
 var (
-	maxDiskCovers = 600
-	maxDiskBytes  = int64(8 << 20)
+	maxDiskCovers = 1500
+	maxDiskBytes  = int64(24 << 20)
+	maxDiskAge    = 30 * 24 * time.Hour
 )
 
 const ( // touchAfter is how stale a file's modification time may get before a hit
@@ -154,8 +156,9 @@ type diskFile struct {
 	mod  time.Time
 }
 
-// scan reads the folder: it deletes files that are not valid covers (and
-// leftover temporary files), and returns the rest. Callers hold mu.
+// scan reads the folder: it deletes files that are not valid covers, leftover
+// temporary files and covers not used for maxDiskAge, and returns the rest.
+// Callers hold mu.
 func (d *diskCovers) scan() []diskFile {
 	d.scans++
 	var out []diskFile
@@ -165,6 +168,7 @@ func (d *diskCovers) scan() []diskFile {
 		return nil
 	}
 	var total int64
+	now := d.now()
 	for _, e := range entries {
 		n := e.Name()
 		isCover, isTmp := strings.HasSuffix(n, coverExt), strings.HasSuffix(n, ".tmp")
@@ -175,7 +179,7 @@ func (d *diskCovers) scan() []diskFile {
 		if err != nil {
 			continue
 		}
-		if isTmp || fi.Size() == 0 || fi.Size() > maxCoverBytes {
+		if isTmp || fi.Size() == 0 || fi.Size() > maxCoverBytes || now.Sub(fi.ModTime()) > maxDiskAge {
 			_ = os.Remove(filepath.Join(d.dir, n))
 			continue
 		}
@@ -187,7 +191,8 @@ func (d *diskCovers) scan() []diskFile {
 }
 
 // Prune deletes the least recently used files until the folder is within its
-// limits, and any file that is not a valid cover.
+// limits, and any file that is not a valid cover or was not used for
+// maxDiskAge.
 func (d *diskCovers) Prune() {
 	if d == nil {
 		return

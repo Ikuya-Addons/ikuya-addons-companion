@@ -163,6 +163,21 @@ func (s *Source) exchange(sess *session, name string, arg any, timeout time.Dura
 	return sess.backend.ask(name, arg, timeout)
 }
 
+// KeepCovers makes a Source made by NewSource keep the pictures it fetches in
+// dir between runs, within the folder's limits, and clears out what is over
+// them or too old once, in the background. "" keeps nothing. Call it before
+// the first Attach.
+func (s *Source) KeepCovers(dir string) {
+	d := newDiskCovers(dir, s.now, s.logf)
+	if d == nil {
+		return
+	}
+	s.mu.Lock()
+	s.disk = d
+	s.mu.Unlock()
+	s.spawn(d.Prune)
+}
+
 // NewSource returns a Source that is fed by Attach and the Push methods rather
 // than by a Server. It runs its background work on goroutines of its own; Close
 // stops accepting new work and waits for what is running, which can take as
