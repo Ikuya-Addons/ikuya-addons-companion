@@ -175,7 +175,7 @@ func (s *Source) doSearch(c protocol.Command) error {
 		q := strings.TrimSpace(c.Text)
 		if q == "" {
 			s.mu.Unlock()
-			return errors.New("spicetify: a suggestion needs text")
+			return fmt.Errorf("%w: a suggestion needs text", media.ErrUnsupported)
 		}
 		set = s.search.begin(q, false)
 		set.suggest = true

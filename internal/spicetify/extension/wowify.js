@@ -980,6 +980,8 @@
       seen[r.uri] = true;
       all.push(r);
     }
+    // Only phrases or things that are not music: the grouped rows are read instead.
+    if (all.length === 0) return null;
     const out = finishSearch(all);
     out.ordered = true;
     return out;
