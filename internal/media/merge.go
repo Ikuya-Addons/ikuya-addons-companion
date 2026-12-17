@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 var errLikeOtherTrack = fmt.Errorf("%w: the connection names another track than the app is playing", ErrUnsupported)

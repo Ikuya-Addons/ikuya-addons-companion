@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
 )
 
 // DefaultMaxBytes is the rotation size used when Open is given maxBytes <= 0.

@@ -5,7 +5,7 @@ package main
 import (
 	"golang.org/x/sys/windows"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
 )
 
 // Account safety: a message box owned by nothing, of this program's own making.

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // ErrUnsupported is wrapped by every refusal that only says the active source

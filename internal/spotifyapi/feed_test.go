@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/art"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/art"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 func TestPickDevice(t *testing.T) {

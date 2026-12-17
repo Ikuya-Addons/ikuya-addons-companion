@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 func TestPlanCommand(t *testing.T) {

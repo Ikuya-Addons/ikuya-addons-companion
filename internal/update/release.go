@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/addon"
-	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/addon"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
 )
 
 // Repo is the "owner/name" of the GitHub repository that publishes releases.

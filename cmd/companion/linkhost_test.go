@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/engine"
-	"github.com/Ikuya-Addons/companion/internal/wow"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/wow"
 )
 
 type hostProbe struct {

@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/app"
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
-	"github.com/Ikuya-Addons/companion/internal/spicetifycli"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/app"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetifycli"
 )
 
 // readWait bounds the quick questions put to Spicetify: its version and

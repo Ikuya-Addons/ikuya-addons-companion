@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 // DirectLink is the optional direct Spotify connection: the companion starts

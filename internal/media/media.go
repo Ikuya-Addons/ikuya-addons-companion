@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // Player reads and controls one media session.

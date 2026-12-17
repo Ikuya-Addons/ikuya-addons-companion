@@ -3,7 +3,7 @@ package link
 import (
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // PositionToleranceMs is how far the addon's extrapolated position may drift

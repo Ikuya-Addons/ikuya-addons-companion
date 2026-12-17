@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/spicetify/contracttest"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify/contracttest"
 )
 
 // TestExtensionFedSourceMeetsTheContract runs the shared cases against a Source

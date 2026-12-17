@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/addon"
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/engine"
-	"github.com/Ikuya-Addons/companion/internal/update"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/addon"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
 )
 
 // waitForCall waits until the fake has seen name, so a test can look at an app

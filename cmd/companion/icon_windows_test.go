@@ -5,7 +5,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/Ikuya-Addons/companion/internal/tray"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/tray"
 )
 
 // Windows must accept the picture the tray would pick at each common size.

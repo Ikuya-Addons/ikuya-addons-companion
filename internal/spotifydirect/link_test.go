@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
 )
 
 // order records what the Link did, across the fakes.

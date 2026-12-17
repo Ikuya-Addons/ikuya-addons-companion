@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/autostart"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/autostart"
 )
 
 func TestLogAutostartMigration(t *testing.T) {

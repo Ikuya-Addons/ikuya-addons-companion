@@ -5,8 +5,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/Ikuya-Addons/companion/internal/engine"
-	"github.com/Ikuya-Addons/companion/internal/tray"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/tray"
 )
 
 func TestStatusText(t *testing.T) {

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
 )
 
 // SpotifyLink is the optional connection to Spotify through its Spicetify

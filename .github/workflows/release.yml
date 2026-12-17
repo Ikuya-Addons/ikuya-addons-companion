@@ -82,7 +82,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
-          $mod = 'github.com/Ikuya-Addons/companion/internal'
+          $mod = 'github.com/Ikuya-Addons/ikuya-addons-companion/internal'
           $ld = "-s -w -H=windowsgui " +
             "-X $mod/version.Version=$env:VERSION " +
             "-X $mod/update.Repo=$env:REPO " +

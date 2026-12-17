@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
 )
 
 // ErrNotWritable means the folder holding the running exe cannot take a new

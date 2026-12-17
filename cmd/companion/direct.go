@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
-	"github.com/Ikuya-Addons/companion/internal/spotifydirect"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spotifydirect"
 )
 
 // directLink is the direct Spotify connection for the app and the player

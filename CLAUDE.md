@@ -47,7 +47,7 @@ protocol change is two commits, one in each repository.
 ## Layout
 
 The Go module is at the root of this repository: module path
-`github.com/Ikuya-Addons/companion`.
+`github.com/Ikuya-Addons/ikuya-addons-companion`.
 
 ```
 cmd/companion/       the program
@@ -139,7 +139,7 @@ The companion does not change `PATH`.
 ## Network use
 
 The companion's own code makes no network request other than anonymous HTTPS to GitHub for
-release lookup and download: its own releases (`Ikuya-Addons/companion`); the WoWify addon's
+release lookup and download: its own releases (`Ikuya-Addons/ikuya-addons-companion`); the WoWify addon's
 releases (`Ikuya-Addons/WoWify`); the latest `spicetify/cli` release, looked up only in
 Spicetify mode, while a Spicetify is installed or the Spotify page is shown; and, when the user
 installs or updates Spicetify from the companion, the `spicetify/cli` and
@@ -160,7 +160,7 @@ while another mode than Spotify Dev App is picked.
   without a valid one).
 - The release build sets `version.Version`, `update.Repo`, `update.AddonRepo` and
   `update.SigningKey` with `-X`. The companion looks for its own releases in `update.Repo`
-  (`Ikuya-Addons/companion`) and for the WoWify addon's in `update.AddonRepo`
+  (`Ikuya-Addons/ikuya-addons-companion`) and for the WoWify addon's in `update.AddonRepo`
   (`Ikuya-Addons/WoWify`).
 - The addon release contract belongs to the WoWify repository: tag `vA.B.C`, asset
   `WoWify-A.B.C.zip` with two top-level folders (`WoWify/` and `WoWify_FullPlayer/`),

@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/spicetifycli"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetifycli"
 )
 
 // SpicetifyCLI is the optional means to find, install, update, re-apply and

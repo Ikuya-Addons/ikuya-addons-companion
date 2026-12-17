@@ -1,4 +1,4 @@
-module github.com/Ikuya-Addons/companion
+module github.com/Ikuya-Addons/ikuya-addons-companion
 
 go 1.26.0
 

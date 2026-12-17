@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 func mk(t *testing.T, parts ...string) string {

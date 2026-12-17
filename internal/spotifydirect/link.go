@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
 )
 
 // The states of a Link, as State reports them.

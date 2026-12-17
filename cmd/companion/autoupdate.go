@@ -1,6 +1,6 @@
 package main
 
-import "github.com/Ikuya-Addons/companion/internal/config"
+import "github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 
 // migrateAutoUpdate carries a player who had updating by itself on into the
 // per-part switches, once: the addon switch comes on, and the file then holds

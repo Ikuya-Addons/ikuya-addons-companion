@@ -4,9 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/link"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
-	"github.com/Ikuya-Addons/companion/internal/wow"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/link"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/wow"
 )
 
 // scan reads strips. Linked: only the linked window, which is dropped when it

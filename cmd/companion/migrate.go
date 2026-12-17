@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/Ikuya-Addons/companion/internal/autostart"
-	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/autostart"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
 )
 
 // logAutostartMigration writes the one line the migration of the autostart

@@ -23,7 +23,7 @@ that repository. The companion is built to serve more than one addon; WoWify is 
 ## Download and first start
 
 1. Download `IkuyaAddonCompanion.exe` from the
-   [latest release](https://github.com/Ikuya-Addons/companion/releases/latest) and start it.
+   [latest release](https://github.com/Ikuya-Addons/ikuya-addons-companion/releases/latest) and start it.
 2. The first time, it opens a setup window and finds your game folder. Press `Install addon`.
    If you would rather copy the addon into the game's `Interface\AddOns` folder yourself,
    choose `I will install it myself` and the companion waits for it.
@@ -89,7 +89,7 @@ and whether a newer version is out. It has its own button (`Install` or `Update`
 switch that lets that part update by itself. Both switches are off by default. `Update all`
 runs every part that has an update, one after another, and stops at the first one that fails.
 
-The companion looks for its own releases in `Ikuya-Addons/companion` and for the addon's in
+The companion looks for its own releases in `Ikuya-Addons/ikuya-addons-companion` and for the addon's in
 `Ikuya-Addons/WoWify`. The two have their own version numbers, which have nothing to do with
 each other. Nothing is installed from a release unless its signed `checksums.txt` is valid.
 

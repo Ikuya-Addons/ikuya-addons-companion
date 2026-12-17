@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/secret"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/secret"
 )
 
 // refreshSecret is the name of the refresh token in the secret store.

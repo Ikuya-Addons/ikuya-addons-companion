@@ -3,8 +3,8 @@ package main
 import (
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 // shouldOpenOnStart reports whether the window opens by itself at launch: on

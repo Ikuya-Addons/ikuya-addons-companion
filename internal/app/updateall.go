@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/Ikuya-Addons/companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
 )
 
 // errNothingToUpdate is what Update all answers when no part is due.

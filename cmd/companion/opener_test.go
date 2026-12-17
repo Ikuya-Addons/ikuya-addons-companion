@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/ui"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/ui"
 )
 
 type fakeOpen struct {

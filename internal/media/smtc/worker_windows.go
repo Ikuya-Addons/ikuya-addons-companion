@@ -12,7 +12,7 @@ import (
 	"github.com/saltosystems/winrt-go/windows/media"
 	"github.com/saltosystems/winrt-go/windows/media/control"
 
-	mediapkg "github.com/Ikuya-Addons/companion/internal/media"
+	mediapkg "github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 )
 
 // worker is owned by the one locked goroutine; none of its fields are shared.

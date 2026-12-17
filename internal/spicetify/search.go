@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/art"
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/art"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // searchTimeout is how long a search or an artist page may take before its

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/lyrics"
-	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/lyrics"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 )
 
 // openLyricsPlayer is the engine's player: openPlayer's, with the lyrics

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/spotifyapi"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spotifyapi"
 )
 
 const goodClientID = "0123456789abcdef0123456789abcdef"

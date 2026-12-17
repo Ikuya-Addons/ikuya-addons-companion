@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/link"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/link"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 var t0 = time.Unix(1_800_000_000, 0)

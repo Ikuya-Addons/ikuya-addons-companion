@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // symbols are the music notes some lyrics put in front of or between lines.

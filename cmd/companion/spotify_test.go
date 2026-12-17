@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/media"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
-	"github.com/Ikuya-Addons/companion/internal/spotifydirect"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spotifydirect"
 )
 
 type stubPlayer struct{}

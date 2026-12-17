@@ -4,8 +4,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/art"
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/art"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // maxCoverEntries is how many addresses keep a cover, or a failure, at once:

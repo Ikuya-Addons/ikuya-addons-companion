@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 func L(ms uint32, text string) protocol.LyricLine { return protocol.LyricLine{TimeMs: ms, Text: text} }

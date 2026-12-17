@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/secret"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/secret"
 )
 
 var t0 = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 func TestShouldOpenOnStart(t *testing.T) {

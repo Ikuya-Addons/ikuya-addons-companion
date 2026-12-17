@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
 )
 
 // FeedOptions configures a Feed.

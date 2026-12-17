@@ -9,12 +9,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/app"
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/secret"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
-	"github.com/Ikuya-Addons/companion/internal/spotifyapi"
-	"github.com/Ikuya-Addons/companion/internal/ui"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/app"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/secret"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spotifyapi"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/ui"
 )
 
 // loginCloseWait bounds how long Begin waits for an earlier sign-in to let go

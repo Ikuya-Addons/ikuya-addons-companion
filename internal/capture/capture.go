@@ -9,8 +9,8 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/Ikuya-Addons/companion/internal/link"
-	"github.com/Ikuya-Addons/companion/internal/wow"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/link"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/wow"
 )
 
 // Strip geometry: StripCells squares of CellSize x CellSize pixels in one row.

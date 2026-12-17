@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/engine"
-	"github.com/Ikuya-Addons/companion/internal/update"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
 )
 
 const (

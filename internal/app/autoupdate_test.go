@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/addon"
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/addon"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
 )
 
 // autoFake is a game that is closed, with both parts a release behind.

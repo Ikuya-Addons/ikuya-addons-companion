@@ -21,8 +21,8 @@ import (
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 
-	"github.com/Ikuya-Addons/companion/internal/brand"
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/brand"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 // The window runs on one dedicated, locked OS thread with its own message

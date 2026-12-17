@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/Ikuya-Addons/companion/internal/addon"
-	"github.com/Ikuya-Addons/companion/internal/update"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/addon"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
 )
 
 // The companion and the addon are updated by two separate jobs. Each runs behind

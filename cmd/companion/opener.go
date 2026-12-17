@@ -4,7 +4,7 @@ import (
 	"errors"
 	"sync/atomic"
 
-	"github.com/Ikuya-Addons/companion/internal/ui"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/ui"
 )
 
 // opener opens the settings window, or explains what is missing when the

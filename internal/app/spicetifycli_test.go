@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
-	"github.com/Ikuya-Addons/companion/internal/spicetify"
-	"github.com/Ikuya-Addons/companion/internal/spicetifycli"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetifycli"
 )
 
 // fakeCLI is a SpicetifyCLI whose answers a test sets before it acts. A job

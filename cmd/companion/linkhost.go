@@ -3,7 +3,7 @@ package main
 import (
 	"sync"
 
-	"github.com/Ikuya-Addons/companion/internal/engine"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/engine"
 )
 
 // linkHost owns the running link engine. Restart replaces it with one built

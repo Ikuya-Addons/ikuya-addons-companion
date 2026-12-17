@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/update"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
 )
 
 func TestSignThenVerify(t *testing.T) {

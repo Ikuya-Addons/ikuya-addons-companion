@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 )
 
 // A linked tick with nothing new on the strip is what the companion does

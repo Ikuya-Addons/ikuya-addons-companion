@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/config"
 )
 
 func TestMigrateAutoUpdateSavesTheAddonKeyOnce(t *testing.T) {
