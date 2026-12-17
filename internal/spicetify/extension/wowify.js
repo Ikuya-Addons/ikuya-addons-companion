@@ -33,7 +33,8 @@
 //     queued song, so the game can show the volume and name a song to edit.
 //   - Runs exactly seventeen commands the companion can ask for: play, pause,
 //     next, prev, seek, shuffle, repeat, like, tracks (read a page of songs
-//     of a playlist or album the game was shown), playList (start such a
+//     of a playlist or album the game was shown; each song also carries the
+//     identity of its album picture, never the picture's address), playList (start such a
 //     playlist or album), cover (the picture of a listed playlist or of a
 //     search result), search (look up what you typed in the game), artist
 //     (an artist's top songs, releases and related artists), playTrack (start one
@@ -497,14 +498,38 @@
     return "spotify:user:" + text(username) + ":collection";
   }
 
+  // The identity of a picture: the same for every spelling of the address of
+  // one Spotify image and for every size of at least 128 pixels (the 640 and
+  // 300 pixel copies); the 64 pixel copy stays apart. An address it does not
+  // know is returned as given. The twin of the companion's art.ImageKey; both
+  // run the same vectors.
+  function imageIdentity(address) {
+    const a = String(address);
+    let id = null;
+    if (a.indexOf("spotify:image:") === 0) {
+      id = a.slice("spotify:image:".length);
+    } else if (a.indexOf("https://i.scdn.co/image/") === 0) {
+      id = a.slice("https://i.scdn.co/image/".length);
+    } else {
+      const cdn = /^https:\/\/image-cdn-[^/.:?#]+\.spotifycdn\.com\/image\/(.*)$/.exec(a);
+      if (cdn) id = cdn[1];
+    }
+    if (id === null || !/^[0-9A-Fa-f]{40}$/.test(id)) return a;
+    id = id.toLowerCase();
+    const size = id.slice(8, 16);
+    const cls = size === "0000b273" || size === "00001e02" ? "L" : size === "00004851" ? "S" : size;
+    return "scdn:" + id.slice(0, 8) + ":" + id.slice(16) + ":" + cls;
+  }
+
   // A short identity of a cover picture: the first 12 hex digits of the 64-bit
-  // FNV-1a hash of its address. The companion keeps prepared covers on disk
-  // under it, so a picture it already holds is not fetched again; the address
-  // itself is never sent. Synchronous on purpose: it runs for every item.
+  // FNV-1a hash of its identity (imageIdentity). The companion keeps prepared
+  // covers on disk under it, so a picture it already holds is not fetched
+  // again; the address itself is never sent. Synchronous on purpose: it runs
+  // for every item.
   function coverKey(address) {
     const prime = BigInt("0x100000001b3");
     let h = BigInt("0xcbf29ce484222325");
-    const a = String(address);
+    const a = imageIdentity(address);
     for (let i = 0; i < a.length; i++) {
       h = BigInt.asUintN(64, (h ^ BigInt(a.charCodeAt(i))) * prime);
     }
@@ -614,7 +639,44 @@
     };
     const uri = trackUri(t.uri);
     if (uri) row.uri = uri;
+    // The album picture, for this page only: tracksWire never sends it.
+    const cover = resultCover(t);
+    if (cover) row.cover = cover;
     return row;
+  }
+
+  const KEEP_SONG_COVERS = 600; // song address -> album picture address; oldest out
+
+  // {song address: picture address} of the rows that have both.
+  function songCoverMap(rows) {
+    const out = {};
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (r && r.uri && r.cover) out[r.uri] = r.cover;
+    }
+    return out;
+  }
+
+  // Adds the pictures of map to the kept songs (a Map, oldest first) and drops
+  // the oldest beyond KEEP_SONG_COVERS. A song seen again counts as newest.
+  function rememberSongCovers(store, map) {
+    for (const uri of Object.keys(map || {})) {
+      store.delete(uri);
+      store.set(uri, map[uri]);
+    }
+    while (store.size > KEEP_SONG_COVERS) store.delete(store.keys().next().value);
+  }
+
+  // The rows of a tracks reply as they go to the companion: no picture
+  // address, only ck, the identity of the picture, for a row that has an
+  // address and a picture. At most limit rows when limit is given.
+  function tracksWire(page, limit) {
+    const rows = page && Array.isArray(page.tracks) ? page.tracks : [];
+    return (limit === undefined ? rows : rows.slice(0, limit)).map(function (r) {
+      const out = {};
+      for (const k of Object.keys(r)) if (k !== "cover") out[k] = r[k];
+      if (r.uri && r.cover) out.ck = coverKey(r.cover);
+      return out;
+    });
   }
 
   function mapTracks(items) {
@@ -681,8 +743,9 @@
   // are listed; otherwise only a well-formed album or playlist address is, and
   // never for a cover.
   // Returns {ok:true, uri, offset, limit, index} or {ok:false, error}.
-  function validateListArg(name, arg, libraryItems) {
+  function validateListArg(name, arg, libraryItems, songCovers) {
     if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
+    if (name === "cover" && songCovers && trackUri(arg.uri) && songCovers.has(arg.uri)) return { ok: true, uri: arg.uri };
     const known = (libraryItems || []).some(function (it) { return it.uri === arg.uri; });
     if (!known && !(name !== "cover" && listUri(arg.uri))) return { ok: false, error: "unknown list" };
     if (name === "cover") {
@@ -1011,9 +1074,10 @@
   // The picture address for a cover request: a library row that has one, else
   // a result of the last searches (covers is a list of {uri: address}, newest
   // first). {ok:true, address} or {ok:false, error}.
-  function coverFor(arg, libraryItems, libCovers, searchCovers) {
+  function coverFor(arg, libraryItems, libCovers, searchCovers, songCovers) {
     if (!arg || typeof arg !== "object" || typeof arg.uri !== "string") return { ok: false, error: "bad argument" };
     const own = Object.prototype.hasOwnProperty;
+    if (songCovers && trackUri(arg.uri) && songCovers.has(arg.uri)) return { ok: true, address: songCovers.get(arg.uri) };
     const item = (libraryItems || []).find(function (it) { return it.uri === arg.uri; });
     if (item && item.art && libCovers && own.call(libCovers, arg.uri)) return { ok: true, address: libCovers[arg.uri] };
     for (const map of searchCovers || []) {
@@ -1457,7 +1521,7 @@
     badgeHome, makeBadge, placeBadge, BADGE_ID,
     buildState, trimQueue, queueKey, nextBackoff, cleanCode, PORTS, PROTO,
     byteLen, clipBytes, flattenRootlist, suspectPlaylists, saysGone, playlistsToAsk, gonePlaylists, GONE_ASK_MAX, GONE_RECHECK_MS, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
-    assembleLibrary, libraryKey, coverKey, mapTrack, mapTracks, parsePage, parseAlbumTracks,
+    assembleLibrary, libraryKey, coverKey, imageIdentity, songCoverMap, rememberSongCovers, tracksWire, KEEP_SONG_COVERS, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
@@ -1625,6 +1689,7 @@
     const MAX_PAGES = 5;
     let libItems = null; // the items of the last library message sent on this connection
     let libKey = null;
+    const songCovers = new Map(); // song address -> album picture address of the songs read last (at most 600); never sent anywhere
     let libCovers = {}; // uri -> https image address of the items sent with art; never sent anywhere
     let libGen = 0; // bumps on connect and disconnect, so a stale read is dropped
     let libRunning = -1;
@@ -1789,7 +1854,10 @@
         } else {
           const page = await readTracks(v);
           if (!page) err = "no tracks found";
-          else reply = { type: "tracks", id: m.id, total: page.total, offset: v.offset, tracks: page.tracks.slice(0, v.limit) };
+          else {
+            rememberSongCovers(songCovers, songCoverMap(page.tracks.slice(0, v.limit)));
+            reply = { type: "tracks", id: m.id, total: page.total, offset: v.offset, tracks: tracksWire(page, v.limit) };
+          }
         }
       } catch (e) {
         err = "failed";
@@ -1899,7 +1967,7 @@
       let err = null;
       let image = null;
       try {
-        const v = coverFor(m.arg, libItems, libCovers, searchCovers);
+        const v = coverFor(m.arg, libItems, libCovers, searchCovers, songCovers);
         if (!v.ok) err = v.error;
         else image = await makeCover(v.address);
       } catch (e) {
