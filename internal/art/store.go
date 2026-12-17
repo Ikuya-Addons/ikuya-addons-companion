@@ -83,8 +83,9 @@ type load struct {
 // the oldest are dropped.
 const maxLoads = 16
 
-// retryAfter is how many Slot calls a cover whose file could not be written
-// waits before the write is tried again.
+// retryAfter is how many calls (Slot for a cover, FlushOpenSheet for a song
+// sheet) a picture whose file could not be written waits before the write is
+// tried again.
 const retryAfter = 40
 
 const indexVersion = 2
@@ -308,8 +309,9 @@ func (s *Store) place(cover []byte) (file byte, failed bool) {
 // for a list row. The same picture gets the same file again at no cost, whether a row or
 // the playing track put it there first. It is 0 when the picture is not a
 // prepared cover, when the running game cannot see the pool, when the pool is
-// used up, when RowCoverBudget new files have gone to rows in this load, or
-// when the file could not be written (the caller asks again later).
+// used up, when RowCoverBudget new files have gone to rows and song sheets in
+// this load (an open song sheet counts as one, so it never loses its file to
+// a row), or when the file could not be written (the caller asks again later).
 func (s *Store) Place(cover []byte) byte {
 	if !s.live || s.mode != poolSeen || (len(cover) != FileBytes && len(cover) != SheetBytes) {
 		return 0

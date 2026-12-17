@@ -45,28 +45,25 @@ func CoverKey(address string) string {
 // the three known forms.
 func imageID(address string) (string, bool) {
 	var id string
-	switch {
-	case strings.HasPrefix(address, "spotify:image:"):
-		id = address[len("spotify:image:"):]
-	case strings.HasPrefix(address, "https://i.scdn.co/image/"):
-		id = address[len("https://i.scdn.co/image/"):]
-	case strings.HasPrefix(address, "https://image-cdn-"):
-		host, path, found := strings.Cut(address[len("https://image-cdn-"):], ".spotifycdn.com/image/")
+	if rest, ok := strings.CutPrefix(address, "spotify:image:"); ok {
+		id = rest
+	} else if rest, ok := strings.CutPrefix(address, "https://i.scdn.co/image/"); ok {
+		id = rest
+	} else if rest, ok := strings.CutPrefix(address, "https://image-cdn-"); ok {
+		host, path, found := strings.Cut(rest, ".spotifycdn.com/image/")
 		if !found || host == "" || strings.ContainsAny(host, "/.:?#") {
 			return "", false
 		}
 		id = path
-	default:
+	} else {
 		return "", false
 	}
 	if len(id) != 40 {
 		return "", false
 	}
 	id = strings.ToLower(id)
-	for i := range len(id) {
-		if c := id[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return "", false
-		}
+	if _, err := hex.DecodeString(id); err != nil {
+		return "", false
 	}
 	return id, true
 }

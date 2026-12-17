@@ -79,7 +79,7 @@ func TestSheetIsWrittenWhenSixteenAreQueued(t *testing.T) {
 	if got := readFile(t, fileOf(dir, 1)); len(got) == SheetBytes {
 		t.Fatal("written before it was full")
 	}
-	if got := s.QueueCell(keyN(SheetCells-1), cellN(SheetCells-1)); got != CellQueued && got != CellPlaced {
+	if got := s.QueueCell(keyN(SheetCells-1), cellN(SheetCells-1)); got != CellPlaced {
 		t.Fatalf("16th: %v", got)
 	}
 	cells := make([][]byte, SheetCells)
@@ -390,8 +390,14 @@ func TestFullSheetThatCannotBeWrittenTakesNoMoreCells(t *testing.T) {
 	if len(s.open) != SheetCells {
 		t.Fatalf("open %d", len(s.open))
 	}
-	if got := s.QueueCell("extra", cellN(99)); got != CellRefused {
-		t.Fatalf("%v", got)
+	wait := s.flushWait
+	for range retryAfter / 2 {
+		if got := s.QueueCell("extra", cellN(99)); got != CellRefused {
+			t.Fatalf("%v", got)
+		}
+	}
+	if s.flushWait != wait {
+		t.Fatal("asking for places paced the retry of the write")
 	}
 	if _, ok := s.refused["extra"]; ok {
 		t.Fatal("a transient refusal was remembered")
@@ -403,31 +409,88 @@ func TestFullSheetThatCannotBeWrittenTakesNoMoreCells(t *testing.T) {
 
 func TestNewLoadClearsTheTable(t *testing.T) {
 	s, dir := visible(t, 5)
-	queueN(s, 0, SheetCells) // file 1, placed
+	raw := pngBytes(t, solid(300, 200, color.RGBA{R: 40, G: 90, B: 160, A: 255}))
+	if s.Slot(Prepare(raw), 1) == 0 {
+		t.Fatal("no slot for the playing cover")
+	}
+	queueN(s, 0, SheetCells) // file 2, placed
 	queueN(s, 20, 23)        // open
+	s.RegisterCell("registered", 9, 1)
+	s.refused["refused"] = struct{}{}
+	s.flushWait = 7
+	if len(s.whole) == 0 || len(s.cells) == 0 || len(s.open) == 0 || len(s.openKeys) == 0 {
+		t.Fatal("the setup left something empty")
+	}
+
 	s.OnHello(6, true)
-	if _, ok := s.Lookup(keyN(0)); ok {
-		t.Fatal("table survived a new load")
+	if len(s.whole) != 0 || len(s.cells) != 0 || len(s.open) != 0 || len(s.openKeys) != 0 ||
+		len(s.refused) != 0 || s.flushWait != 0 || s.songFiles != 0 || s.rows != 0 {
+		t.Fatalf("a new load kept state: whole %d, cells %d, open %d, openKeys %d, refused %d, wait %d, song files %d, rows %d",
+			len(s.whole), len(s.cells), len(s.open), len(s.openKeys), len(s.refused), s.flushWait, s.songFiles, s.rows)
 	}
-	if s.Held(keyN(20)) || s.songFiles != 0 || len(s.refused) != 0 {
-		t.Fatal("state survived a new load")
+	for _, key := range []string{keyN(0), keyN(20), "registered", "refused"} {
+		if s.Held(key) {
+			t.Fatalf("%s survived a new load", key)
+		}
 	}
-	before := readFile(t, fileOf(dir, 1))
-	s.QueueCell(keyN(0), cellN(0))
-	s.FlushOpenSheet()
-	ref, ok := s.Lookup(keyN(0))
+	// The old playing cover's file is not this load's: its picture is queued.
+	if got := s.QueueCell("playing", PrepareCell(raw)); got != CellQueued {
+		t.Fatalf("a whole file of the old load was pointed at: %v", got)
+	}
+	// A refusal and a failed write of the old load do not hold this one back.
+	if !s.FlushOpenSheet() {
+		t.Fatal("the first flush of the new load was held back")
+	}
+	ref, ok := s.Lookup("playing")
 	if !ok || ref.File != 1 {
 		t.Fatalf("the new load starts from its own count: %v %v", ref, ok)
 	}
-	if bytes.Equal(readFile(t, fileOf(dir, 1)), before) {
-		t.Fatal("file 1 was not rewritten for the new load")
+	if !bytes.Equal(readFile(t, fileOf(dir, 1)), Sheet([][]byte{PrepareCell(raw)})) {
+		t.Fatal("the new load's sheet holds cells of the old one")
 	}
 	// Back to the first load: it goes on from its own count.
 	s.OnHello(5, true)
 	s.QueueCell(keyN(40), cellN(40))
 	s.FlushOpenSheet()
-	if ref, _ := s.Lookup(keyN(40)); ref.File != 2 {
+	if ref, _ := s.Lookup(keyN(40)); ref.File != 3 {
 		t.Fatalf("returned load reused a shown file: %d", ref.File)
+	}
+}
+
+func TestSheetOfKnownPicturesCostsNoFile(t *testing.T) {
+	s, _ := visible(t, 5)
+	queueN(s, 0, SheetCells)
+	used, rows := s.songFiles, s.rows
+	for n := range SheetCells {
+		key := "again" + keyN(n)
+		if got := s.QueueCell(key, cellN(n)); got == CellRefused {
+			t.Fatalf("cell %d refused", n)
+		}
+	}
+	if s.songFiles != used || s.rows != rows {
+		t.Fatalf("files %d -> %d, rows %d -> %d", used, s.songFiles, rows, s.rows)
+	}
+	for n := range SheetCells {
+		if ref, ok := s.Lookup("again" + keyN(n)); !ok || ref != (CellRef{File: 1, Cell: byte(n)}) {
+			t.Fatalf("cell %d: %v %v", n, ref, ok)
+		}
+	}
+}
+
+func TestUsedUpPoolRefusesTheOpenSheet(t *testing.T) {
+	s, _ := visible(t, 5)
+	s.loads[0].next = PoolSize + 1
+	if got := s.QueueCell("a", cellN(1)); got != CellQueued {
+		t.Fatalf("%v", got)
+	}
+	if s.FlushOpenSheet() {
+		t.Fatal("flushed with no file left")
+	}
+	if _, ok := s.refused["a"]; !ok || s.Held("a") || len(s.open) != 0 {
+		t.Fatal("the pictures of a sheet that cannot be written were kept")
+	}
+	if got := s.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("%v", got)
 	}
 }
 

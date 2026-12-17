@@ -1,6 +1,9 @@
 package art
 
-import "crypto/sha256"
+import (
+	"crypto/sha256"
+	"slices"
+)
 
 // CellWhole is the cell number of a picture that fills its file: the playing
 // cover's file, or a list cover a cell of the same picture can point at.
@@ -37,7 +40,9 @@ type queuedCell struct {
 }
 
 // reserved is the files the open sheet will take when it is written, so list
-// covers placed meanwhile cannot use up the budget under it.
+// covers placed meanwhile cannot use up the budget under it. An open sheet
+// that is never flushed keeps its file reserved for the rest of the load, so
+// whoever queues cells flushes the sheet when it has nothing more to add.
 func (s *Store) reserved() int {
 	if len(s.open) > 0 {
 		return 1
@@ -95,12 +100,10 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 		return CellRefused
 	}
 	if len(s.open) >= SheetCells {
-		// A full sheet whose write failed: try it again when it is due, and
-		// take nothing more until it is out.
-		s.tryWriteOpen()
-		if len(s.open) >= SheetCells {
-			return CellRefused
-		}
+		// A full sheet whose write failed takes nothing more until it is
+		// out; FlushOpenSheet is what tries the write again, so the pace of
+		// the retries does not depend on how many pictures are asked for.
+		return CellRefused
 	}
 	if len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget) {
 		s.refused[key] = struct{}{}
@@ -108,7 +111,7 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 	}
 	// The cell is kept: the caller reuses its buffer for the next picture.
 	s.openKeys[key] = len(s.open)
-	s.open = append(s.open, queuedCell{key: key, cell: append([]byte(nil), cell...)})
+	s.open = append(s.open, queuedCell{key: key, cell: slices.Clone(cell)})
 	if len(s.open) == SheetCells && s.writeOpen() {
 		return CellPlaced
 	}
