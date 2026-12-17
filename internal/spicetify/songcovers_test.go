@@ -47,6 +47,9 @@ type songRig struct {
 	pages  int                   // "tracks" asks
 	search []Row                 // what a search answers
 	shade  uint8
+
+	forgot  map[string]bool // songs the player has forgotten until a page is read again
+	unknown map[string]bool // songs the player never remembers
 }
 
 func newSongRig(t *testing.T) *songRig {
@@ -58,6 +61,9 @@ func newSongRig(t *testing.T) *songRig {
 		asks:  map[string]int{},
 		fails: map[string]bool{},
 		shade: 30,
+
+		forgot:  map[string]bool{},
+		unknown: map[string]bool{},
 	}
 	r.src = NewSource(r.clk.Now, nil)
 	t.Cleanup(func() {
@@ -77,6 +83,7 @@ func (r *songRig) reply(name string, arg any) (Reply, error) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.pages++
+		clear(r.forgot) // reading a page teaches the player its songs again
 		rows := r.lists[fmt.Sprint(m["uri"])]
 		off, _ := m["offset"].(int)
 		off = min(off, len(rows))
@@ -90,9 +97,13 @@ func (r *songRig) reply(name string, arg any) (Reply, error) {
 		r.mu.Lock()
 		r.asks[uri]++
 		gate, fail := r.gate, r.fails[uri]
+		forgotten := r.forgot[uri] || r.unknown[uri]
 		r.shade++
 		shade := r.shade
 		r.mu.Unlock()
+		if forgotten {
+			return Reply{Err: fmt.Errorf("refused: %w", ErrUnknownSong)}, nil
+		}
 		if gate != nil {
 			<-gate
 		}
@@ -1163,5 +1174,78 @@ func TestAFetchInFlightWhenTheSessionIsReplacedLeavesNothingBehind(t *testing.T)
 	}
 	if len(r.src.imgFetching) != 0 {
 		t.Fatal("an in-flight entry leaked")
+	}
+}
+
+func TestASongThePlayerForgotGetsItsPictureAfterAPageReread(t *testing.T) {
+	r := newSongRig(t)
+	r.library(nil, []TrackRow{song(1, songKey(1)), song(2, songKey(2))})
+	r.open(0)
+	uri := trackURIPrefix + songID(1)
+	r.mu.Lock()
+	r.forgot[uri] = true
+	r.mu.Unlock()
+	reads := r.pageAsks()
+	got := r.settle(r.songReq(0, 0), never)
+	if len(got.Rows[0].Cell) != art.CellBytes || len(got.Rows[1].Cell) != art.CellBytes {
+		t.Fatalf("rows without a picture: %d and %d bytes", len(got.Rows[0].Cell), len(got.Rows[1].Cell))
+	}
+	if n := r.pageAsks() - reads; n != 1 {
+		t.Fatalf("%d page reads, want one", n)
+	}
+	if n := r.asksFor(uri); n != 2 {
+		t.Fatalf("%d asks for the song, want the refused one and one more", n)
+	}
+	s := r.src
+	s.mu.Lock()
+	failed := len(s.imgFailed)
+	s.mu.Unlock()
+	if failed != 0 {
+		t.Fatalf("%d failures remembered", failed)
+	}
+}
+
+func TestASongTheRereadDoesNotTeachIsAnOrdinaryFailure(t *testing.T) {
+	r := newSongRig(t)
+	r.library(nil, []TrackRow{song(1, songKey(1))})
+	r.open(0)
+	uri := trackURIPrefix + songID(1)
+	r.mu.Lock()
+	r.unknown[uri] = true
+	r.mu.Unlock()
+	reads := r.pageAsks()
+	got := r.settle(r.songReq(0, 0), never)
+	if got.Rows[0].Cell != nil || got.Rows[0].Key != "" {
+		t.Fatalf("a picture the player never had: %+v", got.Rows[0])
+	}
+	if n := r.pageAsks() - reads; n != 1 {
+		t.Fatalf("%d page reads, want one", n)
+	}
+	if n := r.asksFor(uri); n != 2 {
+		t.Fatalf("%d asks, want two", n)
+	}
+	// Failed like any other: no more reads or asks until the retry is due.
+	r.settle(r.songReq(0, 0), never)
+	r.clk.Advance(coverRetry - time.Second)
+	r.settle(r.songReq(0, 0), never)
+	if r.pageAsks()-reads != 1 || r.asksFor(uri) != 2 {
+		t.Fatalf("looped: %d reads, %d asks", r.pageAsks()-reads, r.asksFor(uri))
+	}
+}
+
+func TestAnUnknownSongAckIsTold(t *testing.T) {
+	sess := newSession(nil, hello{})
+	ch, err := sess.register(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.resolve(1, false, "unknown song")
+	if r := <-ch; !errors.Is(r.err, ErrUnknownSong) {
+		t.Fatalf("error %v", r.err)
+	}
+	ch, _ = sess.register(2)
+	sess.resolve(2, false, "failed")
+	if r := <-ch; r.err == nil || errors.Is(r.err, ErrUnknownSong) {
+		t.Fatalf("error %v", r.err)
 	}
 }

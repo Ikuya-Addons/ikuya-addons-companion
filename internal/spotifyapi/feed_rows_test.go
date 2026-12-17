@@ -1,6 +1,7 @@
 package spotifyapi
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -316,12 +317,17 @@ func TestAskCoverForASongUsesItsAlbumPicture(t *testing.T) {
 			t.Fatalf("after ask %d the picture was fetched %d times", i, n)
 		}
 	}
-	// A song that was never listed, and one whose album has no picture.
+	// A song that was never listed (or has been forgotten), and one whose album
+	// has no picture, are told apart from a list that has none: the companion
+	// reads the page again for the first.
 	for _, id := range []string{tid3, "0000000000000000000000"} {
 		rep, _ := r.feed.Ask("cover", map[string]any{"uri": "spotify:track:" + id}, time.Second)
-		if rep.Err == nil || !strings.Contains(rep.Err.Error(), "no picture is known") {
+		if !errors.Is(rep.Err, spicetify.ErrUnknownSong) {
 			t.Errorf("cover of %s: %+v", id, rep)
 		}
+	}
+	if rep, _ := r.feed.Ask("cover", map[string]any{"uri": "spotify:album:" + tid3}, time.Second); rep.Err == nil || errors.Is(rep.Err, spicetify.ErrUnknownSong) || !strings.Contains(rep.Err.Error(), "no picture is known") {
+		t.Errorf("cover of an album nobody knows: %+v", rep)
 	}
 	// A picture on a host that is not allowed is still refused.
 	rep, _ := r.feed.Ask("cover", map[string]any{"uri": "spotify:track:" + tid2}, time.Second)

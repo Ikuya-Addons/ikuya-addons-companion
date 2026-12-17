@@ -100,6 +100,9 @@ func (s *session) resolve(id uint64, ok bool, reason string) {
 	case "no lyrics":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w", media.ErrNoLyrics)}
 		return
+	case "unknown song":
+		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w", ErrUnknownSong)}
+		return
 	case "unavailable":
 		ch <- ackResult{err: fmt.Errorf("spicetify: extension refused the command: %w: unavailable", media.ErrUnsupported)}
 		return
@@ -191,9 +194,10 @@ type Source struct {
 	search searchState // the result sets of the game's searches, see search.go
 	covers coverCache  // playlist covers, see covers.go
 	// The album pictures of songs, see songcovers.go. mu guards all of them.
-	songCells    map[string][]byte // prepared cells by picture identity
-	songOrder    []string          // the identities of songCells, oldest first
-	songFetching map[string]bool   // identities being fetched for a song now, at most coverWorkers
+	songCells     map[string][]byte // prepared cells by picture identity
+	songOrder     []string          // the identities of songCells, oldest first
+	songForgotten map[string]bool   // identities the player forgot once, whose pages were dropped to teach it again
+	songFetching  map[string]bool   // identities being fetched for a song now, at most coverWorkers
 	// imgFetching holds every picture identity a fetch of any route (a
 	// library cover, a result's cover, a song) is bringing now; a second want
 	// of one waits for that fetch instead of asking again. imgFailed holds

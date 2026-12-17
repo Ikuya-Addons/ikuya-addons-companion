@@ -1083,6 +1083,9 @@
     for (const map of searchCovers || []) {
       if (map && own.call(map, arg.uri)) return { ok: true, address: map[arg.uri] };
     }
+    // A song the page no longer remembers is told apart from a list it never
+    // had: the companion reads the song's page again and asks once more.
+    if (songCovers && trackUri(arg.uri)) return { ok: false, error: "unknown song" };
     return { ok: false, error: item ? "no cover" : "unknown list" };
   }
 

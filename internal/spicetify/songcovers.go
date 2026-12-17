@@ -1,6 +1,7 @@
 package spicetify
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -26,6 +27,11 @@ const (
 	// the picture's identity alone.
 	imageDiskKey = "image"
 )
+
+// ErrUnknownSong is what a player's answer to a cover request wraps when it
+// no longer remembers the song: it forgot the page the song came from, which
+// is not the same as the song having no picture.
+var ErrUnknownSong = errors.New("spicetify: the player no longer knows this song")
 
 // songWant is a song picture to fetch: its identity and the track to ask it
 // by.
@@ -382,6 +388,30 @@ func (s *Source) startSongFetches() {
 	}
 }
 
+// forgetSong handles the player saying it no longer knows song w: it read the
+// page the song came from long enough ago to have dropped it. The kept pages
+// that hold the song go, so the next request reads one again, which teaches
+// the player the song, and the picture is asked for after that. It reports
+// true when no failure is to be recorded. A song the player does not know
+// right after such a read is an ordinary failure, which ends the loop. Callers
+// hold mu.
+func (s *Source) forgetSong(w songWant) bool {
+	if s.songForgotten[w.ck] {
+		delete(s.songForgotten, w.ck)
+		return false
+	}
+	if s.songForgotten == nil || len(s.songForgotten) >= maxImageFailures {
+		s.songForgotten = map[string]bool{}
+	}
+	s.songForgotten[w.ck] = true
+	for k, p := range s.lib.pages {
+		if slices.Contains(p.ids, w.id) {
+			delete(s.lib.pages, k)
+		}
+	}
+	return true
+}
+
 // fetchSong gets the picture of w.ck: from the disk cache when it holds one,
 // from the player otherwise by asking for the cover of one song of the album.
 // It keeps the prepared cell (or the failure), writes a fetched picture to the
@@ -394,9 +424,12 @@ func (s *Source) fetchSong(sess *session, disk *diskCovers, w songWant) {
 		}
 	}
 	fromDisk := cover != nil
+	forgotten := false
 	if cover == nil {
 		if r, err := s.exchange(sess, "cover", map[string]any{"uri": trackURIPrefix + w.id}, coverTimeout); err == nil && r.err == nil {
 			cover, raw = art.PrepareCell(r.image), r.image
+		} else if err == nil && errors.Is(r.err, ErrUnknownSong) {
+			forgotten = true
 		}
 	}
 	s.mu.Lock()
@@ -409,8 +442,9 @@ func (s *Source) fetchSong(sess *session, disk *diskCovers, w songWant) {
 	delete(s.songFetching, w.ck)
 	if cover != nil {
 		s.storeSongCell(w.ck, cover)
+		delete(s.songForgotten, w.ck)
 	}
-	s.imageDone(w.ck, cover != nil, false)
+	s.imageDone(w.ck, cover != nil, forgotten && s.forgetSong(w))
 	s.wakeImageWaiters(sess)
 	s.startCoverFetches()
 	idle := len(s.songFetching) == 0 && len(s.covers.fetching) == 0

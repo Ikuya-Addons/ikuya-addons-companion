@@ -501,6 +501,12 @@ func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
 		pic = f.imageOf(uri)
 	}
 	if pic == "" {
+		if id, ok := strings.CutPrefix(uri, trackURIPrefix); ok && protocol.ValidTrackID(id) {
+			// Every song the page named with an identity had a picture, so this
+			// one was forgotten (the feed keeps the last few): the companion
+			// reads its page again, which teaches it here again.
+			return spicetify.Reply{Err: spicetify.ErrUnknownSong}
+		}
 		return spicetify.Reply{Err: errors.New("spotify: no picture is known for this row")}
 	}
 	b, err := f.o.Client.Image(ctx, pic)
