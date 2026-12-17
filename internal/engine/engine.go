@@ -127,6 +127,9 @@ type Covers interface {
 	Lookup(key string) (art.CellRef, bool)
 	QueueCell(key string, cell []byte) art.CellState
 	FlushOpenSheet() bool
+	// SheetStuck is true while a full open sheet waits on a failed write: a
+	// refusal then is not final.
+	SheetStuck() bool
 	RegisterCell(key string, file, cell byte)
 	Err() error
 }

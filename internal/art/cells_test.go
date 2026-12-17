@@ -366,16 +366,39 @@ func TestFailedFlushKeepsTheQueueAndSpendsNoFile(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i < retryAfter; i++ {
-		if s.FlushOpenSheet() {
-			t.Fatalf("retried on call %d", i)
-		}
-	}
+	// The next flush is the retry, with no pause in between.
 	if !s.FlushOpenSheet() {
-		t.Fatal("not retried")
+		t.Fatal("not retried at the next flush")
 	}
 	if ref, ok := s.Lookup("k4"); !ok || ref != (CellRef{File: 1, Cell: 4}) {
 		t.Fatalf("%v %v", ref, ok)
+	}
+}
+
+func TestSheetThatKeepsFailingSpendsNoFileAndIsAttemptedOncePerFlush(t *testing.T) {
+	s, dir := visible(t, 5)
+	queueN(s, 0, 5)
+	path := fileOf(dir, 1)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := s.loads[0].next
+	for i := range 3 {
+		if s.FlushOpenSheet() {
+			t.Fatalf("flush %d wrote into a directory", i)
+		}
+		if s.Err() == nil {
+			t.Fatalf("flush %d: no error, so no attempt was made", i)
+		}
+		if s.Err() != nil {
+			t.Fatalf("flush %d tried more than once", i)
+		}
+		if s.loads[0].next != next || s.songFiles != 0 || len(s.open) != 5 {
+			t.Fatalf("flush %d: next %d, files %d, open %d", i, s.loads[0].next, s.songFiles, len(s.open))
+		}
 	}
 }
 
@@ -390,20 +413,44 @@ func TestFullSheetThatCannotBeWrittenTakesNoMoreCells(t *testing.T) {
 	if len(s.open) != SheetCells {
 		t.Fatalf("open %d", len(s.open))
 	}
-	wait := s.flushWait
-	for range retryAfter / 2 {
+	if !s.SheetStuck() {
+		t.Fatal("a full sheet waiting on its write is not reported stuck")
+	}
+	for range 10 {
 		if got := s.QueueCell("extra", cellN(99)); got != CellRefused {
 			t.Fatalf("%v", got)
 		}
-	}
-	if s.flushWait != wait {
-		t.Fatal("asking for places paced the retry of the write")
 	}
 	if _, ok := s.refused["extra"]; ok {
 		t.Fatal("a transient refusal was remembered")
 	}
 	if s.Held("extra") || len(s.open) != SheetCells {
 		t.Fatal("the cell was kept")
+	}
+	// Once the write goes through the sheet is not stuck and takes cells again.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !s.FlushOpenSheet() || s.SheetStuck() {
+		t.Fatal("the sheet is still stuck after a good write")
+	}
+	if got := s.QueueCell("extra", cellN(99)); got != CellQueued {
+		t.Fatalf("after the write: %v", got)
+	}
+}
+
+func TestOnlyAFullSheetIsStuck(t *testing.T) {
+	s, _ := visible(t, 5)
+	if s.SheetStuck() {
+		t.Fatal("stuck with no open sheet")
+	}
+	queueN(s, 0, 5)
+	if s.SheetStuck() {
+		t.Fatal("a part-full sheet is stuck")
+	}
+	queueN(s, 5, SheetCells) // written at 16
+	if s.SheetStuck() {
+		t.Fatal("a written sheet is stuck")
 	}
 }
 
@@ -417,16 +464,15 @@ func TestNewLoadClearsTheTable(t *testing.T) {
 	queueN(s, 20, 23)        // open
 	s.RegisterCell("registered", 9, 1)
 	s.refused["refused"] = struct{}{}
-	s.flushWait = 7
-	if len(s.whole) == 0 || len(s.cells) == 0 || len(s.open) == 0 || len(s.openKeys) == 0 {
+	if len(s.known) == 0 || len(s.whole) == 0 || len(s.cells) == 0 || len(s.open) == 0 || len(s.openKeys) == 0 {
 		t.Fatal("the setup left something empty")
 	}
 
 	s.OnHello(6, true)
-	if len(s.whole) != 0 || len(s.cells) != 0 || len(s.open) != 0 || len(s.openKeys) != 0 ||
-		len(s.refused) != 0 || s.flushWait != 0 || s.songFiles != 0 || s.rows != 0 {
-		t.Fatalf("a new load kept state: whole %d, cells %d, open %d, openKeys %d, refused %d, wait %d, song files %d, rows %d",
-			len(s.whole), len(s.cells), len(s.open), len(s.openKeys), len(s.refused), s.flushWait, s.songFiles, s.rows)
+	if len(s.known) != 0 || len(s.whole) != 0 || len(s.cells) != 0 || len(s.open) != 0 || len(s.openKeys) != 0 ||
+		len(s.refused) != 0 || s.songFiles != 0 || s.rows != 0 {
+		t.Fatalf("a new load kept state: known %d, whole %d, cells %d, open %d, openKeys %d, refused %d, song files %d, rows %d",
+			len(s.known), len(s.whole), len(s.cells), len(s.open), len(s.openKeys), len(s.refused), s.songFiles, s.rows)
 	}
 	for _, key := range []string{keyN(0), keyN(20), "registered", "refused"} {
 		if s.Held(key) {

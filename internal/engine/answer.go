@@ -266,7 +266,9 @@ func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 // still waiting for: the player's pending count and the rows that wait. hold
 // is true while the answer should not be sent yet: Total is above 0, or the
 // page is still loading, and ListWait has not passed since the request was
-// first seen.
+// first seen. serveList always has the request pending, so its first-seen
+// time and its flush flag are on e.pending; a call with no pending request
+// (a test) flushes on every call.
 func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l protocol.List, hold bool) {
 	l = protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
 	held := func(string) bool { return false }
@@ -290,6 +292,7 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 	total := int(a.Pending)
 	if e.covers != nil {
 		var waiting []int
+		stuck := false
 		for i, row := range rows {
 			if row.Key == "" {
 				continue
@@ -309,6 +312,9 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 				default:
 					if e.covers.NeedsReload() {
 						total++ // not final: the game has to reload first
+					} else if e.covers.SheetStuck() {
+						total++ // not final: the full sheet is waiting on a write
+						stuck = true
 					}
 				}
 			case e.covers.Held(row.Key):
@@ -316,7 +322,7 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 			}
 		}
 		waiting = e.settleSongRows(l.SongCovers, rows, waiting)
-		if len(waiting) > 0 && a.Pending == 0 && (p == nil || !p.flushed) {
+		if (len(waiting) > 0 || stuck) && a.Pending == 0 && (p == nil || !p.flushed) {
 			if p != nil {
 				p.flushed = true
 			}

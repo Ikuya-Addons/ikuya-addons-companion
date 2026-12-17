@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ type songTable struct {
 	flushes    int
 	registered []registration
 	nextFile   byte
+	failWrites int // the next sheet writes that fail, leaving the sheet open
 }
 
 func (t *songTable) init() {
@@ -37,12 +39,17 @@ func (t *songTable) init() {
 	}
 }
 
-func (t *songTable) write() {
+func (t *songTable) write() bool {
+	if t.failWrites > 0 {
+		t.failWrites--
+		return false
+	}
 	t.nextFile++
 	for i, k := range t.open {
 		t.cells[k] = art.CellRef{File: t.nextFile, Cell: byte(i)}
 	}
 	t.open = nil
+	return true
 }
 
 func (c *fakeCovers) Held(key string) bool {
@@ -50,16 +57,7 @@ func (c *fakeCovers) Held(key string) bool {
 	if _, ok := c.songs.cells[key]; ok {
 		return true
 	}
-	return slicesContains(c.songs.open, key)
-}
-
-func slicesContains(s []string, k string) bool {
-	for _, v := range s {
-		if v == k {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(c.songs.open, key)
 }
 
 func (c *fakeCovers) Lookup(key string) (art.CellRef, bool) {
@@ -75,19 +73,20 @@ func (c *fakeCovers) QueueCell(key string, cell []byte) art.CellState {
 	if _, ok := t.cells[key]; ok {
 		return art.CellPlaced
 	}
-	if slicesContains(t.open, key) {
+	if slices.Contains(t.open, key) {
 		return art.CellQueued
 	}
-	if c.reload || t.refuse[key] || len(cell) != art.CellBytes {
+	if c.reload || t.refuse[key] || len(cell) != art.CellBytes || len(t.open) >= art.SheetCells {
 		return art.CellRefused
 	}
 	t.open = append(t.open, key)
-	if len(t.open) == art.SheetCells {
-		t.write()
+	if len(t.open) == art.SheetCells && t.write() {
 		return art.CellPlaced
 	}
 	return art.CellQueued
 }
+
+func (c *fakeCovers) SheetStuck() bool { return len(c.songs.open) >= art.SheetCells }
 
 func (c *fakeCovers) FlushOpenSheet() bool {
 	t := &c.songs
@@ -96,8 +95,7 @@ func (c *fakeCovers) FlushOpenSheet() bool {
 	if len(t.open) == 0 {
 		return false
 	}
-	t.write()
-	return true
+	return t.write()
 }
 
 func (c *fakeCovers) RegisterCell(key string, file, cell byte) {
@@ -530,4 +528,35 @@ func TestCellWholeMatchesProtocol(t *testing.T) {
 	if art.CellWhole != protocol.CellWhole {
 		t.Fatalf("art.CellWhole %d, protocol.CellWhole %d", art.CellWhole, protocol.CellWhole)
 	}
+}
+
+func TestAFailedSheetWriteDoesNotMakeLaterRowsFinal(t *testing.T) {
+	r := newRig(t)
+	for i := range 15 {
+		r.covers.QueueCell(string(rune('A'+i)), picOf("e"))
+	}
+	r.covers.songs.failWrites = 2
+	r.songPlayer(scripted(protocol.ListOK, 0, "x", "y", "z"))
+	r.link(nonceA)
+	// x is the 16th cell and its write fails; y and z find the sheet full. The
+	// flush of this request fails too. Nothing is final yet: the answer says
+	// three rows are still wanted.
+	r.see(win1, listRequestPx(1, songReq(protocol.ListSongCovers, 0, 0)))
+	r.advance(ListWait)
+	r.e.Tick()
+	r.wantSong(1, 0, songAnswer(protocol.ListSongCovers, protocol.ListOK, 4, 0, 0, 3, songFiles(0, 0, 0, 0)[:3]))
+	if got := r.covers.songs.flushes; got != 1 {
+		t.Fatalf("%d flushes in one request, want 1", got)
+	}
+	// The next request retries the write at once; x gets its cell, and y and z,
+	// refused while the sheet was stuck, are still wanted, not final.
+	r.see(win1, listRequestPx(2, songReq(protocol.ListSongCovers, 0, 0)))
+	r.advance(ListWait)
+	r.e.Tick()
+	r.wantSong(2, 1, songAnswer(protocol.ListSongCovers, protocol.ListOK, 4, 0, 0, 2,
+		[]protocol.SongCover{{File: 21, Cell: 15}, {}, {}}))
+	// The sheet is out: y and z get cells and the answer is final.
+	r.see(win1, listRequestPx(3, songReq(protocol.ListSongCovers, 0, 0)))
+	r.wantSong(3, 2, songAnswer(protocol.ListSongCovers, protocol.ListOK, 4, 0, 0, 0,
+		[]protocol.SongCover{{File: 21, Cell: 15}, {File: 22, Cell: 0}, {File: 22, Cell: 1}}))
 }

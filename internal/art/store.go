@@ -63,7 +63,6 @@ type Store struct {
 	openKeys  map[string]int     // the keys of open, with their place in it
 	refused   map[string]struct{}
 	songFiles int // files song sheets took in the running load
-	flushWait int // calls still to skip before a failed sheet write is tried again
 
 	haveGen bool
 	gen     uint64
@@ -83,9 +82,8 @@ type load struct {
 // the oldest are dropped.
 const maxLoads = 16
 
-// retryAfter is how many calls (Slot for a cover, FlushOpenSheet for a song
-// sheet) a picture whose file could not be written waits before the write is
-// tried again.
+// retryAfter is how many Slot calls a cover whose file could not be written
+// waits before the write is tried again.
 const retryAfter = 40
 
 const indexVersion = 2
@@ -220,7 +218,7 @@ func (s *Store) OnHello(nonce uint32, sawPool bool) {
 		clear(s.openKeys)
 		clear(s.refused)
 		s.open = nil
-		s.rows, s.songFiles, s.flushWait = 0, 0, 0
+		s.rows, s.songFiles = 0, 0
 		changed = true
 	}
 	if !changed {

@@ -92,17 +92,18 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 	if len(cell) != CellBytes || !s.live || s.mode != poolSeen {
 		return CellRefused
 	}
+	if _, ok := s.refused[key]; ok {
+		return CellRefused // before the hash: a source sends the bytes again at every ask
+	}
 	if file, ok := s.whole[sha256.Sum256(cell)]; ok {
 		s.cells[key] = CellRef{File: file, Cell: CellWhole}
 		return CellPlaced
 	}
-	if _, ok := s.refused[key]; ok {
-		return CellRefused
-	}
 	if len(s.open) >= SheetCells {
 		// A full sheet whose write failed takes nothing more until it is
-		// out; FlushOpenSheet is what tries the write again, so the pace of
-		// the retries does not depend on how many pictures are asked for.
+		// out (SheetStuck); FlushOpenSheet is what tries the write again, so
+		// the pace of the retries does not depend on how many pictures are
+		// asked for.
 		return CellRefused
 	}
 	if len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget) {
@@ -118,23 +119,18 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 	return CellQueued
 }
 
+// SheetStuck reports whether the open sheet is full and waiting on a write
+// that failed: it takes no more cells until FlushOpenSheet gets it out, so a
+// refusal meanwhile is not final.
+func (s *Store) SheetStuck() bool { return len(s.open) >= SheetCells }
+
 // FlushOpenSheet writes the open sheet now, part full, and places its keys.
 // It is false when no sheet is open or the write did not happen; after a
-// failed write the cells stay queued and no file is spent, and the next
-// attempt is made after retryAfter calls.
+// failed write the cells stay queued, no file is spent, and the next call
+// tries again. The caller sets the pace: once per answered request.
 func (s *Store) FlushOpenSheet() (written bool) {
-	return s.tryWriteOpen()
-}
-
-// tryWriteOpen is writeOpen, held back while a failed write waits.
-func (s *Store) tryWriteOpen() bool {
 	if len(s.open) == 0 {
 		return false
-	}
-	if s.flushWait > 0 {
-		if s.flushWait--; s.flushWait > 0 {
-			return false
-		}
 	}
 	return s.writeOpen()
 }
@@ -151,7 +147,6 @@ func (s *Store) writeOpen() bool {
 	file, failed := s.placeCounted(Sheet(cells), true, true)
 	switch {
 	case failed:
-		s.flushWait = retryAfter
 		return false
 	case file == 0:
 		// The pool is used up: these pictures will not get a place.
@@ -165,6 +160,5 @@ func (s *Store) writeOpen() bool {
 	}
 	s.open = nil
 	clear(s.openKeys)
-	s.flushWait = 0
 	return file != 0
 }
