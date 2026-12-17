@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,10 +11,10 @@ import (
 	"github.com/wowify/wowify/companion/internal/engine"
 )
 
-// autoFake is a game that is closed, with all three parts a release behind.
+// autoFake is a game that is closed, with both parts a release behind.
 func autoFake() *fake {
 	f := newFake()
-	f.bothArchives()
+	f.withAddonAsset()
 	f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 	f.fullState = addon.State{Installed: true, Version: "1.0.0"}
 	f.status = engine.Status{Phase: engine.Asleep}
@@ -30,26 +31,17 @@ func autoTicks(a *App, n int) {
 
 func TestEachSwitchRunsOnlyItsOwnPart(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		cfg   config.Config
-		setup func(*fake)
-		want  string
+		name string
+		cfg  config.Config
+		want string
 	}{
-		{"addon", config.Config{AutoUpdateAddon: true}, nil,
+		{"addon", config.Config{AutoUpdateAddon: true},
 			"Latest,FetchAsset,Install,RemoveAll"},
-		// The Full Player runs against the WoWify addon of its release, so that one
-		// is in place already: otherwise its row is greyed.
-		{"full player", config.Config{AutoUpdateFullPlayer: true},
-			func(f *fake) { f.addonState = addon.State{Installed: true, Version: "2.0.0"} },
-			"Latest,FetchAsset,InstallFull,RemoveAll"},
-		{"companion", config.Config{AutoUpdate: true}, nil,
+		{"companion", config.Config{AutoUpdate: true},
 			"Latest,Writable,Fetch,Swap,RemoveAll,Quit"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := autoFake()
-			if tc.setup != nil {
-				tc.setup(f)
-			}
 			a, _ := newApp(t, f, tc.cfg)
 			autoTicks(a, 8)
 			if got := f.order(); got != tc.want {
@@ -61,19 +53,18 @@ func TestEachSwitchRunsOnlyItsOwnPart(t *testing.T) {
 
 func TestAllSwitchesRunInOrder(t *testing.T) {
 	f := autoFake()
-	a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+	a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true})
 	autoTicks(a, 1) // checks
 	var after []string
-	for range 3 { // one job per tick
+	for range 2 { // one job per tick
 		autoTicks(a, 1)
 		after = append(after, f.order())
 	}
-	want := "Latest,FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
+	want := "Latest,FetchAsset,Install,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
 	if got := f.order(); got != want {
 		t.Errorf("order = %s\nwant    %s", got, want)
 	}
-	if after[0] != "Latest,FetchAsset,Install,RemoveAll" ||
-		after[1] != "Latest,FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll" {
+	if after[0] != "Latest,FetchAsset,Install,RemoveAll" {
 		t.Errorf("more than one job in a tick: %q", after)
 	}
 }
@@ -81,7 +72,7 @@ func TestAllSwitchesRunInOrder(t *testing.T) {
 func TestNoSwitchNeverFetchesAnything(t *testing.T) {
 	check := func(t *testing.T, f *fake) {
 		t.Helper()
-		for _, name := range []string{"Fetch", "FetchAsset", "Install", "InstallFull", "RemoveFull", "Swap"} {
+		for _, name := range []string{"Fetch", "FetchAsset", "Install", "Swap"} {
 			if n := f.count(name); n != 0 {
 				t.Errorf("%s was called %d times: %s", name, n, f.order())
 			}
@@ -122,7 +113,7 @@ func TestAddonsWaitForTheGameToClose(t *testing.T) {
 	}{{engine.Linked, false}, {engine.Listening, false}, {engine.NoAddon, false}, {engine.Stopped, false}, {engine.Asleep, true}} {
 		f := autoFake()
 		f.status = engine.Status{Phase: tc.phase}
-		a, _ := newApp(t, f, config.Config{AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+		a, _ := newApp(t, f, config.Config{AutoUpdateAddon: true})
 		autoTicks(a, 4)
 		if ran := f.count("Install") == 1; ran != tc.runs {
 			t.Errorf("phase %v: ran %v, want %v (%s)", tc.phase, ran, tc.runs, f.order())
@@ -135,7 +126,7 @@ func TestAddonsWaitForTheGameToClose(t *testing.T) {
 
 func TestAddonsDoNotWaitForMusicButTheCompanionDoes(t *testing.T) {
 	r := newDirectApp(t, config.Config{AutoUpdate: true, AutoUpdateAddon: true, SpotifyDirect: true}, "connected")
-	r.f.bothArchives()
+	r.f.withAddonAsset()
 	r.f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 	r.f.status = engine.Status{Phase: engine.Asleep}
 	r.setPlaying(true)
@@ -230,38 +221,37 @@ func TestFailedLookupIsNotRetriedByTick(t *testing.T) {
 	}
 }
 
-func TestFullPlayerIsNeverInstalledByItself(t *testing.T) {
+func TestAFailedAddonJobDoesNotHoldBackTheCompanionsOwnUpdate(t *testing.T) {
 	f := autoFake()
-	f.addonState = addon.State{Installed: true, Version: "2.0.0"}
-	f.fullState = addon.State{}
-	a, _ := newApp(t, f, config.Config{AutoUpdateFullPlayer: true})
-	autoTicks(a, 10)
-	if f.count("FetchAsset") != 0 || f.count("InstallFull") != 0 {
-		t.Errorf("installed by itself: %s", f.order())
+	f.assetErr = errors.New("offline")
+	a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true})
+	autoTicks(a, 6)
+	if f.count("FetchAsset") != 1 || f.count("Install") != 0 {
+		t.Errorf("the addon went on after its download failed: %s", f.order())
+	}
+	if f.count("Fetch") != 1 || f.quits != 1 {
+		t.Errorf("the companion's own update was held back: %s", f.order())
 	}
 }
 
-func TestFullPlayerWaitsWhenTheWoWifyAddonIsBehind(t *testing.T) {
-	t.Run("addon switch off", func(t *testing.T) {
-		f := autoFake()
-		a, _ := newApp(t, f, config.Config{AutoUpdateFullPlayer: true})
-		autoTicks(a, 10)
-		if f.count("FetchAsset") != 0 || f.count("InstallFull") != 0 {
-			t.Errorf("the Full Player was installed against an old addon: %s", f.order())
-		}
-	})
-	t.Run("addon job failed", func(t *testing.T) {
-		f := autoFake()
-		f.assetErr = errors.New("offline")
-		a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
-		autoTicks(a, 6)
-		if f.count("FetchAsset") != 1 || f.count("InstallFull") != 0 {
-			t.Errorf("the Full Player went on after the addon failed: %s", f.order())
-		}
-		if f.count("Fetch") != 1 || f.quits != 1 {
-			t.Errorf("the companion's own update was held back: %s", f.order())
-		}
-	})
+func TestAnAddonSwitchNeverRunsWhileAnotherJobRuns(t *testing.T) {
+	f := autoFake()
+	f.fetchGate = make(chan struct{})
+	a, _ := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true})
+	autoTicks(a, 1) // the check
+	// The companion's own job is held in its download.
+	if err := a.Do("updatePart", raw("companion")); err != nil {
+		t.Fatal(err)
+	}
+	waitForCall(t, f, "Fetch")
+	for range 5 {
+		a.Tick()
+	}
+	if f.count("Install") != 0 || f.count("FetchAsset") != 0 {
+		t.Errorf("the addon ran beside another job: %s", f.order())
+	}
+	close(f.fetchGate)
+	a.wait()
 }
 
 func TestMissingWoWifyAddonIsInstalledWhenItsSwitchIsOn(t *testing.T) {
@@ -286,11 +276,10 @@ func TestSetPartAutoUpdateSavesEachKey(t *testing.T) {
 	get := map[string]func(config.Config) bool{
 		"companion": func(c config.Config) bool { return c.AutoUpdate },
 		"addon":     func(c config.Config) bool { return c.AutoUpdateAddon },
-		"full":      func(c config.Config) bool { return c.AutoUpdateFullPlayer },
 	}
 	for name, read := range get {
 		t.Run(name, func(t *testing.T) {
-			a, store := newApp(t, newFake(), config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
+			a, store := newApp(t, newFake(), config.Config{AutoUpdate: true, AutoUpdateAddon: true})
 			for _, on := range []bool{false, true} {
 				if err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": name, "on": on})); err != nil {
 					t.Fatal(err)
@@ -309,9 +298,12 @@ func TestSetPartAutoUpdateSavesEachKey(t *testing.T) {
 	}
 	t.Run("unknown part", func(t *testing.T) {
 		a, _ := newApp(t, newFake(), config.Config{})
-		err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": "everything", "on": true}))
-		if err == nil || err.Error() != `unknown part "everything"` {
-			t.Errorf("err = %v", err)
+		// The Full Player has no switch of its own any more.
+		for _, name := range []string{"everything", "full"} {
+			err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": name, "on": true}))
+			if err == nil || err.Error() != `unknown part "`+name+`"` {
+				t.Errorf("%s: err = %v", name, err)
+			}
 		}
 	})
 	t.Run("bad argument", func(t *testing.T) {
@@ -359,25 +351,11 @@ func TestAnInstallThatChangesNothingIsNotTriedAgainEverySecond(t *testing.T) {
 	}
 }
 
-func TestAFullPlayerRemovalThatPanicsDoesNotHoldBackItsUpdate(t *testing.T) {
+func TestThereIsNoWayToRemoveTheFullPlayer(t *testing.T) {
 	f := autoFake()
-	d := f.deps(t, config.Config{})
-	d.RemoveFull = func(string) error { panic("boom") }
-	a := New(d)
-	_ = a.Do("checkUpdate", nil)
-	a.wait()
-	if err := a.Do("removeFullPlayer", nil); err != nil {
-		t.Fatal(err)
-	}
-	a.wait()
-	if row := a.Snapshot().Parts.Full; row.Job != "failed" {
-		t.Fatalf("setup: full row = %+v", row)
-	}
-	a.mu.Lock()
-	failedFor := a.fullJob.failedFor
-	a.mu.Unlock()
-	if failedFor != "" {
-		t.Errorf("failedFor = %q: a removal is not a failed update", failedFor)
+	a, _ := newApp(t, f, config.Config{})
+	if err := a.Do("removeFullPlayer", nil); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Errorf("err = %v, want unknown action", err)
 	}
 }
 
@@ -385,14 +363,14 @@ func TestAFullPlayerRemovalThatPanicsDoesNotHoldBackItsUpdate(t *testing.T) {
 // off by leaving a field out.
 func TestSettingAPartSwitchNeedsAValue(t *testing.T) {
 	f := autoFake()
-	a, store := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true, AutoUpdateFullPlayer: true})
-	for _, part := range []string{"companion", "addon", "full"} {
+	a, store := newApp(t, f, config.Config{AutoUpdate: true, AutoUpdateAddon: true})
+	for _, part := range []string{"companion", "addon"} {
 		err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": part}))
 		if err == nil {
 			t.Errorf("%s: a request without a value was accepted", part)
 		}
 	}
-	if c := store.Get(); !c.AutoUpdate || !c.AutoUpdateAddon || !c.AutoUpdateFullPlayer {
+	if c := store.Get(); !c.AutoUpdate || !c.AutoUpdateAddon {
 		t.Errorf("a switch changed: %+v", c)
 	}
 	if err := a.Do("setPartAutoUpdate", raw(map[string]any{"part": "addon", "on": false})); err != nil {

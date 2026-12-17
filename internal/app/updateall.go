@@ -13,10 +13,9 @@ var errNothingToUpdate = errors.New("There is nothing to update")
 
 // allPlanLocked is the parts Update all would run, in run order. Nothing is
 // listed while no release is known: a row then shows what is installed and
-// offers nothing to update. The Full Player is only ever updated, never
-// installed, by this; it counts when its button is not greyed, or when it is
-// greyed only because the WoWify addon is behind and that addon is in the run.
-// The companion counts when its own update is due. a.mu is held.
+// offers nothing to update. The addon (which carries the Full Player) counts
+// when its row offers an action; the companion counts when its own update is
+// due. a.mu is held.
 func (a *App) allPlanLocked() []part {
 	arel := a.addonRelLocked()
 	if a.upd.rel == nil && arel == nil {
@@ -31,14 +30,6 @@ func (a *App) allPlanLocked() []part {
 			}
 		case partAddon:
 			if arel != nil && a.planLocked(p).action != "" {
-				parts = append(parts, p)
-			}
-		case partFull:
-			plan := a.planLocked(p)
-			if arel == nil || plan.action == "" || !a.fullSt.Installed {
-				continue
-			}
-			if plan.disabled == "" || (plan.disabled == hintWoWifyFirst && slices.Contains(parts, partAddon)) {
 				parts = append(parts, p)
 			}
 		}
@@ -128,11 +119,8 @@ func (a *App) runStep(p part) bool {
 		}
 		return false
 	}
-	switch p {
-	case partAddon:
+	if p == partAddon {
 		return a.runAddon(ctx) && a.partUpToDate(p)
-	case partFull:
-		return a.runFull(ctx) && a.partUpToDate(p)
 	}
 	return a.runCompanion(ctx)
 }
@@ -146,16 +134,13 @@ func (a *App) partUpToDate(p part) bool {
 	return a.planLocked(p).action == ""
 }
 
-// isAddonPart reports whether p is one of the two addons.
-func isAddonPart(p part) bool { return p == partAddon || p == partFull }
+// isAddonPart reports whether p is the addon.
+func isAddonPart(p part) bool { return p == partAddon }
 
 // partName is what a part is called in a sentence.
 func partName(p part) string {
-	switch p {
-	case partAddon:
+	if p == partAddon {
 		return "WoWify addon"
-	case partFull:
-		return "Full Player addon"
 	}
 	return "companion"
 }

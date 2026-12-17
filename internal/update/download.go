@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -154,9 +155,17 @@ func (c *Client) Fetch(ctx context.Context, r Release, dir string, p Progress) (
 	case sigURL == "":
 		return "", "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
-	items := []fetchItem{{exeName, exeURL}}
+	// A release may list the program under both of its names; the one the signed
+	// checksums carry is the one downloaded, the preferred name first.
+	exe := fetchItem{name: exeName, url: exeURL}
+	for _, n := range companionAssets {
+		if u := r.Assets[n]; u != "" && n != exeName {
+			exe.alts = append(exe.alts, fetchItem{name: n, url: u})
+		}
+	}
+	items := []fetchItem{exe}
 	if !r.SkipAddon {
-		items = append(items, fetchItem{zipName, zipURL})
+		items = append(items, fetchItem{name: zipName, url: zipURL})
 	}
 	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, items)
 	if err != nil {
@@ -191,15 +200,35 @@ func (c *Client) FetchAsset(ctx context.Context, r Release, name, dir string, p 
 	case sigURL == "":
 		return "", fmt.Errorf("the release has no %s", signatureAsset)
 	}
-	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, []fetchItem{{name, url}})
+	paths, err := c.fetchVerified(ctx, r, dir, p, sumsURL, sigURL, []fetchItem{{name: name, url: url}})
 	if err != nil {
 		return "", err
 	}
 	return paths[0], nil
 }
 
-// fetchItem is one release asset to download: its file name and URL.
-type fetchItem struct{ name, url string }
+// fetchItem is one release asset to download: its file name and URL. alts are
+// other names the same file may have, taken when the signed checksums have no
+// entry for name but have one for an alternative.
+type fetchItem struct {
+	name, url string
+	alts      []fetchItem
+}
+
+// choose returns the item to download for the signed checksums: the item itself
+// when they carry its name, else the first alternative they carry, else the item
+// (whose missing entry is then reported).
+func (it fetchItem) choose(sums map[string]string) fetchItem {
+	if sums[it.name] != "" {
+		return it
+	}
+	for _, alt := range it.alts {
+		if sums[alt.name] != "" {
+			return alt
+		}
+	}
+	return it
+}
 
 // fetchVerified checks every URL, downloads checksums.txt and verifies its
 // signature, then downloads each item to "<name>.download", checks its digest
@@ -208,12 +237,16 @@ type fetchItem struct{ name, url string }
 // created is removed. The caller has already checked SigningKey and that the
 // URLs are present.
 func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Progress, sumsURL, sigURL string, items []fetchItem) (paths []string, err error) {
+	urls := []string{sumsURL, sigURL}
 	for _, it := range items {
-		if err := safeName(it.name); err != nil {
-			return nil, err
+		for _, c := range append([]fetchItem{it}, it.alts...) {
+			if err := safeName(c.name); err != nil {
+				return nil, err
+			}
+			urls = append(urls, c.url)
 		}
 	}
-	for _, u := range append([]string{sumsURL, sigURL}, itemURLs(items)...) {
+	for _, u := range urls {
 		if err := r.checkAssetURL(u); err != nil {
 			return nil, err
 		}
@@ -232,8 +265,10 @@ func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Pro
 	if err != nil {
 		return nil, err
 	}
-	for _, it := range items {
-		if sums[it.name] == "" {
+	items = slices.Clone(items)
+	for i, it := range items {
+		items[i] = it.choose(sums)
+		if sums[items[i].name] == "" {
 			return nil, fmt.Errorf("checksums.txt has no entry for %s", it.name)
 		}
 	}
@@ -266,14 +301,6 @@ func (c *Client) fetchVerified(ctx context.Context, r Release, dir string, p Pro
 	}
 	pt.report(true)
 	return paths, nil
-}
-
-func itemURLs(items []fetchItem) []string {
-	urls := make([]string, len(items))
-	for i, it := range items {
-		urls[i] = it.url
-	}
-	return urls
 }
 
 // fetchChecksums downloads checksums.txt and its signature and returns the

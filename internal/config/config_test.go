@@ -257,7 +257,7 @@ func TestLoadKeepsEmptyMode(t *testing.T) {
 }
 
 func TestAutoUpdatePartsDefaultToOffAndRoundTrip(t *testing.T) {
-	if z := (Config{}); z.AutoUpdate || z.AutoUpdateAddon || z.AutoUpdateFullPlayer {
+	if z := (Config{}); z.AutoUpdate || z.AutoUpdateAddon {
 		t.Fatalf("zero config: %+v", z)
 	}
 	p := filepath.Join(t.TempDir(), "c.json")
@@ -268,14 +268,14 @@ func TestAutoUpdatePartsDefaultToOffAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"autoUpdateAddon": false`) || !strings.Contains(string(b), `"autoUpdateFullPlayer": false`) {
+	if !strings.Contains(string(b), `"autoUpdateAddon": false`) || strings.Contains(string(b), "autoUpdateFullPlayer") {
 		t.Fatalf("file = %s", b)
 	}
 	if err := Save(p, Config{AutoUpdateAddon: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load(p)
-	if err != nil || !got.AutoUpdateAddon || got.AutoUpdateFullPlayer || got.AutoUpdate {
+	if err != nil || !got.AutoUpdateAddon || got.AutoUpdate {
 		t.Fatalf("round trip: %+v err=%v", got, err)
 	}
 }
@@ -313,8 +313,8 @@ func TestMigrateAutoUpdate(t *testing.T) {
 				t.Fatalf("changed = %v, want %v", changed, tt.changed)
 			}
 			if tt.changed {
-				if !got.AutoUpdateAddon || !got.AutoUpdateFullPlayer || !got.AutoUpdate {
-					t.Fatalf("got %+v, want both parts on", got)
+				if !got.AutoUpdateAddon || !got.AutoUpdate {
+					t.Fatalf("got %+v, want the addon part on", got)
 				}
 			} else if got != in {
 				t.Fatalf("got %+v, want it unchanged", got)
@@ -335,9 +335,7 @@ func TestMigrateAutoUpdateRunsOnce(t *testing.T) {
 	if !changed {
 		t.Fatal("first run did not migrate")
 	}
-	if _, err := st.Update(func(c *Config) {
-		c.AutoUpdateAddon, c.AutoUpdateFullPlayer = next.AutoUpdateAddon, next.AutoUpdateFullPlayer
-	}); err != nil {
+	if _, err := st.Update(func(c *Config) { c.AutoUpdateAddon = next.AutoUpdateAddon }); err != nil {
 		t.Fatal(err)
 	}
 	if _, changed, _ := MigrateAutoUpdate(p, st.Get()); changed {

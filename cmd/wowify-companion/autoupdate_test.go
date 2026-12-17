@@ -9,7 +9,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/config"
 )
 
-func TestMigrateAutoUpdateSavesBothKeysOnce(t *testing.T) {
+func TestMigrateAutoUpdateSavesTheAddonKeyOnce(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(p, []byte(`{"autoUpdate":true}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -23,23 +23,23 @@ func TestMigrateAutoUpdateSavesBothKeysOnce(t *testing.T) {
 	logf := func(f string, _ ...any) { logged = append(logged, f) }
 
 	migrateAutoUpdate(st, p, logf)
-	if got := st.Get(); !got.AutoUpdateAddon || !got.AutoUpdateFullPlayer {
+	if got := st.Get(); !got.AutoUpdateAddon {
 		t.Fatalf("store after migration: %+v", got)
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"autoUpdateAddon": true`) || !strings.Contains(string(b), `"autoUpdateFullPlayer": true`) {
+	if !strings.Contains(string(b), `"autoUpdateAddon": true`) || strings.Contains(string(b), "autoUpdateFullPlayer") {
 		t.Fatalf("file = %s", b)
 	}
 
-	// The player turns one part off; a second run leaves that choice alone.
-	if _, err := st.Update(func(c *config.Config) { c.AutoUpdateFullPlayer = false }); err != nil {
+	// The player turns the part off; a second run leaves that choice alone.
+	if _, err := st.Update(func(c *config.Config) { c.AutoUpdateAddon = false }); err != nil {
 		t.Fatal(err)
 	}
 	migrateAutoUpdate(st, p, logf)
-	if got := st.Get(); !got.AutoUpdateAddon || got.AutoUpdateFullPlayer {
+	if got := st.Get(); got.AutoUpdateAddon {
 		t.Fatalf("second run changed the store: %+v", got)
 	}
 	if len(logged) != 0 {
@@ -64,7 +64,7 @@ func TestMigrateAutoUpdateLogsAFailedSaveAndChangesNothing(t *testing.T) {
 	if logs != 1 {
 		t.Fatalf("logged %d lines, want 1", logs)
 	}
-	if got := st.Get(); got.AutoUpdateAddon || got.AutoUpdateFullPlayer {
+	if got := st.Get(); got.AutoUpdateAddon {
 		t.Fatalf("store changed after a failed save: %+v", got)
 	}
 }
@@ -77,7 +77,7 @@ func TestMigrateAutoUpdateLogsAnUnreadableFileOnceAndChangesNothing(t *testing.T
 	if logs != 1 {
 		t.Fatalf("logged %d lines, want 1", logs)
 	}
-	if got := st.Get(); got.AutoUpdateAddon || got.AutoUpdateFullPlayer {
+	if got := st.Get(); got.AutoUpdateAddon {
 		t.Fatalf("store changed: %+v", got)
 	}
 }

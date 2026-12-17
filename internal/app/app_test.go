@@ -60,39 +60,43 @@ type fake struct {
 	swapArgs       []string
 	fetchSkipAddon bool // the last Fetch was asked to leave out the addon archive
 	installs       []string
+	// installFullDirs is the Full Player folder each Install was given.
+	installFullDirs []string
 
-	// The optional Full Player. fullForbid makes any call to its dependencies a
-	// test failure (the switch is off); fullT is the test that reports it.
-	fullT          *testing.T
-	fullForbid     bool
-	fullState      addon.State
-	fullRes        addon.InstallResult
-	fullInstallErr error
-	fullRemoveErr  error
-	assetErr       error             // FetchAsset fails, for either addon
-	assetGate      chan struct{}     // when set, FetchAsset waits for it to close
-	assetPanic     bool              // FetchAsset panics
-	assetNames     []string          // the archives FetchAsset was asked for, in order
-	assetRels      []string          // the version of the release each of them came from
-	contexts       []context.Context // the context of each Fetch and FetchAsset call, in order
-	progressed     chan struct{}     // when set, Fetch signals it once its progress is reported
-	fullInstalls   []string
-	fullRemoved    []string
+	// fullState is what the Full Player's folder reads as.
+	fullState  addon.State
+	assetErr   error             // FetchAsset fails
+	assetErrAt int               // when set, only the call with this number (from 1) fails
+	assetGate  chan struct{}     // when set, FetchAsset waits for it to close
+	assetPanic bool              // FetchAsset panics
+	assetNames []string          // the archives FetchAsset was asked for, in order
+	assetRels  []string          // the version of the release each of them came from
+	contexts   []context.Context // the context of each Fetch and FetchAsset call, in order
+	progressed chan struct{}     // when set, Fetch signals it once its progress is reported
 
 	// installNoEffect makes Install succeed without changing what Inspect reads,
 	// as when something else puts the old files back.
 	installNoEffect bool
 	// installVersion, when set, is the version an install leaves behind.
 	installVersion string
+	// installLeavesFull makes Install leave the Full Player's folder as it was,
+	// as a one-folder archive does.
+	installLeavesFull bool
 }
 
-// fullCall records a Full Player dependency being used and fails the test when
-// the switch is meant to be off. Only the three that change something or
-// download are forbidden; reading the folder is always allowed.
-func (f *fake) fullCall(name string) {
-	if f.fullForbid {
-		f.fullT.Errorf("%s was called with the Full Player switched off", name)
+// withFullAsset makes the cached release carry a Full Player archive of its own,
+// as a release in the old shape does.
+func (f *fake) withFullAsset() {
+	if f.latest.Assets == nil {
+		f.latest.Assets = map[string]string{}
 	}
+	f.latest.Assets["WoWify_FullPlayer-"+f.latest.AddonVersion+".zip"] = "https://example.test/fp.zip"
+}
+
+func (f *fake) reset() {
+	f.mu.Lock()
+	f.calls = nil
+	f.mu.Unlock()
 }
 
 // installedVersion is what an install of the addon leaves in the folder: the
@@ -164,7 +168,6 @@ func newFake() *fake {
 }
 
 func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
-	f.fullT = t
 	store := config.NewStore(filepath.Join(t.TempDir(), "config.json"), cfg)
 	return Deps{
 		Store:   store,
@@ -182,15 +185,19 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			defer f.mu.Unlock()
 			return f.addonState
 		},
-		Install: func(zip, dir string) (addon.InstallResult, error) {
+		Install: func(dir, fdir string, zips ...string) (addon.InstallResult, error) {
 			f.rec("Install")
 			if f.installGate != nil {
 				<-f.installGate
 			}
 			f.mu.Lock()
-			f.installs = append(f.installs, zip+"|"+dir)
+			f.installs = append(f.installs, strings.Join(zips, "+")+"|"+dir)
+			f.installFullDirs = append(f.installFullDirs, fdir)
 			if f.installErr == nil && !f.installNoEffect {
 				f.addonState = addon.State{Installed: true, Version: f.installedVersion()}
+				if !f.installLeavesFull && !f.fullState.Dev {
+					f.fullState = addon.State{Installed: true, Version: f.installedVersion()}
+				}
 			}
 			f.mu.Unlock()
 			return f.installRes, f.installErr
@@ -267,37 +274,17 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			defer f.mu.Unlock()
 			return f.fullState
 		},
-		InstallFull: func(zip, dir string) (addon.InstallResult, error) {
-			f.fullCall("InstallFull")
-			f.rec("InstallFull")
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.fullInstalls = append(f.fullInstalls, zip+"|"+dir)
-			if f.fullInstallErr != nil {
-				return addon.InstallResult{}, f.fullInstallErr
-			}
-			f.fullState = addon.State{Installed: true, Version: f.latest.Version}
-			return f.fullRes, nil
-		},
-		RemoveFull: func(dir string) error {
-			f.fullCall("RemoveFull")
-			f.rec("RemoveFull")
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			f.fullRemoved = append(f.fullRemoved, dir)
-			if f.fullRemoveErr == nil {
-				f.fullState = addon.State{}
-			}
-			return f.fullRemoveErr
-		},
 		FetchAsset: func(ctx context.Context, rel update.Release, name, dir string, _ update.Progress) (string, error) {
-			f.fullCall("FetchAsset")
 			f.rec("FetchAsset")
 			f.mu.Lock()
 			f.noteContext(ctx)
 			f.assetNames = append(f.assetNames, name)
 			f.assetRels = append(f.assetRels, rel.Version)
 			boom := f.assetPanic
+			failing := f.assetErr
+			if f.assetErrAt != 0 && len(f.assetNames) != f.assetErrAt {
+				failing = nil
+			}
 			f.mu.Unlock()
 			if boom {
 				panic("boom")
@@ -305,7 +292,7 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			if f.assetGate != nil {
 				<-f.assetGate
 			}
-			return filepath.Join(dir, name), f.assetErr
+			return filepath.Join(dir, name), failing
 		},
 	}
 }
@@ -444,7 +431,7 @@ func TestInstallMyselfThenTheGameLinksChangesNothing(t *testing.T) {
 	}
 	// The daily look for a newer release is not a job of setup; nothing is
 	// downloaded or installed.
-	for _, name := range []string{"FetchAsset", "Install", "InstallFull", "Fetch", "Swap"} {
+	for _, name := range []string{"FetchAsset", "Install", "Fetch", "Swap"} {
 		if n := f.count(name); n != 0 {
 			t.Errorf("%s was called %d times: %s", name, n, f.order())
 		}
@@ -479,7 +466,7 @@ func TestInstallMyselfWithdrawsTheQuestionAndKeepsTheSetupPageReachable(t *testi
 		t.Fatal(err)
 	}
 	a.wait()
-	if f.count("Install") != 1 || f.count("InstallFull") != 0 || f.count("Fetch") != 0 {
+	if f.count("Install") != 1 || f.count("Fetch") != 0 {
 		t.Errorf("order = %s", f.order())
 	}
 }
@@ -638,7 +625,7 @@ func TestSnapshotJSONKeysThePageReads(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"parts.companion.action", "parts.addon.status", "parts.full.disabled", "update.allParts", "update.confirmFor", "notice"} {
+	for _, path := range []string{"parts.companion.action", "parts.addon.status", "parts.addon.disabled", "update.allParts", "update.confirmFor", "notice"} {
 		var cur any = m
 		for k := range strings.SplitSeq(path, ".") {
 			obj, ok := cur.(map[string]any)
@@ -1051,7 +1038,6 @@ func TestFixtureSentencesEqualTheApps(t *testing.T) {
 	}
 	js := string(b)
 	for name, want := range map[string]string{
-		"wowifyFirst":      hintWoWifyFirst,
 		"anotherRuns":      hintBusy,
 		"restartLater":     msgRestartOffered,
 		"restartNow":       msgRestartRunning,
@@ -1065,7 +1051,7 @@ func TestFixtureSentencesEqualTheApps(t *testing.T) {
 		}
 	}
 	// Sentences the fixtures write inline.
-	for _, want := range []string{hintChooseGame, hintDev, hintFullDev, hintWoWifyNewer, hintReload, hintOlder, hintNewer} {
+	for _, want := range []string{hintChooseGame, hintDev, hintReload, hintOlder, hintNewer} {
 		if !strings.Contains(js, "'"+want+"'") {
 			t.Errorf("no fixture holds %q", want)
 		}

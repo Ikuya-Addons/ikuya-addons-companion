@@ -213,12 +213,11 @@ func run() int {
 		},
 		AddonDir: wow.AddonDirFor,
 		Inspect:  addon.Inspect,
-		Install:  addon.Install,
-		// The optional Full Player addon.
+		Install:  addon.InstallAddons,
+		// The Full Player comes with the addon: its folder is read for its version
+		// and written by the one install.
 		FullPlayerDir: wow.FullPlayerDirFor,
 		InspectFull:   addon.FullPlayer.Inspect,
-		InstallFull:   addon.FullPlayer.Install,
-		RemoveFull:    addon.FullPlayer.Remove,
 		FetchAsset:    client.FetchAsset,
 		Latest:        client.Latest,
 		LatestAddon:   client.LatestAddon,

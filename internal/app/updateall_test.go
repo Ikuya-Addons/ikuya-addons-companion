@@ -21,17 +21,17 @@ func allApp(t *testing.T, f *fake) *App {
 	return a
 }
 
-func TestUpdateAllRunsAddonsThenFullPlayerThenCompanion(t *testing.T) {
+func TestUpdateAllRunsTheAddonThenTheCompanion(t *testing.T) {
 	f := autoFake()
 	a := allApp(t, f)
-	if got := a.Snapshot().Update.AllParts; !reflect.DeepEqual(got, []string{"addon", "full", "companion"}) {
+	if got := a.Snapshot().Update.AllParts; !reflect.DeepEqual(got, []string{"addon", "companion"}) {
 		t.Fatalf("AllParts = %v", got)
 	}
 	if err := a.Do("updateAll", nil); err != nil {
 		t.Fatal(err)
 	}
 	a.wait()
-	want := "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
+	want := "FetchAsset,Install,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
 	if got := f.order(); got != want {
 		t.Errorf("order = %s\nwant    %s", got, want)
 	}
@@ -51,7 +51,7 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.wait()
-		for _, name := range []string{"InstallFull", "Fetch", "Swap", "Quit"} {
+		for _, name := range []string{"Install", "Fetch", "Swap", "Quit"} {
 			if n := f.count(name); n != 0 {
 				t.Errorf("%s was called %d times: %s", name, n, f.order())
 			}
@@ -63,15 +63,15 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 		if s.Parts.Addon.Job != "failed" {
 			t.Errorf("addon row = %+v", s.Parts.Addon)
 		}
-		if s.Parts.Full.Action != "update" || s.Parts.Companion.Action != "update" || s.Parts.Full.Job != "" || s.Parts.Companion.Job != "" {
-			t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+		if s.Parts.Companion.Action != "update" || s.Parts.Companion.Job != "" {
+			t.Errorf("the row after it changed: %+v", s.Parts.Companion)
 		}
 	})
-	t.Run("full player", func(t *testing.T) {
+	t.Run("install", func(t *testing.T) {
 		f := autoFake()
 		a := allApp(t, f)
 		f.mu.Lock()
-		f.fullInstallErr = errors.New("denied")
+		f.installErr = errors.New("denied")
 		f.mu.Unlock()
 		if err := a.Do("updateAll", nil); err != nil {
 			t.Fatal(err)
@@ -81,10 +81,10 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 			t.Errorf("order = %s", f.order())
 		}
 		s := a.Snapshot()
-		if s.Toast == nil || s.Toast.Text != "Update all stopped. The Full Player addon did not update." {
+		if s.Toast == nil || s.Toast.Text != "Update all stopped. The WoWify addon did not update." {
 			t.Errorf("toast = %+v", s.Toast)
 		}
-		if s.Parts.Addon.Version != "2.0.0" || s.Parts.Addon.Job != "" || s.Parts.Full.Job != "failed" || s.Parts.Companion.Action != "update" {
+		if s.Parts.Addon.Job != "failed" || s.Parts.Companion.Action != "update" {
 			t.Errorf("rows = %+v", s.Parts)
 		}
 	})
@@ -118,7 +118,7 @@ func TestUpdateAllStopsWhenAnAddonStillOffersAnAction(t *testing.T) {
 	if f.count("Install") != 1 {
 		t.Fatalf("setup: order = %s", f.order())
 	}
-	for _, name := range []string{"InstallFull", "Fetch", "Swap", "Quit"} {
+	for _, name := range []string{"Fetch", "Swap", "Quit"} {
 		if n := f.count(name); n != 0 {
 			t.Errorf("%s was called %d times after the stop: %s", name, n, f.order())
 		}
@@ -127,8 +127,8 @@ func TestUpdateAllStopsWhenAnAddonStillOffersAnAction(t *testing.T) {
 	if s.Toast == nil || s.Toast.Text != "Update all stopped. The WoWify addon did not update." {
 		t.Errorf("toast = %+v", s.Toast)
 	}
-	if s.Parts.Full.Job != "" || s.Parts.Companion.Action != "update" || s.Parts.Companion.Job != "" {
-		t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+	if s.Parts.Companion.Action != "update" || s.Parts.Companion.Job != "" {
+		t.Errorf("the row after it changed: %+v", s.Parts.Companion)
 	}
 }
 
@@ -147,13 +147,13 @@ func TestUpdateAllPanicInOneStepFailsOnlyThatStep(t *testing.T) {
 		if s.Parts.Addon.Job != "failed" {
 			t.Errorf("addon row = %+v", s.Parts.Addon)
 		}
-		if s.Parts.Full.Job != "" || s.Parts.Full.Action != "update" || s.Parts.Companion.Job != "" || s.Parts.Companion.Action != "update" {
-			t.Errorf("the rows after it changed: %+v / %+v", s.Parts.Full, s.Parts.Companion)
+		if s.Parts.Companion.Job != "" || s.Parts.Companion.Action != "update" {
+			t.Errorf("the row after it changed: %+v", s.Parts.Companion)
 		}
 		if n := f.count("FetchAsset"); n != 1 {
 			t.Errorf("a later step ran: %s", f.order())
 		}
-		for _, name := range []string{"Install", "InstallFull", "Fetch", "Swap", "Quit"} {
+		for _, name := range []string{"Install", "Fetch", "Swap", "Quit"} {
 			if f.count(name) != 0 {
 				t.Errorf("%s was called: %s", name, f.order())
 			}
@@ -184,8 +184,8 @@ func TestUpdateAllPanicInOneStepFailsOnlyThatStep(t *testing.T) {
 		if s.Update.State != "failed" || f.quits != 0 {
 			t.Errorf("update = %+v quits %d", s.Update, f.quits)
 		}
-		if s.Parts.Addon.Job != "" || s.Parts.Addon.Version != "2.0.0" || s.Parts.Full.Job != "" || s.Parts.Full.Version != "2.0.0" {
-			t.Errorf("the finished steps changed: %+v / %+v", s.Parts.Addon, s.Parts.Full)
+		if s.Parts.Addon.Job != "" || s.Parts.Addon.Version != "2.0.0" {
+			t.Errorf("the finished step changed: %+v", s.Parts.Addon)
 		}
 		// The gate is open again: the next click is not refused as busy.
 		f.mu.Lock()
@@ -223,7 +223,7 @@ func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupt
 			t.Fatal(err)
 		}
 		a.wait()
-		want := "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
+		want := "FetchAsset,Install,RemoveAll,Writable,Fetch,Swap,RemoveAll,Quit"
 		if got := f.order(); got != want {
 			t.Errorf("order = %s", got)
 		}
@@ -271,13 +271,13 @@ func TestUpdateAllAsksOnlyWhenTheCompanionIsIncludedAndSomethingWouldBeInterrupt
 		if u := a.Snapshot().Update; u.NeedsConfirm {
 			t.Errorf("asked about an addon update: %+v", u)
 		}
-		if got := f.order(); got != "FetchAsset,Install,RemoveAll,FetchAsset,InstallFull,RemoveAll" {
+		if got := f.order(); got != "FetchAsset,Install,RemoveAll" {
 			t.Errorf("order = %s", got)
 		}
 	})
 	t.Run("a Spotify the companion started", func(t *testing.T) {
 		r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
-		r.f.bothArchives()
+		r.f.withAddonAsset()
 		r.f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 		r.f.fullState = addon.State{Installed: true, Version: "1.0.0"}
 		r.f.status = engine.Status{Phase: engine.Asleep}
@@ -324,7 +324,7 @@ func TestUpdateAllListNeedsTwoRowsToBeOfferedButOneRunsByAction(t *testing.T) {
 	}
 }
 
-func TestUpdateAllIncludesAGreyedFullPlayerOnlyWhenTheAddonIsInTheRun(t *testing.T) {
+func TestUpdateAllIncludesTheAddonOnlyWhenItCanBeUpdated(t *testing.T) {
 	list := func(a *App) []part {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -332,7 +332,7 @@ func TestUpdateAllIncludesAGreyedFullPlayerOnlyWhenTheAddonIsInTheRun(t *testing
 	}
 	t.Run("the addon is in the run", func(t *testing.T) {
 		a := allApp(t, autoFake())
-		if got := list(a); !reflect.DeepEqual(got, []part{partAddon, partFull, partCompanion}) {
+		if got := list(a); !reflect.DeepEqual(got, []part{partAddon, partCompanion}) {
 			t.Errorf("list = %v", got)
 		}
 	})
@@ -352,7 +352,7 @@ func TestUpdateAllIncludesAGreyedFullPlayerOnlyWhenTheAddonIsInTheRun(t *testing
 			t.Errorf("list = %v", got)
 		}
 	})
-	t.Run("a missing Full Player is not installed by it", func(t *testing.T) {
+	t.Run("a missing Full Player changes nothing", func(t *testing.T) {
 		f := autoFake()
 		f.fullState = addon.State{}
 		a := allApp(t, f)
@@ -491,7 +491,7 @@ func TestUpdateQuestionIsWrittenByTheApp(t *testing.T) {
 	})
 	t.Run("not linked, a Spotify the companion started", func(t *testing.T) {
 		r := newDirectApp(t, config.Config{SpotifyDirect: true}, "connected")
-		r.f.bothArchives()
+		r.f.withAddonAsset()
 		r.f.addonState = addon.State{Installed: true, Version: "1.0.0"}
 		r.f.fullState = addon.State{Installed: true, Version: "1.0.0"}
 		r.f.status = engine.Status{Phase: engine.Asleep}
@@ -577,7 +577,7 @@ func TestUpdateAllGivesEachStepItsOwnDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.wait()
-	if len(f.contexts) != 3 {
+	if len(f.contexts) != 2 {
 		t.Fatalf("contexts = %d, want one per step", len(f.contexts))
 	}
 	for i, ctx := range f.contexts {
@@ -649,7 +649,7 @@ func TestUpdateAllPanicLeavesNoRowWorking(t *testing.T) {
 			}
 			a.wait()
 			s := a.Snapshot()
-			for _, row := range []PartView{s.Parts.Companion, s.Parts.Addon, s.Parts.Full} {
+			for _, row := range []PartView{s.Parts.Companion, s.Parts.Addon} {
 				if row.Job == "downloading" || row.Job == "installing" {
 					t.Errorf("row %s still working: %+v", row.ID, row)
 				}

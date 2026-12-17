@@ -21,14 +21,11 @@ type Config struct {
 	// "printwindow"); empty means the default. Validated by capture.New.
 	CaptureMethod string `json:"captureMethod"`
 	// AutoUpdate lets the companion check for and install its own updates. It
-	// covers the companion only; the two addons have their own switches.
+	// covers the companion only; the addon has its own switch.
 	AutoUpdate bool `json:"autoUpdate"`
 	// AutoUpdateAddon lets the companion replace the WoWify addon with a newer
 	// release by itself. Off by default.
 	AutoUpdateAddon bool `json:"autoUpdateAddon"`
-	// AutoUpdateFullPlayer lets the companion replace the Full Player addon with
-	// a newer release by itself. Off by default.
-	AutoUpdateFullPlayer bool `json:"autoUpdateFullPlayer"`
 	// Appearance is "system", "night" or "day"; empty means "system".
 	// See NormalAppearance.
 	Appearance string `json:"appearance"`
@@ -49,9 +46,6 @@ type Config struct {
 	// NoPictureCache stops the companion keeping playlist, album and song
 	// pictures on disk between runs. Off by default: pictures are kept.
 	NoPictureCache bool `json:"noPictureCache,omitempty"`
-	// FullPlayer is still written for older companions; nothing is decided from
-	// it any more. Off by default.
-	FullPlayer bool `json:"fullPlayer"`
 	// SpotifyClientID is the Client ID of the Spotify app the player made for
 	// the account connection. It is public, not a secret; the login itself
 	// lives in the Windows Credential Manager, never here.
@@ -139,9 +133,9 @@ func MigrateMode(c Config, signedIn bool) string {
 }
 
 // MigrateAutoUpdate gives a settings file from before updating was chosen per
-// part its two new switches, once: when AutoUpdate is on and the file at path has
-// neither autoUpdateAddon nor autoUpdateFullPlayer as a key, both parts come on
-// and the second result is true. Any key present means the player has chosen.
+// part its new switch, once: when AutoUpdate is on and the file at path has
+// neither autoUpdateAddon nor the older autoUpdateFullPlayer as a key, the addon
+// comes on and the second result is true. Any key present means the player has chosen.
 // A missing file changes nothing. A file that cannot be read, or is not a JSON
 // object, changes nothing either, and the error says why: what the player chose
 // is not known, so the switches stay off. A leading BOM is ignored.
@@ -165,7 +159,7 @@ func MigrateAutoUpdate(path string, c Config) (Config, bool, error) {
 	if hasAddon || hasPlayer {
 		return c, false, nil
 	}
-	c.AutoUpdateAddon, c.AutoUpdateFullPlayer = true, true
+	c.AutoUpdateAddon = true
 	return c, true, nil
 }
 
@@ -249,6 +243,11 @@ func keepBad(path string) {
 	_ = os.WriteFile(path+".bad", b, 0o600)
 }
 
+// retiredKeys are settings an earlier version wrote that nothing reads any more
+// (the Full Player is part of the addon now). An old file that has them loads
+// without error, and Save drops them.
+var retiredKeys = []string{"fullPlayer", "autoUpdateFullPlayer"}
+
 // Exists reports whether path names an existing file.
 func Exists(path string) bool {
 	_, err := os.Stat(path)
@@ -284,6 +283,9 @@ func Save(path string, c Config) error {
 	var known map[string]json.RawMessage
 	if err := json.Unmarshal(fields, &known); err != nil {
 		return err
+	}
+	for _, k := range retiredKeys {
+		delete(merged, k)
 	}
 	maps.Copy(merged, known)
 	out, err := json.MarshalIndent(merged, "", "  ")

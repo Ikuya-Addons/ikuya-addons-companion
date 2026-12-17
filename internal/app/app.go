@@ -45,8 +45,10 @@ type Deps struct {
 	Validate func(root string) error
 	AddonDir func(root string) (string, error)
 	Inspect  func(addonDir string) addon.State
-	Install  func(zipPath, addonDir string) (addon.InstallResult, error)
-	Latest   func(ctx context.Context) (update.Release, error)
+	// Install puts the WoWify addon into mainDir and the Full Player into fullDir
+	// from the archives, as one part. See addon.InstallAddons.
+	Install func(mainDir, fullDir string, zipPaths ...string) (addon.InstallResult, error)
+	Latest  func(ctx context.Context) (update.Release, error)
 	// LatestAddon looks up the release that carries the addon archives. It
 	// answers update.ErrSameSource, without a request, when they are published
 	// with the companion; nil means the same.
@@ -98,14 +100,14 @@ type Deps struct {
 	// Trim is called when a download has finished and its memory could be
 	// returned to the system. It must not block. Nil for none.
 	Trim func()
-	// The optional Full Player addon. All five are needed for the feature; when
-	// any is nil it is unavailable and none is called.
-	// FullPlayerDir returns the Full Player's folder for a game folder.
+	// The Full Player comes with the addon. FullPlayerDir returns its folder for a
+	// game folder and InspectFull reads it, so the addon's row can tell when the
+	// two are of different versions.
 	FullPlayerDir func(root string) (string, error)
 	InspectFull   func(dir string) addon.State
-	InstallFull   func(zipPath, dir string) (addon.InstallResult, error)
-	RemoveFull    func(dir string) error
-	FetchAsset    func(ctx context.Context, r update.Release, name, dir string, p update.Progress) (string, error)
+	// FetchAsset downloads the one release archive called name into dir, checked
+	// against the release's signed checksums.
+	FetchAsset func(ctx context.Context, r update.Release, name, dir string, p update.Progress) (string, error)
 }
 
 // Toast is the one short message the window may show at a time. Action, when
@@ -225,17 +227,16 @@ type App struct {
 	rootOK   bool
 	addonDir string
 	ast      addon.State
-	// The Full Player's folder and what refresh found there; read whenever the
-	// build has the Full Player and a game folder is known.
+	// The Full Player's folder and what refresh found there; read whenever a game
+	// folder is known.
 	fullDir string
 	fullSt  addon.State
-	// The jobs of the two addons, shown on their rows; the companion's row reads
-	// upd.
-	addonJob, fullJob partJob
-	autostart         bool
-	refreshedAt       time.Time
-	refreshing        bool
-	savingSetup       bool
+	// The addon's job, shown on its row; the companion's row reads upd.
+	addonJob    partJob
+	autostart   bool
+	refreshedAt time.Time
+	refreshing  bool
+	savingSetup bool
 	// Spicetify's folder and extension file, read by refresh.
 	spotFound, spotInstalled, spotCurrent bool
 	// Spicetify itself: what refresh read and what its jobs are doing.
@@ -357,10 +358,9 @@ func (a *App) refreshWith(cli bool) {
 			st = a.d.Inspect(d)
 		}
 	}
-	// The Full Player's folder is read whenever this build has it.
 	var fdir string
 	var fst addon.State
-	if ok && a.fullAvailable() {
+	if ok {
 		if d, err := a.d.FullPlayerDir(root); err == nil {
 			fdir = d
 			fst = a.d.InspectFull(d)
@@ -669,12 +669,10 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 			return errors.New("updatePart needs a part name")
 		}
 		switch p := part(name); p {
-		case partCompanion, partAddon, partFull:
+		case partCompanion, partAddon:
 			return a.startPart(p, false)
 		}
 		return fmt.Errorf("unknown part %q", name)
-	case "removeFullPlayer":
-		return a.removeFullPlayer()
 	case "setMusicApp":
 		var v string
 		if err := json.Unmarshal(arg, &v); err != nil {
@@ -728,8 +726,6 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 			set = func(c *config.Config) { c.AutoUpdate = on }
 		case partAddon:
 			set = func(c *config.Config) { c.AutoUpdateAddon = on }
-		case partFull:
-			set = func(c *config.Config) { c.AutoUpdateFullPlayer = on }
 		default:
 			return fmt.Errorf("unknown part %q", req.Part)
 		}

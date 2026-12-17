@@ -6,24 +6,23 @@ import (
 	"github.com/wowify/wowify/companion/internal/update"
 )
 
-// The companion has three parts that can be updated on their own: the companion
-// itself, the WoWify addon and the Full Player addon. This file works out, from
-// what refresh read and what the last release check found, what each part's
-// row shows. It reads cached state only and calls no dependency.
+// The companion has two parts that can be updated on their own: the companion
+// itself and the WoWify addon, which brings the Full Player (its large window)
+// with it. This file works out, from what refresh read and what the last release
+// check found, what each part's row shows. It reads cached state only and calls
+// no dependency.
 
-// part names one of the three updatable parts.
+// part names one of the two updatable parts.
 type part string
 
 const (
 	partCompanion part = "companion"
 	partAddon     part = "addon"
-	partFull      part = "full"
 )
 
 // runOrder is the order a run that updates several parts takes them in: the
-// addon first, because the Full Player needs it, and the companion last,
-// because replacing it ends the run.
-var runOrder = []part{partAddon, partFull, partCompanion}
+// addon first, and the companion last, because replacing it ends the run.
+var runOrder = []part{partAddon, partCompanion}
 
 // jobState is where an addon part's own job is.
 type jobState string
@@ -35,14 +34,13 @@ const (
 	jobFailed      jobState = "failed"
 )
 
-// partJob is what an addon part's job leaves for its row. It is guarded by
+// partJob is what the addon's job leaves for its row. It is guarded by
 // App.mu. The companion's row reads App.upd instead.
 type partJob struct {
 	state       jobState
 	done, total int64
 	err, hint   string
 	failedFor   string
-	removing    bool // the Full Player's removal, which is not an update
 	// loads is the game's count of UI loads when the files were put in place, and
 	// goneSeen says the game was seen not running since. They end the notes that
 	// say to type /reload or to restart the game.
@@ -50,13 +48,10 @@ type partJob struct {
 	goneSeen bool
 }
 
-// jobLocked returns the job of an addon part, or nil for the companion.
+// jobLocked returns the job of the addon part, or nil for the companion.
 func (a *App) jobLocked(p part) *partJob {
-	switch p {
-	case partAddon:
+	if p == partAddon {
 		return &a.addonJob
-	case partFull:
-		return &a.fullJob
 	}
 	return nil
 }
@@ -84,10 +79,12 @@ const (
 )
 
 const (
-	hintWoWifyFirst  = "Update the WoWify addon first"
-	hintWoWifyNewer  = "The WoWify addon is newer than this release"
-	hintNoAddonAsset = "This release has no addon"
-	hintBusy         = "Another update is running"
+	hintNoAddonAsset   = "This release has no addon"
+	hintNoAddonRelease = "There is no addon release yet."
+	hintBusy           = "Another update is running"
+	// hintFullDev is the row's note while the Full Player's folder is a
+	// development copy: updates leave it alone and only WoWify is installed.
+	hintFullDev = "The large window is a development install, so updates leave it in place"
 )
 
 // Job values on a row beyond the states of partJob.
@@ -95,29 +92,24 @@ const jobNotWritable = "notWritable"
 
 // PartView is one row of the updates page.
 type PartView struct {
-	ID        string `json:"id"` // companion, addon or full
-	Installed bool   `json:"installed"`
-	Version   string `json:"version"` // installed version, "" when none or unreadable
-	Latest    string `json:"latest"`  // what the newest release carries for this part, "" before any check
-	Status    string `json:"status"`
-	Action    string `json:"action"`    // "", install or update
-	Disabled  string `json:"disabled"`  // reason Action is greyed, "" when not greyed
-	CanRemove bool   `json:"canRemove"` // Full Player only
-	// RemoveDisabled is the reason Remove is greyed, "" when it is not; Full
-	// Player only.
-	RemoveDisabled string `json:"removeDisabled"`
-	AutoUpdate     bool   `json:"autoUpdate"` // this part's switch
-	Job            string `json:"job"`        // "", downloading, installing, failed, notWritable
-	Done           int64  `json:"done"`
-	Total          int64  `json:"total"`
-	Note           string `json:"note"` // plain words: reload hint, refusal, failure sentence
+	ID         string `json:"id"` // companion or addon
+	Installed  bool   `json:"installed"`
+	Version    string `json:"version"` // installed version, "" when none or unreadable
+	Latest     string `json:"latest"`  // what the newest release carries for this part, "" before any check
+	Status     string `json:"status"`
+	Action     string `json:"action"`     // "", install or update
+	Disabled   string `json:"disabled"`   // reason Action is greyed, "" when not greyed
+	AutoUpdate bool   `json:"autoUpdate"` // this part's switch
+	Job        string `json:"job"`        // "", downloading, installing, failed, notWritable
+	Done       int64  `json:"done"`
+	Total      int64  `json:"total"`
+	Note       string `json:"note"` // plain words: reload hint, refusal, failure sentence
 }
 
-// Parts is the three rows.
+// Parts is the two rows.
 type Parts struct {
 	Companion PartView `json:"companion"`
 	Addon     PartView `json:"addon"`
-	Full      PartView `json:"full"`
 }
 
 // judgeLocked works out a part's status and what its row offers. a.mu is held.
@@ -127,8 +119,6 @@ func (a *App) judgeLocked(p part) (status string, plan partPlan) {
 		return a.judgeCompanionLocked()
 	case partAddon:
 		return a.judgeAddonLocked()
-	case partFull:
-		return a.judgeFullLocked()
 	}
 	return partUnknown, partPlan{}
 }
@@ -172,47 +162,43 @@ func (a *App) judgeAddonLocked() (string, partPlan) {
 		return partDev, partPlan{note: hintDev}
 	}
 	rel := a.addonRelLocked()
-	if rel != nil {
+	switch {
+	case a.upd.split && rel == nil && a.upd.addonErr:
+		// The addons' own release could not be reached: nothing is offered.
+		return partUnavailable, partPlan{note: hintLookupFailed}
+	case a.upd.split && rel == nil:
+		return partUnavailable, partPlan{note: hintNoAddonRelease}
+	case rel != nil:
 		if _, _, ok := rel.AddonAsset(); !ok {
 			return partUnavailable, partPlan{note: hintNoAddonAsset}
 		}
 	}
-	if !a.ast.Installed {
-		return partMissing, partPlan{action: actionInstall}
-	}
-	if rel == nil {
-		return partUnknown, partPlan{}
-	}
-	return compareInstalled(rel.AddonVersion, a.ast.Version)
-}
-
-func (a *App) judgeFullLocked() (string, partPlan) {
-	switch {
-	case !a.fullAvailable():
-		return partUnavailable, partPlan{note: hintFullUnavailable}
-	case a.fullDir == "":
-		return partUnavailable, partPlan{note: hintChooseGame}
-	case a.ast.Dev || a.fullSt.Dev:
-		return partDev, partPlan{note: hintFullDev}
-	}
-	rel := a.addonRelLocked()
-	if rel != nil {
-		if _, _, ok := rel.FullPlayerAsset(); !ok {
-			return partUnavailable, partPlan{note: hintFullNoAsset}
-		}
-	}
 	status, plan := partMissing, partPlan{action: actionInstall}
-	if a.fullSt.Installed {
+	if a.ast.Installed {
 		status, plan = partUnknown, partPlan{}
 		if rel != nil {
-			status, plan = compareInstalled(rel.AddonVersion, a.fullSt.Version)
+			status, plan = compareInstalled(rel.AddonVersion, a.ast.Version)
+			// A Full Player of another version than WoWify (half an update, or a copy
+			// made by hand) is replaced by installing the release again, as long as the
+			// release is not older than the WoWify in place.
+			if plan.action == "" && a.fullMismatchLocked() {
+				if cmp, ok := addon.Compare(rel.AddonVersion, a.ast.Version); ok && cmp == 0 {
+					status, plan = partAvailable, partPlan{action: actionUpdate}
+				}
+			}
 		}
 	}
-	// The Full Player runs against the WoWify addon of the same release.
-	if plan.action != "" && rel != nil {
-		plan.disabled = woWifyBehind(a.ast, rel.AddonVersion)
+	if a.fullSt.Installed && a.fullSt.Dev {
+		plan.note = hintFullDev
 	}
 	return status, plan
+}
+
+// fullMismatchLocked reports whether an installed Full Player, that is not a
+// development copy, is of another version than the installed WoWify. a.mu is
+// held.
+func (a *App) fullMismatchLocked() bool {
+	return a.fullSt.Installed && !a.fullSt.Dev && a.fullSt.Version != a.ast.Version
 }
 
 // compareInstalled judges an installed addon against the version a release
@@ -288,22 +274,9 @@ func (a *App) partViewLocked(p part, cfg config.Config) PartView {
 			v.Version = a.ast.Version
 		}
 		v.AutoUpdate = cfg.AutoUpdateAddon
-	case partFull:
-		v.Installed = a.fullDir != "" && a.fullSt.Installed
-		if v.Installed {
-			v.Version = a.fullSt.Version
-		}
-		v.CanRemove = v.Installed && status != partDev
-		if v.CanRemove && a.busy {
-			// A job or a check is running; the removal is a job too.
-			v.RemoveDisabled = hintBusy
-		}
-		v.AutoUpdate = cfg.AutoUpdateFullPlayer
 	}
 	if arel := a.addonRelLocked(); arel != nil {
 		v.Latest = arel.AddonVersion
-	} else if a.upd.split && a.upd.addonErr && v.Note == "" {
-		v.Note = hintLookupFailed
 	}
 	if j := a.jobLocked(p); j != nil {
 		v.Job = string(j.state)
@@ -318,11 +291,10 @@ func (a *App) partViewLocked(p part, cfg config.Config) PartView {
 	return v
 }
 
-// partsLocked is the three rows of a snapshot. a.mu is held.
+// partsLocked is the two rows of a snapshot. a.mu is held.
 func (a *App) partsLocked(cfg config.Config) Parts {
 	return Parts{
 		Companion: a.partViewLocked(partCompanion, cfg),
 		Addon:     a.partViewLocked(partAddon, cfg),
-		Full:      a.partViewLocked(partFull, cfg),
 	}
 }

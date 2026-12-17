@@ -21,7 +21,6 @@ func TestSaveThenLoadRoundTrips(t *testing.T) {
 		SetupDone:       true,
 		NotifiedVersion: "1.2.3",
 		OnlineLyrics:    true,
-		FullPlayer:      true,
 		SpotifyClientID: "0123456789abcdef0123456789abcdef",
 		SpotifyFollow:   "any",
 	}
@@ -204,23 +203,25 @@ func TestNormalFollow(t *testing.T) {
 	}
 }
 
-func TestFullPlayerIsOffByDefaultAndIsSavedUnderItsOwnKey(t *testing.T) {
+func TestTheFullPlayersOwnKeysLoadFineAndAreDroppedAtTheNextSave(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.json")
-	if got, err := Load(p); err != nil || got.FullPlayer {
-		t.Fatalf("a missing file: %+v, %v", got, err)
+	write(t, p, []byte(`{"wowDir":"x","fullPlayer":true,"autoUpdateAddon":true,"autoUpdateFullPlayer":true,"future":1}`))
+	got, err := Load(p)
+	if err != nil || got.WowDir != "x" || !got.AutoUpdateAddon {
+		t.Fatalf("an old file: %+v, %v", got, err)
 	}
-	write(t, p, []byte(`{"wowDir":"x","future":1}`))
-	if got, err := Load(p); err != nil || got.FullPlayer {
-		t.Fatalf("a file without the key: %+v, %v", got, err)
-	}
-	if err := Save(p, Config{FullPlayer: true}); err != nil {
+	if err := Save(p, got); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(p)
-	if err != nil || !strings.Contains(string(raw), `"fullPlayer": true`) || !strings.Contains(string(raw), `"future": 1`) {
-		t.Fatalf("saved %s, %v", raw, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, err := Load(p); err != nil || !got.FullPlayer {
-		t.Fatalf("after a save: %+v, %v", got, err)
+	s := string(raw)
+	if strings.Contains(s, "fullPlayer") || strings.Contains(s, "autoUpdateFullPlayer") {
+		t.Fatalf("a retired key survived the save: %s", s)
+	}
+	if !strings.Contains(s, `"future": 1`) || !strings.Contains(s, `"autoUpdateAddon": true`) {
+		t.Fatalf("saved %s", s)
 	}
 }

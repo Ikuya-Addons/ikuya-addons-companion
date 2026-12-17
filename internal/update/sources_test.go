@@ -199,6 +199,40 @@ func TestFetchLooksUpTheNameItDownloadsInTheChecksums(t *testing.T) {
 	emptyDir(t, dir)
 }
 
+func TestFetchTakesTheExeNameTheSignedChecksumsCarry(t *testing.T) {
+	cases := []struct {
+		name      string
+		checksums string
+		want      string // "" means refused
+	}{
+		{"only the old name", sum(exeBody) + "  " + exeName + "\n", exeName},
+		{"only the new name", sum(exeBody) + "  " + newExeName + "\n", newExeName},
+		{"both names", sum(exeBody) + "  " + exeName + "\n" + sum(exeBody) + "  " + newExeName + "\n", newExeName},
+		{"neither name", sum(zipBody) + "  " + zipName + "\n", ""},
+	}
+	for _, tc := range cases {
+		d := &dlServer{checksums: tc.checksums}
+		c := setup(t, newNameServer(d))
+		r := companionOnly(c, newExeName)
+		r.Assets[exeName] = c.BaseURL + "/dl/" + exeName
+		dir := t.TempDir()
+		exe, _, err := c.Fetch(context.Background(), r, dir, nil)
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%s: an exe without a checksum entry was accepted", tc.name)
+			}
+			emptyDir(t, dir)
+			continue
+		}
+		if err != nil || exe != filepath.Join(dir, tc.want) {
+			t.Errorf("%s: exe = %q, err = %v, want %s", tc.name, exe, err, tc.want)
+		}
+		if ents, _ := os.ReadDir(dir); len(ents) != 1 {
+			t.Errorf("%s: dir has %d entries", tc.name, len(ents))
+		}
+	}
+}
+
 func TestFetchRefusesAnExeWhenNeitherNameIsListed(t *testing.T) {
 	d := &dlServer{checksums: goodChecksums()}
 	c := setup(t, d)

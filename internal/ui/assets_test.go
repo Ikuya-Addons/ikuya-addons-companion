@@ -90,9 +90,8 @@ func TestPartRowsAreWiredEndToEnd(t *testing.T) {
 	for _, want := range []string{
 		`aria-label="Update the companion by itself"`,
 		`aria-label="Update the WoWify addon by itself"`,
-		`aria-label="Update the Full Player by itself"`,
-		`id="auto-companion"`, `id="auto-addon"`, `id="auto-full"`,
-		`id="part-full-remove"`, `id="upd-yes"`, `id="upd-no"`, `id="upd-notice"`,
+		`id="auto-companion"`, `id="auto-addon"`,
+		`id="upd-yes"`, `id="upd-no"`, `id="upd-notice"`,
 		`id="upd-all"`, `>Update all</button>`,
 		`id="setup-self"`, `>I will install it myself</button>`,
 		`Put the WoWify addon in the game's Interface\AddOns folder. Ikuya Addons Companion finds it by itself.`,
@@ -102,10 +101,9 @@ func TestPartRowsAreWiredEndToEnd(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"send('updatePart'", "send('setPartAutoUpdate'", "send('removeFullPlayer')",
+		"send('updatePart'", "send('setPartAutoUpdate'",
 		"send('updateAll')", "send('installAddonMyself')", "send('confirmUpdate')",
-		"parts-all-behind", "parts-addon-only", "parts-full-install", "parts-full-greyed",
-		"parts-full-greyed-newer", "parts-working-addon", "parts-failed", "parts-dev",
+		"parts-all-behind", "parts-addon-only", "parts-working-addon", "parts-failed", "parts-dev",
 		"parts-no-game", "parts-no-release", "notice-older", "notice-newer",
 		"update-ask-all", "setup-self",
 		// A greyed button's reason is announced, a switch keeps the value just
@@ -207,7 +205,7 @@ func TestPageReadsOnlyKeysTheSnapshotHas(t *testing.T) {
 			reads[m[1]] = true
 		}
 	}
-	for _, must := range []string{"parts", "allParts", "confirmText", "restartNote", "notice", "autoUpdate", "canRemove", "disabled", "job"} {
+	for _, must := range []string{"parts", "allParts", "confirmText", "restartNote", "notice", "autoUpdate", "disabled", "job"} {
 		if !reads[must] {
 			t.Errorf("the render code never reads %q", must)
 		}
@@ -255,7 +253,7 @@ func TestEveryElementTheScriptLooksUpIsInThePage(t *testing.T) {
 	for _, m := range regexp.MustCompile(`\$\('([^']+)'\)`).FindAllStringSubmatch(js, -1) {
 		used = append(used, m[1])
 	}
-	for _, id := range []string{"companion", "addon", "full"} {
+	for _, id := range []string{"companion", "addon"} {
 		for _, pre := range []string{"auto-", "part-"} {
 			if pre == "auto-" {
 				used = append(used, pre+id)
@@ -381,8 +379,8 @@ func TestPartRowsHoldOnlyWhatARowMayHold(t *testing.T) {
 			stack = append(stack, name)
 		}
 	}
-	if rows != 3 {
-		t.Errorf("found %d rows, want 3", rows)
+	if rows != 2 {
+		t.Errorf("found %d rows, want 2", rows)
 	}
 }
 
@@ -396,20 +394,21 @@ func TestFailedCompanionUpdateIsShownOnceOnItsRow(t *testing.T) {
 }
 
 // What the page offers follows what the snapshot says: Setup's install button
-// is the addon row's action, and Remove is greyed by the reason the snapshot
-// gives.
-func TestPageFollowsTheRowsForInstallAndRemove(t *testing.T) {
-	js := readAsset(t, "app.js")
-	for _, want := range []string{
-		"show(btn, !!s.parts.addon.action || !done1);",
-		"rm.disabled = !!parts.full.removeDisabled;",
-	} {
-		if !strings.Contains(js, want) {
-			t.Errorf("app.js lacks %q", want)
+// is the addon row's action, and there is no Full Player row, switch or Remove.
+func TestPageFollowsTheRowsForInstall(t *testing.T) {
+	js, html := readAsset(t, "app.js"), readAsset(t, "index.html")
+	if !strings.Contains(js, "show(btn, !!s.parts.addon.action || !done1);") {
+		t.Error("app.js lacks the Setup install button rule")
+	}
+	for _, gone := range []string{"parts.full", "removeFullPlayer", "removeDisabled"} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still has %q", gone)
 		}
 	}
-	if !strings.Contains(renderCode(t, js), "removeDisabled") {
-		t.Error("the render code never reads removeDisabled")
+	for _, gone := range []string{"part-full", "auto-full"} {
+		if strings.Contains(html, gone) {
+			t.Errorf("index.html still has %q", gone)
+		}
 	}
 }
 
@@ -434,7 +433,6 @@ func TestPageNamesTheProgram(t *testing.T) {
 		"Ikuya Addons Companion cannot change its own folder, so it cannot update itself.",
 		"Ikuya Addons Companion 0.2.0 is ready to install",
 		"Development install. Ikuya Addons Companion will not change it",
-		"Development install. Ikuya Addons Companion will not change the Full Player",
 		"s.headline || 'Ikuya Addons Companion'",
 	} {
 		if !strings.Contains(js, want) {

@@ -35,7 +35,7 @@
 
   // One row of the snapshot's parts, as the app sends it.
   function pv(id, over) {
-    var v = { id: id, installed: true, version: '', latest: '', status: 'unknown', action: '', disabled: '', canRemove: false, removeDisabled: '',
+    var v = { id: id, installed: true, version: '', latest: '', status: 'unknown', action: '', disabled: '',
       autoUpdate: false, job: '', done: 0, total: 0, note: '' };
     for (var k in over) { v[k] = over[k]; }
     return v;
@@ -59,8 +59,7 @@
       notice: '',
       parts: {
         companion: pv('companion', { version: '0.1.0' }),
-        addon: pv('addon', { version: '0.1.0' }),
-        full: pv('full', { installed: false, version: '', status: 'missing', action: 'install' })
+        addon: pv('addon', { version: '0.1.0' })
       },
       update: { state: 'idle', version: '', notes: '', done: 0, total: 0, error: '', pageUrl: '', needsConfirm: false, confirmFor: '', confirmText: '', restartNote: '', allParts: [] },
       direct: { state: 'off', error: '', autoReopen: true, armed: false },
@@ -89,8 +88,6 @@
     s.page = 'updates';
     s.update.state = state || 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
   }
-  // The reason the app gives for the Full Player's greyed button while the WoWify addon is behind.
-  var wowifyFirst = 'Update the WoWify addon first';
   // The reason every other button gets while one job runs.
   var anotherRuns = 'Another update is running';
   // What the app says about the companion restarting, and the question before an update that closes something.
@@ -102,12 +99,11 @@
   var fixtureSpotifyCloses = false;
   var askLinkedAllOnly = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds.';
   var askLinkedAll = 'The game is linked. Updating all restarts the companion, so the player shows "not connected" for a few seconds. Afterwards the Updates page says whether to type /reload or restart the game.';
-  // All three parts have a newer release.
+  // Both parts have a newer release.
   function behind(s) {
-    releaseOut(s); s.update.allParts = ['addon', 'full', 'companion'];
+    releaseOut(s); s.update.allParts = ['addon', 'companion'];
     s.parts.companion = pv('companion', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update', autoUpdate: true });
-    s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update' });
-    s.parts.full = pv('full', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update', canRemove: true, autoUpdate: true, disabled: wowifyFirst });
+    s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update', autoUpdate: true });
     s.addon.state = 'older';
   }
 
@@ -178,45 +174,20 @@
         releaseOut(s, 'idle');
         s.parts.companion = pv('companion', { version: '0.1.0', latest: '0.1.0', status: 'upToDate', autoUpdate: true });
         s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update' });
-        s.parts.full = pv('full', { installed: false, latest: '0.2.0', status: 'missing', action: 'install', disabled: wowifyFirst });
         s.addon.state = 'older';
-        break;
-      case 'parts-full-install':
-        releaseOut(s, 'idle');
-        s.parts.companion = pv('companion', { version: '0.1.0', latest: '0.1.0', status: 'upToDate' });
-        s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.1.0', status: 'upToDate', autoUpdate: true });
-        s.parts.full = pv('full', { installed: false, latest: '0.1.0', status: 'missing', action: 'install' });
-        break;
-      case 'parts-full-greyed':
-        releaseOut(s, 'idle'); s.update.allParts = ['addon', 'full'];
-        s.parts.companion = pv('companion', { version: '0.2.0', latest: '0.2.0', status: 'upToDate' });
-        s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update' });
-        s.parts.full = pv('full', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update', canRemove: true, disabled: wowifyFirst });
-        s.addon.state = 'older';
-        break;
-      case 'parts-full-greyed-newer':
-        releaseOut(s, 'idle');
-        s.parts.companion = pv('companion', { version: '0.2.0', latest: '0.2.0', status: 'upToDate' });
-        s.parts.addon = pv('addon', { version: '0.3.0', latest: '0.2.0', status: 'upToDate' });
-        s.parts.full = pv('full', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update', canRemove: true,
-          disabled: 'The WoWify addon is newer than this release' });
-        s.addon = { state: 'newer', version: '0.3.0', hint: '' };
         break;
       case 'parts-working-addon':
         behind(s);
         s.parts.addon.job = 'downloading'; s.parts.addon.done = 1258291; s.parts.addon.total = 3355443;
-        s.parts.full.disabled = '';
         break;
       case 'parts-failed':
         behind(s);
         s.parts.addon.job = 'failed'; s.parts.addon.note = 'The download did not finish. Check the connection and try again.';
-        s.parts.full.disabled = '';
         break;
       case 'parts-dev':
         releaseOut(s, 'idle');
         s.parts.companion = pv('companion', { version: '0.2.0', latest: '0.2.0', status: 'upToDate' });
         s.parts.addon = pv('addon', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. Ikuya Addons Companion will not change it' });
-        s.parts.full = pv('full', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. Ikuya Addons Companion will not change the Full Player' });
         s.addon.state = 'dev';
         break;
       case 'parts-no-game':
@@ -224,21 +195,18 @@
         s.game = { folder: '', found: false, error: '' };
         s.parts.companion = pv('companion', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update' });
         s.parts.addon = pv('addon', { installed: false, latest: '0.2.0', status: 'unavailable', note: 'Choose the game folder first' });
-        s.parts.full = pv('full', { installed: false, latest: '0.2.0', status: 'unavailable', note: 'Choose the game folder first' });
         s.addon = { state: 'missing', version: '', hint: '' };
         break;
       case 'parts-no-release':
         s.page = 'updates'; s.update.state = 'failed'; s.update.error = 'Ikuya Addons Companion could not reach GitHub. Check the connection and try again.';
         s.parts.companion = pv('companion', { version: '0.1.0', job: 'failed', note: s.update.error });
         s.parts.addon = pv('addon', { version: '0.1.0' });
-        s.parts.full = pv('full', { installed: false, status: 'missing', action: 'install' });
         break;
       case 'notice-older':
         releaseOut(s, 'idle');
         s.notice = 'The WoWify addon is older than this companion. Some things may not work until it is updated.';
         s.parts.companion = pv('companion', { version: '0.1.0', latest: '0.1.0', status: 'upToDate' });
         s.parts.addon = pv('addon', { version: '0.1.0', latest: '0.2.0', status: 'available', action: 'update' });
-        s.parts.full = pv('full', { installed: false, latest: '0.2.0', status: 'missing', action: 'install', disabled: wowifyFirst });
         s.addon.state = 'older';
         break;
       case 'notice-newer':
@@ -337,7 +305,7 @@
   // What the app works out and the real snapshot carries, for a fixture that changes as it is clicked: the
   // reason every button waits while another job runs, the restart line, and the whole question.
   function fixtureDerive(s) {
-    var ids = ['companion', 'addon', 'full'], i, j, v, other;
+    var ids = ['companion', 'addon'], i, j, v, other;
     for (i = 0; i < ids.length; i++) {
       other = false;
       for (j = 0; j < ids.length; j++) { if (j !== i && isRunning(s.parts[ids[j]])) { other = true; } }
@@ -348,15 +316,12 @@
         v.disabled = v.was || '';
       }
     }
-    var anyRunning = false;
-    for (i = 0; i < ids.length; i++) { if (isRunning(s.parts[ids[i]])) { anyRunning = true; } }
-    s.parts.full.removeDisabled = s.parts.full.canRemove && anyRunning ? anotherRuns : '';
     var u = s.update, c = s.parts.companion;
     u.restartNote = isRunning(c) ? restartNow : (c.action === 'update' ? restartLater : '');
     u.confirmText = '';
     if (u.needsConfirm) {
       var asked = [];
-      var addonInRun = u.allParts.indexOf('addon') >= 0 || u.allParts.indexOf('full') >= 0;
+      var addonInRun = u.allParts.indexOf('addon') >= 0;
       if (s.linked || !fixtureSpotifyCloses) {
         asked.push(u.confirmFor === 'all' ? (addonInRun ? askLinkedAll : askLinkedAllOnly) : askLinked);
       }
@@ -376,8 +341,7 @@
       v.job = ''; v.done = 0; v.total = 0; v.installed = true; v.version = v.latest || v.version;
       v.status = 'upToDate'; v.action = ''; v.disabled = '';
       v.note = id === 'companion' ? '' : 'Type /reload in game';
-      if (id === 'full') { v.canRemove = true; }
-      if (id === 'addon') { s.addon = { state: 'ok', version: v.version, hint: '' }; s.parts.full.disabled = ''; }
+      if (id === 'addon') { s.addon = { state: 'ok', version: v.version, hint: '' }; }
       s.update.allParts = [];
       if (s.update.state === 'available') { s.update.state = 'idle'; }
       s.notice = '';
@@ -409,11 +373,6 @@
     if (action === 'setPartAutoUpdate' && arg && s.parts[arg.part]) { s.parts[arg.part].autoUpdate = !!arg.on; }
     if (action === 'updatePart' || action === 'installAddon') { fixtureJob(s, action === 'installAddon' ? 'addon' : arg); }
     if (action === 'updateAll') { fixtureAll(s); }
-    if (action === 'removeFullPlayer') {
-      var f = s.parts.full;
-      f.installed = false; f.version = ''; f.status = 'missing'; f.action = 'install'; f.canRemove = false; f.note = 'Type /reload in game';
-      s.update.allParts = [];
-    }
     if (action === 'confirmUpdate') { s.update.needsConfirm = false; s.update.confirmFor = ''; fixtureAll(s); }
     if (action === 'installAddonMyself') { s.setupDone = true; s.page = 'settings'; }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
@@ -1275,7 +1234,7 @@
 
   function megabytes(n) { return (n / 1048576).toFixed(1); }
 
-  var partIds = ['companion', 'addon', 'full'];
+  var partIds = ['companion', 'addon'];
 
   function isRunning(v) { return v.job === 'downloading' || v.job === 'installing'; }
 
@@ -1360,10 +1319,6 @@
     for (var j = 0; j < partIds.length; j++) {
       renderPart(partIds[j], parts[partIds[j]]);
     }
-    var rm = $('part-full-remove');
-    show(rm, !!parts.full.canRemove && !isRunning(parts.full));
-    rm.disabled = !!parts.full.removeDisabled;
-    if (parts.full.removeDisabled) { rm.title = parts.full.removeDisabled; } else { rm.removeAttribute('title'); }
     return running;
   }
 
@@ -1600,7 +1555,6 @@
     $('install').addEventListener('click', function () { send('installAddon'); });
     $('setup-self').addEventListener('click', function () { send('installAddonMyself'); });
     $('open-log').addEventListener('click', function () { send('openLog'); });
-    $('part-full-remove').addEventListener('click', function () { send('removeFullPlayer'); });
 
     $('cap-choice').addEventListener('click', function (e) {
       var v = e.target.getAttribute && e.target.getAttribute('data-value');

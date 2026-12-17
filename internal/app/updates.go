@@ -59,18 +59,13 @@ func (a *App) begin(pre func() error, fn func(ctx context.Context)) error {
 
 // stoppedLocked puts the update state right after a job panicked: a lookup
 // ends as idle (or available when a newer release is known), a download as
-// failed, and the next check waits an hour. A job of an addon fails only its
+// failed, and the next check waits an hour. A job of the addon fails only its
 // own row.
 func (a *App) stoppedLocked(now time.Time) {
 	text := "Something went wrong."
-	for _, p := range []part{partAddon, partFull} {
-		if j := a.jobLocked(p); j.state == jobDownloading || j.state == jobInstalling {
-			a.failPartLocked(p, text)
-			if j.removing {
-				j.failedFor = "" // a removal is not an update that failed
-			}
-			return
-		}
+	if j := a.jobLocked(partAddon); j.state == jobDownloading || j.state == jobInstalling {
+		a.failPartLocked(partAddon, text)
+		return
 	}
 	// The next release check is only put back when the check or the companion's
 	// own job was what stopped.
@@ -179,7 +174,7 @@ func (a *App) Tick() {
 		})
 	}
 	switch {
-	case due == partAddon || due == partFull:
+	case due == partAddon:
 		_ = a.beginPart(due, false)
 	case doAuto:
 		_ = a.beginUpdate(false)
@@ -197,17 +192,15 @@ func (a *App) Tick() {
 func (a *App) reloadHintsLocked(st engine.Status) {
 	gone := st.Phase == engine.Asleep
 	linked := st.Phase == engine.Linked
-	for _, p := range []part{partAddon, partFull} {
-		j := a.jobLocked(p)
-		if gone {
-			j.goneSeen = true
-		}
-		switch {
-		case j.hint == hintReload && linked && st.Loads > j.loads:
-			j.hint = ""
-		case j.hint == hintRestart && linked && j.goneSeen:
-			j.hint = ""
-		}
+	j := a.jobLocked(partAddon)
+	if gone {
+		j.goneSeen = true
+	}
+	switch {
+	case j.hint == hintReload && linked && st.Loads > j.loads:
+		j.hint = ""
+	case j.hint == hintRestart && linked && j.goneSeen:
+		j.hint = ""
 	}
 }
 
@@ -216,8 +209,7 @@ func (a *App) reloadHintsLocked(st engine.Status) {
 // A part is due when its own switch is on, no job runs, the game is closed and
 // its row offers an action that is not greyed. A part whose job failed for the
 // cached release is not due again until another release is cached or the player
-// clicks its button. The Full Player is only ever updated, never installed.
-// a.mu is held.
+// clicks its button. a.mu is held.
 func (a *App) autoPartLocked(cfg config.Config, st engine.Status) part {
 	if a.busy {
 		return ""
@@ -228,8 +220,8 @@ func (a *App) autoPartLocked(cfg config.Config, st engine.Status) part {
 			if cfg.AutoUpdate && a.upd.state == updAvailable && st.Phase == engine.Asleep {
 				return p
 			}
-		case partAddon, partFull:
-			if a.addonDueLocked(p, cfg, st) {
+		case partAddon:
+			if a.addonDueLocked(cfg, st) {
 				return p
 			}
 		}
@@ -237,18 +229,14 @@ func (a *App) autoPartLocked(cfg config.Config, st engine.Status) part {
 	return ""
 }
 
-// addonDueLocked reports whether an addon part's automatic update is due. a.mu
-// is held.
-func (a *App) addonDueLocked(p part, cfg config.Config, st engine.Status) bool {
-	on := cfg.AutoUpdateAddon
-	if p == partFull {
-		on = cfg.AutoUpdateFullPlayer && a.fullSt.Installed
-	}
+// addonDueLocked reports whether the addon's automatic update is due. a.mu is
+// held.
+func (a *App) addonDueLocked(cfg config.Config, st engine.Status) bool {
 	rel := a.addonRelLocked()
-	if !on || rel == nil || st.Phase != engine.Asleep || a.jobLocked(p).failedFor == rel.Version {
+	if !cfg.AutoUpdateAddon || rel == nil || st.Phase != engine.Asleep || a.jobLocked(partAddon).failedFor == rel.Version {
 		return false
 	}
-	plan := a.planLocked(p)
+	plan := a.planLocked(partAddon)
 	return plan.action != "" && plan.disabled == ""
 }
 
