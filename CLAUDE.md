@@ -170,7 +170,7 @@ while another mode than Spotify Dev App is picked.
   and its own automatic-update switch (off by default); `Update all` runs both. The companion
   replaces the addon only on the player's click on its button (or `Update all`) or under its
   own switch; a companion-only update leaves the installed addon alone.
-- One key signs both repositories' releases: the secret `WOWIFY_SIGNING_KEY` is set in both and
+- One key signs both repositories' releases: the secret `COMPANION_SIGNING_KEY` is set in both and
   must never change, and must never be written down or shown. Companions already installed
   accept only releases signed with it.
 

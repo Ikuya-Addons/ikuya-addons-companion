@@ -3,12 +3,12 @@
 // its signature by the key the companion was built with (update.SigningKey).
 //
 //	signsums keygen          print a new private key (keep it secret) and its public half
-//	signsums pubkey          print the public half of the key in WOWIFY_SIGNING_KEY
+//	signsums pubkey          print the public half of the key in COMPANION_SIGNING_KEY
 //	signsums sign <file>     write <file>.sig, the signature of <file> by that key
 //	signsums verify <file>   check <file>.sig against <file> and that key
 //
 // The private key is read only from the environment variable
-// WOWIFY_SIGNING_KEY, never from an argument, so it does not end up in a
+// COMPANION_SIGNING_KEY, never from an argument, so it does not end up in a
 // shell history or a process list.
 package main
 
@@ -21,7 +21,7 @@ import (
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
 )
 
-const keyVar = "WOWIFY_SIGNING_KEY"
+const keyVar = "COMPANION_SIGNING_KEY"
 
 func main() {
 	if err := run(os.Args[1:], os.Getenv(keyVar), os.Stdout); err != nil {

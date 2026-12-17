@@ -3,7 +3,7 @@ name: Release
 # Publishes the GitHub release for a version tag: the companion exe, the
 # Spicetify extension archive, a checksum file and its signature.
 #
-# Needs the secret WOWIFY_SIGNING_KEY (made with `go run ./cmd/signsums keygen`).
+# Needs the secret COMPANION_SIGNING_KEY (made with `go run ./cmd/signsums keygen`).
 # The companion is built with that key's public half and only installs an
 # update whose checksums it signed, so the secret must stay the same from one
 # release to the next, here and in every repository whose releases the
@@ -56,13 +56,18 @@ jobs:
 
       - name: Read the signing key
         env:
-          WOWIFY_SIGNING_KEY: ${{ secrets.WOWIFY_SIGNING_KEY }}
+          COMPANION_SIGNING_KEY: ${{ secrets.COMPANION_SIGNING_KEY }}
         run: |
-          if (-not $env:WOWIFY_SIGNING_KEY) {
-            throw 'The secret WOWIFY_SIGNING_KEY is not set.'
+          if (-not $env:COMPANION_SIGNING_KEY) {
+            throw 'The secret COMPANION_SIGNING_KEY is not set.'
           }
           $pub = go run ./cmd/signsums pubkey
-          if ($LASTEXITCODE -ne 0 -or -not $pub) { throw 'WOWIFY_SIGNING_KEY is not a usable key.' }
+          if ($LASTEXITCODE -ne 0 -or -not $pub) { throw 'COMPANION_SIGNING_KEY is not a usable key.' }
+          # The public half every released companion was built with. A different
+          # key here would sign releases those companions refuse.
+          if ($pub -ne 'l3OVmw+fXGtaXH1+cIzHAcf1rlwjk5h0Tjzj5Z1EV6k=') {
+            throw 'COMPANION_SIGNING_KEY is not the key releases are signed with.'
+          }
           "SIGNING_PUBLIC_KEY=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Vet and test
@@ -114,7 +119,7 @@ jobs:
 
       - name: Sign the checksums
         env:
-          WOWIFY_SIGNING_KEY: ${{ secrets.WOWIFY_SIGNING_KEY }}
+          COMPANION_SIGNING_KEY: ${{ secrets.COMPANION_SIGNING_KEY }}
         run: |
           $sums = Join-Path $env:RUNNER_TEMP 'out/checksums.txt'
           go run ./cmd/signsums sign $sums
