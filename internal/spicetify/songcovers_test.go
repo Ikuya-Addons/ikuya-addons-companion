@@ -1249,3 +1249,70 @@ func TestAnUnknownSongAckIsTold(t *testing.T) {
 		t.Fatalf("error %v", r.err)
 	}
 }
+
+func TestALikedSongShiftingTheListMovesTheRevisionAndAsksForNothingNew(t *testing.T) {
+	r := newSongRig(t)
+	var rows []TrackRow
+	for i := range 100 {
+		rows = append(rows, song(i, songKey(i%5)))
+	}
+	r.library(nil, rows)
+	r.open(0)
+	oldRev := r.rev()
+	first := r.settle(r.songReq(0, 0), never)
+	if first.Rows[0].Key != songKey(0) {
+		t.Fatalf("first row %q", first.Rows[0].Key)
+	}
+	downloads := r.coverAsks()
+	if downloads != 5 {
+		t.Fatalf("%d downloads for five albums", downloads)
+	}
+	// The player likes a song: it becomes row 0 and every other row moves down.
+	r.mu.Lock()
+	r.lists["spotify:playlist:L0"] = append([]TrackRow{song(200, songKey(0))}, rows...)
+	r.mu.Unlock()
+	r.clk.Advance(pageTTL + time.Second)
+	if a := r.src.SongCovers(r.songReq(0, 40), never); a.Status == protocol.ListOK && a.Pending == 0 {
+		t.Fatalf("an expired page answered as done: %+v", a)
+	}
+	waitUntil(t, func() bool { return r.rev() != oldRev }, "the library revision to move")
+	old := r.songReq(0, 0)
+	old.Rev = oldRev
+	if a := r.src.SongCovers(old, never); a.Status != protocol.ListStale || a.Rev != r.rev() {
+		t.Fatalf("the old revision is answered %+v", a)
+	}
+	r.src.mu.Lock()
+	for k, p := range r.src.lib.pages {
+		if p.total != 101 {
+			t.Errorf("a page of the old list is kept: %+v read under %d", k, p.total)
+		}
+	}
+	r.src.mu.Unlock()
+	req := r.songReq(0, 0)
+	got := r.settle(req, never)
+	if got.Rev != r.rev() || len(got.Rows) != protocol.MaxSongCoverRows {
+		t.Fatalf("answer %+v", got)
+	}
+	if n := r.coverAsks(); n != downloads {
+		t.Fatalf("%d downloads after the list moved, want %d", n, downloads)
+	}
+}
+
+func TestAListWhoseTotalStaysIsKeptAcrossARead(t *testing.T) {
+	r := newSongRig(t)
+	var rows []TrackRow
+	for i := range 100 {
+		rows = append(rows, song(i, songKey(i%5)))
+	}
+	r.library(nil, rows)
+	r.open(0)
+	oldRev := r.rev()
+	r.clk.Advance(pageTTL + time.Second)
+	reads := r.pageAsks()
+	r.src.SongCovers(r.songReq(0, 40), never)
+	waitUntil(t, func() bool { return r.pageAsks() > reads }, "a page read")
+	r.settle(r.songReq(0, 40), never)
+	if r.rev() != oldRev {
+		t.Fatalf("the revision moved from %d to %d with the list unchanged", oldRev, r.rev())
+	}
+}

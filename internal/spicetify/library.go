@@ -60,6 +60,7 @@ type library struct {
 	gen      uint64 // grows whenever pages and fetches are dropped
 	pages    map[pageKey]pageEntry
 	inflight map[pageKey]uint64 // fetches under way, with the gen they started in
+	totals   map[string]int     // the song count each list's pages were last read under
 }
 
 // drop forgets everything tied to a connection. The items and the revision
@@ -73,6 +74,33 @@ func (l *library) clear() {
 	l.gen++
 	l.pages = nil
 	l.inflight = nil
+	l.totals = nil
+}
+
+// maxKnownTotals bounds the lists whose song count is remembered.
+const maxKnownTotals = 512
+
+// noteTotal records that a page of the list uri was read under total songs. It
+// reports true when the list had another count when it was last read: a song
+// was added or taken out while the game held rows of it, so every row after
+// that point sits one place off in the pages kept. Those pages go, and for a
+// library row the revision moves on, as for a changed library, so the game
+// rebuilds the list and asks again; pictures are kept by identity, none is
+// fetched again. Callers hold mu.
+func (l *library) noteTotal(uri string, total int) (moved bool) {
+	if old, known := l.totals[uri]; known && old != total {
+		for k := range l.pages {
+			if k.uri == uri {
+				delete(l.pages, k)
+			}
+		}
+		moved = true
+	}
+	if l.totals == nil || len(l.totals) >= maxKnownTotals {
+		l.totals = map[string]int{}
+	}
+	l.totals[uri] = total
+	return moved
 }
 
 // sameRows reports whether a and b list the same rows in the same order,
@@ -417,6 +445,7 @@ func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 	if r, err := s.exchange(sess, "tracks", arg, pageTimeout); err == nil && r.err == nil && r.tracks != nil {
 		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks, ids: r.tracks.ids, cks: r.tracks.cks}
 	}
+	moved := false
 	s.mu.Lock()
 	if s.lib.inflight[key] == gen {
 		delete(s.lib.inflight, key)
@@ -429,12 +458,21 @@ func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 				delete(s.lib.pages, k)
 			}
 		}
+		if !e.failed && s.lib.noteTotal(key.uri, e.total) && slices.ContainsFunc(s.lib.items, func(it libItem) bool { return it.uri == key.uri }) {
+			s.lib.rev = s.lib.rev%255 + 1
+			s.covers.eager = coverEager{}
+			s.dropSheets()
+			moved = true
+		}
 		if s.lib.pages == nil {
 			s.lib.pages = map[pageKey]pageEntry{}
 		}
 		s.lib.pages[key] = e
 	}
 	s.mu.Unlock()
+	if moved {
+		s.tick()
+	}
 	// No change is signalled: the game asks again by itself, and the engine
 	// reads a change as "the last command took effect".
 }
