@@ -119,6 +119,21 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 	return CellQueued
 }
 
+// Refuses reports whether a picture with key, not held, would be refused for
+// the rest of the load: it was refused before, or the song sheets' share or
+// the row budget is used up and no open sheet has room. A source that knows
+// this need not fetch the picture. It is false while the game must reload
+// first and while a full sheet waits on a write, when a refusal is not final.
+func (s *Store) Refuses(key string) bool {
+	if s.Held(key) {
+		return false
+	}
+	if _, ok := s.refused[key]; ok {
+		return true
+	}
+	return s.live && s.mode == poolSeen && len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget)
+}
+
 // SheetStuck reports whether the open sheet is full and waiting on a write
 // that failed: it takes no more cells until FlushOpenSheet gets it out, so a
 // refusal meanwhile is not final.

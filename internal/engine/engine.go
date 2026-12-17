@@ -124,6 +124,9 @@ type Covers interface {
 	// queued; Lookup returns where a placed one is. QueueCell, FlushOpenSheet
 	// and RegisterCell are the song-cell packer: see art.Store.
 	Held(key string) bool
+	// Refuses is true when a picture of the identity, not held, would get no
+	// place for the rest of the load, so none is worth fetching.
+	Refuses(key string) bool
 	Lookup(key string) (art.CellRef, bool)
 	QueueCell(key string, cell []byte) art.CellState
 	FlushOpenSheet() bool

@@ -273,7 +273,9 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 	l = protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
 	held := func(string) bool { return false }
 	if e.covers != nil {
-		held = e.covers.Held
+		// A picture the store will refuse is answered like one it holds: the
+		// row gets none, and the source does not fetch bytes nobody can place.
+		held = func(key string) bool { return e.covers.Held(key) || e.covers.Refuses(key) }
 	}
 	a := media.AskSongCovers(e.player, req, held)
 	l.Status, l.Rev = a.Status, a.Rev

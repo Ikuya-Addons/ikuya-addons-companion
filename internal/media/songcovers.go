@@ -9,7 +9,8 @@ type SongCoverSource interface {
 	// SongCovers answers a song-covers request: for each song row from
 	// req.Offset on, the picture's identity and, when the store does not hold
 	// that picture already, its prepared cell bytes (art.PrepareCell). held
-	// tells whether the store has an identity; it is called only inside
+	// tells whether the store has an identity, or will place no picture of it
+	// (its room is used up), so none is to be fetched; it is called only inside
 	// SongCovers, on the caller's goroutine, so the store needs no lock, and a
 	// source must never call it from a goroutine of its own. Item, Offset,
 	// Status and Rev follow Covers' rules; Pending counts the songs of the

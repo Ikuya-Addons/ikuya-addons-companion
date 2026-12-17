@@ -784,14 +784,14 @@ func TestBudgetUsedUpRowsFallBackToPlain(t *testing.T) {
 		}
 	}
 	f.wantFiles(art.SongSheetBudget, before) // nothing evicted, nothing rewritten, nothing new
-	if got := f.page.downloads() - downloads; got != 3 {
-		t.Fatalf("%d downloads for three new pictures", got)
+	if got := f.page.downloads() - downloads; got != 0 {
+		t.Fatalf("%d downloads for three new pictures the store has no room for", got)
 	}
 	// Asked again, the refused pictures are still final and cost nothing.
 	if again := f.songs(protocol.ListSongCovers, 1, 0); again[1] != (protocol.SongCover{}) || again[0] != placed[0] {
 		t.Fatalf("asked again: %+v", again)
 	}
-	if got := f.page.downloads() - downloads; got != 3 {
+	if got := f.page.downloads() - downloads; got != 0 {
 		t.Fatalf("%d downloads after asking again", got)
 	}
 

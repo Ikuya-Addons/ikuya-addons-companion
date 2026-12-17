@@ -573,3 +573,45 @@ func TestMalformedCellIsRefused(t *testing.T) {
 		t.Fatal("held")
 	}
 }
+
+func TestRefusesSaysWhenAPictureCannotBePlaced(t *testing.T) {
+	s, _ := visible(t, 5)
+	if s.Refuses("a") {
+		t.Fatal("refuses with the whole budget left")
+	}
+	// A part-full sheet takes more cells while its file is reserved.
+	s.QueueCell("a", cellN(1))
+	if s.Refuses("b") {
+		t.Fatal("refuses with room in the open sheet")
+	}
+	s.FlushOpenSheet()
+	for i := range SongSheetBudget * SheetCells {
+		s.QueueCell(keyN(1000+i), cellN(1000+i))
+	}
+	if s.songFiles != SongSheetBudget {
+		t.Fatalf("song files %d", s.songFiles)
+	}
+	if !s.Refuses("new") {
+		t.Fatal("takes a picture past the song share")
+	}
+	if s.Refuses("a") {
+		t.Fatal("a placed key is never refused")
+	}
+}
+
+func TestRefusesIsNotFinalWhileTheGameMustReload(t *testing.T) {
+	s, _ := store(t)
+	if s.Refuses("a") {
+		t.Fatal("refuses before the game saw the pool")
+	}
+}
+
+func TestRefusesWhenTheRowBudgetIsUsedUp(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		s.Place(cover(t, byte(i)))
+	}
+	if !s.Refuses("a") {
+		t.Fatal("the row budget is used up")
+	}
+}

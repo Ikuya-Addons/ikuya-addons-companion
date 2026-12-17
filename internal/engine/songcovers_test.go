@@ -60,6 +60,9 @@ func (c *fakeCovers) Held(key string) bool {
 	return slices.Contains(c.songs.open, key)
 }
 
+// Refuses is false: the fake's refusals are decided when the bytes arrive.
+func (c *fakeCovers) Refuses(string) bool { return false }
+
 func (c *fakeCovers) Lookup(key string) (art.CellRef, bool) {
 	c.songs.init()
 	ref, ok := c.songs.cells[key]
