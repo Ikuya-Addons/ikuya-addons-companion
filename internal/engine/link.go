@@ -124,6 +124,9 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 	if current {
 		e.reload = false
 	}
+	if e.loads == 0 || nonce != e.loadNonce {
+		e.loads, e.loadNonce = e.loads+1, nonce
+	}
 	if !e.haveNonce || nonce != e.nonce {
 		e.haveNonce, e.nonce = true, nonce
 		e.w.SetNonce(nonce)

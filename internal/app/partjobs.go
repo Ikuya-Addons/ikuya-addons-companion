@@ -180,9 +180,10 @@ func (a *App) failRemoval(sentence string, err error) {
 // read), the part counts as failed for this release: Tick does not try again
 // until a newer release or a click.
 func (a *App) finishInstall(p part, hint string) {
+	loads := a.d.Status().Loads
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.finishPartLocked(p, hint)
+	a.finishPartLocked(p, hint, loads)
 	if a.upd.rel != nil && a.planLocked(p).action != "" {
 		a.jobLocked(p).failedFor = a.upd.rel.Version
 	}
@@ -190,15 +191,17 @@ func (a *App) finishInstall(p part, hint string) {
 
 // finishPart records a job that worked: the row is idle again and carries hint.
 func (a *App) finishPart(p part, hint string) {
+	loads := a.d.Status().Loads
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.finishPartLocked(p, hint)
+	a.finishPartLocked(p, hint, loads)
 }
 
-// finishPartLocked is finishPart with a.mu held.
-func (a *App) finishPartLocked(p part, hint string) {
+// finishPartLocked is finishPart with a.mu held. loads is how many UI loads the
+// game had had by then: a note about reloading ends when it has had another.
+func (a *App) finishPartLocked(p part, hint string, loads int) {
 	j := a.jobLocked(p)
-	*j = partJob{hint: hint}
+	*j = partJob{hint: hint, loads: loads}
 	if p == partAddon && hint != "" {
 		a.installHint = hint
 		a.setToastLocked(Toast{Text: hint}, "", true)

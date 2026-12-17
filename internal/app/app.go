@@ -240,7 +240,6 @@ type App struct {
 	notified     string // release version a notification was sent for
 
 	busy      bool
-	wasLinked bool // the game was linked at the last tick
 	upd       updateState
 	nextCheck time.Time
 

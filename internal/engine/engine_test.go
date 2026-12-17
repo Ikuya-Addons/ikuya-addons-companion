@@ -2539,3 +2539,36 @@ func TestEngineFailedRepairEndsTheRepairMark(t *testing.T) {
 		t.Fatalf("the first setup elsewhere logged %d first-start lines: %q", n, r.logs)
 	}
 }
+
+// Status counts the game's UI loads: the first link, a /reload and a game
+// start each bring a new nonce. The same nonce again, after a link that was
+// lost and found, is the same load.
+func TestEngineStatusCountsGameLoads(t *testing.T) {
+	r := newRig(t)
+	if n := r.e.Status().Loads; n != 0 {
+		t.Fatalf("loads = %d before any hello", n)
+	}
+	r.link(nonceA)
+	if n := r.e.Status().Loads; n != 1 {
+		t.Fatalf("loads = %d after the first link", n)
+	}
+	r.see(win1, helloPx(nonceA, 0))
+	if n := r.e.Status().Loads; n != 1 {
+		t.Fatalf("loads = %d after the same hello again", n)
+	}
+	// The link is lost and found again by the same load.
+	r.advance(LinkLost)
+	r.see(win1, make([]color.RGBA, link.StripCells))
+	if r.e.Status().Phase == Linked {
+		t.Fatal("setup: the link was not lost")
+	}
+	r.see(win1, helloPx(nonceA, 0))
+	if st := r.e.Status(); st.Phase != Linked || st.Loads != 1 {
+		t.Fatalf("after the link came back: %+v", st)
+	}
+	// A /reload: still linked, a new nonce.
+	r.see(win1, helloPx(nonceB, 0))
+	if st := r.e.Status(); st.Phase != Linked || st.Loads != 2 {
+		t.Fatalf("after a reload: %+v", st)
+	}
+}

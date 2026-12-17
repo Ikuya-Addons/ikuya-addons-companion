@@ -773,19 +773,18 @@ func TestAReleaseFoundByAnAddonJobThatIsNotNewerLeavesTheCompanionAlone(t *testi
 	}
 }
 
-// The note that says to type /reload or restart the game goes once the game has
-// linked after the install. A game that was linked while the files changed has
-// not read them yet, so the note stays until the link has dropped and come back.
-func TestReloadHintOnARowClearsOnceTheGameHasLinkedAgain(t *testing.T) {
-	setStatus := func(f *fake, phase engine.Phase) {
+// The note that says to type /reload goes once the game has loaded its UI again
+// after the install: a /reload and a game start both count, a link that was only
+// lost and found again does not.
+func TestReloadHintOnARowClearsWhenTheGameLoadsAgain(t *testing.T) {
+	setStatus := func(f *fake, phase engine.Phase, loads int) {
 		f.mu.Lock()
-		f.status = engine.Status{Phase: phase}
+		f.status = engine.Status{Phase: phase, Loads: loads}
 		f.mu.Unlock()
 	}
 	noteOf := func(a *App) string { return a.Snapshot().Parts.Addon.Note }
-	t.Run("installed while the game was closed", func(t *testing.T) {
-		f := autoFake()
-		a := allApp(t, f)
+	install := func(t *testing.T, a *App) {
+		t.Helper()
 		if err := a.Do("updatePart", raw("addon")); err != nil {
 			t.Fatal(err)
 		}
@@ -793,35 +792,63 @@ func TestReloadHintOnARowClearsOnceTheGameHasLinkedAgain(t *testing.T) {
 		if noteOf(a) != hintReload {
 			t.Fatalf("setup: note = %q", noteOf(a))
 		}
+	}
+	t.Run("installed while the game was closed, then the first link", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		install(t, a)
 		autoTicks(a, 2)
 		if noteOf(a) != hintReload {
 			t.Fatalf("note = %q before the game linked", noteOf(a))
 		}
-		setStatus(f, engine.Linked)
+		setStatus(f, engine.Listening, 0)
+		autoTicks(a, 1)
+		setStatus(f, engine.Linked, 1)
 		autoTicks(a, 1)
 		if noteOf(a) != "" {
 			t.Errorf("note = %q after the game linked", noteOf(a))
 		}
 	})
-	t.Run("installed while the game was linked", func(t *testing.T) {
+	t.Run("installed while linked, then a reload", func(t *testing.T) {
 		f := autoFake()
 		a := allApp(t, f)
-		setStatus(f, engine.Linked)
+		setStatus(f, engine.Linked, 1)
 		autoTicks(a, 1)
-		if err := a.Do("updatePart", raw("addon")); err != nil {
-			t.Fatal(err)
-		}
-		a.wait()
-		autoTicks(a, 2)
+		install(t, a)
+		autoTicks(a, 3)
 		if noteOf(a) != hintReload {
-			t.Fatalf("note = %q while the old game is still linked", noteOf(a))
+			t.Fatalf("note = %q while the old load is still linked", noteOf(a))
 		}
-		setStatus(f, engine.Listening) // after /reload the link drops ...
-		autoTicks(a, 1)
-		setStatus(f, engine.Linked) // ... and comes back with the new files
+		setStatus(f, engine.Linked, 2) // /reload: still linked, a new load
 		autoTicks(a, 1)
 		if noteOf(a) != "" {
-			t.Errorf("note = %q after the link came back", noteOf(a))
+			t.Errorf("note = %q after the reload", noteOf(a))
+		}
+	})
+	t.Run("a link lost and found by the same load", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		setStatus(f, engine.Linked, 1)
+		autoTicks(a, 1)
+		install(t, a)
+		setStatus(f, engine.Listening, 1) // the window was covered for a while
+		autoTicks(a, 1)
+		setStatus(f, engine.Linked, 1)
+		autoTicks(a, 2)
+		if noteOf(a) != hintReload {
+			t.Errorf("note = %q: nothing was reloaded", noteOf(a))
+		}
+	})
+	t.Run("a reload that happened before the install does not count", func(t *testing.T) {
+		f := autoFake()
+		a := allApp(t, f)
+		setStatus(f, engine.Linked, 1)
+		autoTicks(a, 1)
+		setStatus(f, engine.Linked, 2) // reloaded while the download ran
+		install(t, a)
+		autoTicks(a, 2)
+		if noteOf(a) != hintReload {
+			t.Errorf("note = %q", noteOf(a))
 		}
 	})
 	t.Run("a note that is not about reloading stays", func(t *testing.T) {
@@ -830,12 +857,50 @@ func TestReloadHintOnARowClearsOnceTheGameHasLinkedAgain(t *testing.T) {
 		a.mu.Lock()
 		a.fullJob = partJob{hint: hintFullKeptDev}
 		a.mu.Unlock()
-		setStatus(f, engine.Linked)
+		setStatus(f, engine.Linked, 5)
 		autoTicks(a, 1)
 		if got := a.Snapshot().Parts.Full.Note; got != hintFullKeptDev {
 			t.Errorf("note = %q", got)
 		}
 	})
+}
+
+// New files need the game restarted: a /reload does not clear that note. It goes
+// once the game was seen not running after the install and has linked again.
+func TestRestartHintOnARowClearsOnlyAfterTheGameWasGone(t *testing.T) {
+	setStatus := func(f *fake, phase engine.Phase, loads int) {
+		f.mu.Lock()
+		f.status = engine.Status{Phase: phase, Loads: loads}
+		f.mu.Unlock()
+	}
+	noteOf := func(a *App) string { return a.Snapshot().Parts.Addon.Note }
+	f := autoFake()
+	f.installRes = addon.InstallResult{Version: "2.0.0", NewFiles: true}
+	a := allApp(t, f)
+	setStatus(f, engine.Linked, 1)
+	autoTicks(a, 1)
+	if err := a.Do("updatePart", raw("addon")); err != nil {
+		t.Fatal(err)
+	}
+	a.wait()
+	if noteOf(a) != hintRestart {
+		t.Fatalf("setup: note = %q", noteOf(a))
+	}
+	setStatus(f, engine.Linked, 2) // only a /reload
+	autoTicks(a, 2)
+	if noteOf(a) != hintRestart {
+		t.Fatalf("note = %q after a reload alone", noteOf(a))
+	}
+	setStatus(f, engine.Asleep, 2) // the game is closed
+	autoTicks(a, 1)
+	if noteOf(a) != hintRestart {
+		t.Fatalf("note = %q while the game is closed", noteOf(a))
+	}
+	setStatus(f, engine.Linked, 3) // and started again
+	autoTicks(a, 1)
+	if noteOf(a) != "" {
+		t.Errorf("note = %q after the game restarted", noteOf(a))
+	}
 }
 
 // A job that panics fails its own row. The release check that is due is not

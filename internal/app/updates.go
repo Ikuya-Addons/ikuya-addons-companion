@@ -119,17 +119,13 @@ func (a *App) Tick() {
 	if doSetup {
 		a.savingSetup = true
 	}
+	a.reloadHintsLocked(st)
 	if linked {
 		a.installHint = ""
-		if !a.wasLinked {
-			// The game has linked since the files were put in place, so it has read them.
-			a.clearReloadHintsLocked()
-		}
 	} else if !directAttached(directState) {
 		// The question only makes sense while something would be closed.
 		a.clearConfirmLocked()
 	}
-	a.wasLinked = linked
 	doCheck := !a.busy && !now.Before(a.nextCheck)
 	due := a.autoPartLocked(cfg, st)
 	doAuto := due == partCompanion
@@ -192,11 +188,23 @@ func (a *App) Tick() {
 	a.cliTick(cfg, now)
 }
 
-// clearReloadHintsLocked drops the rows' notes that say to type /reload or
-// restart the game; any other note stays. a.mu is held.
-func (a *App) clearReloadHintsLocked() {
+// reloadHintsLocked ends the rows' notes about the game and the new files. "Type
+// /reload in game" ends once the game has loaded its UI again since the install,
+// whether by a /reload or by starting; a link that was only lost and found again
+// is the same load. "Restart the game" ends once the game was seen not running
+// and has linked again. Any other note stays. a.mu is held.
+func (a *App) reloadHintsLocked(st engine.Status) {
+	gone := st.Phase == engine.Asleep
+	linked := st.Phase == engine.Linked
 	for _, p := range []part{partAddon, partFull} {
-		if j := a.jobLocked(p); j.hint == hintReload || j.hint == hintRestart {
+		j := a.jobLocked(p)
+		if gone {
+			j.goneSeen = true
+		}
+		switch {
+		case j.hint == hintReload && linked && st.Loads > j.loads:
+			j.hint = ""
+		case j.hint == hintRestart && linked && j.goneSeen:
 			j.hint = ""
 		}
 	}

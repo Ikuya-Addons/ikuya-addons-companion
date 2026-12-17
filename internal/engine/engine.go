@@ -102,6 +102,10 @@ type Status struct {
 	// cannot see them until the user types /reload. Cleared by a hello from a
 	// game that loaded after they existed.
 	ReloadNeeded bool
+	// Loads counts the game's UI loads seen since the engine started: each hello
+	// with a nonce not seen before moves it on, so the first link, a /reload and
+	// a game start all count. The same nonce again after a lost link does not.
+	Loads int
 }
 
 // Covers is the cover store the engine uses; art.Store implements it.
@@ -188,6 +192,10 @@ type Engine struct {
 	hwnd      uintptr
 	lastFrame time.Time
 	haveNonce bool
+	// loads counts the UI loads seen; loadNonce is the nonce of the last one. They
+	// outlive an unlink, so a link lost and found by the same load is not a new one.
+	loads     int
+	loadNonce uint32
 	nonce     uint32
 	sender    *link.Sender
 	dedupe    link.Deduper
@@ -269,7 +277,7 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 	}
 	e.mu.Lock()
 	reload := e.reload || (e.covers != nil && e.covers.NeedsReload())
-	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: reload}
+	e.st = Status{Phase: p, Title: title, Artist: artist, ReloadNeeded: reload, Loads: e.loads}
 	e.fast, e.min = fast, minimized
 	e.slow = p == Listening && now.Sub(e.listenAt) >= ListenFast
 	e.mu.Unlock()

@@ -42,6 +42,11 @@ type partJob struct {
 	err, hint   string
 	failedFor   string
 	removing    bool // the Full Player's removal, which is not an update
+	// loads is the game's count of UI loads when the files were put in place, and
+	// goneSeen says the game was seen not running since. They end the notes that
+	// say to type /reload or to restart the game.
+	loads    int
+	goneSeen bool
 }
 
 // jobLocked returns the job of an addon part, or nil for the companion.
