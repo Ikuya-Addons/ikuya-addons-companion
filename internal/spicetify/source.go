@@ -190,9 +190,15 @@ type Source struct {
 	lib    library     // the browsable library, see library.go
 	search searchState // the result sets of the game's searches, see search.go
 	covers coverCache  // playlist covers, see covers.go
-	disk   *diskCovers // prepared covers kept between runs; nil for none
-	closer func()      // stops the work of a Source made by NewSource; nil when a Server owns it
-	trim   func()      // asked for when a burst of cover work ends; nil for none. Set before use
+	// The album pictures of songs, see songcovers.go. mu guards all of them.
+	songCells    map[string][]byte    // prepared cells by picture identity
+	songOrder    []string             // the identities of songCells, oldest first
+	songFetching map[string]bool      // identities being fetched now
+	songFailed   map[string]time.Time // identities whose fetch failed, and when
+	songQueue    []songWant           // fetches wanted and not yet started
+	disk         *diskCovers          // prepared covers kept between runs; nil for none
+	closer       func()               // stops the work of a Source made by NewSource; nil when a Server owns it
+	trim         func()               // asked for when a burst of cover work ends; nil for none. Set before use
 }
 
 // trimMemory tells the owner a burst of cover work has ended, so freed memory
@@ -289,6 +295,7 @@ func (s *Source) attach(sess *session) *session {
 	s.search.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
 	s.dropSheets()
+	s.dropSongFetches()
 	s.mu.Unlock()
 	s.tick()
 	return old
@@ -308,6 +315,7 @@ func (s *Source) detach(sess *session) {
 	s.search.drop()
 	s.covers.eager, s.covers.asked = coverEager{}, coverAsk{}
 	s.dropSheets()
+	s.dropSongFetches()
 	s.mu.Unlock()
 	s.tick()
 }

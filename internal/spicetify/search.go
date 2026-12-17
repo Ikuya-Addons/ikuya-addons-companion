@@ -335,6 +335,7 @@ func (s *Source) searchList(req protocol.ListRequest, out protocol.List) protoco
 				}
 			}
 			out.IndexCovers = append(out.IndexCovers, sheet)
+			out.IndexKeys = append(out.IndexKeys, it.ck)
 		}
 		if out.CoversPending > 0 {
 			s.startSearchCovers(s.sess, set)
@@ -415,6 +416,7 @@ func (s *Source) searchCovers(req protocol.ListRequest) protocol.CoverAnswer {
 			out.Pending++
 		}
 		out.Covers = append(out.Covers, sheet)
+		out.Keys = append(out.Keys, set.items[i].ck)
 	}
 	if out.Pending > 0 {
 		s.startSearchCovers(s.sess, set)
@@ -468,8 +470,9 @@ func (s *Source) searchSheetFor(set *resultSet, idx int) (sheet []byte, pending 
 var searchCoverWorkers = art.SheetCells
 
 // startSearchCovers starts fetching the set's covers, up to searchCoverWorkers
-// at once, the rows of the first block first. A cover the library already
-// holds under the same identity is taken from there, read only. A set that is
+// at once, the rows of the first block first. A cover held under the same
+// identity (by the library, a song or another result) is taken from there,
+// read only. A set that is
 // no longer held fetches nothing more. Callers hold mu.
 func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 	if set != s.search.cur && set != s.search.prev {
@@ -478,19 +481,22 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 	for set.fetching < searchCoverWorkers {
 		idx := -1
 		for i, it := range set.items {
-			if it.art && set.cells[i].state == cellNone {
-				idx = i
-				break
+			if !it.art || set.cells[i].state != cellNone {
+				continue
 			}
+			if cell := s.cellForKey(it.ck); cell != nil {
+				set.cells[i] = resultCell{state: cellDone, cover: cell}
+				set.cgen++
+				continue
+			}
+			if it.ck != "" && s.songFetching[it.ck] {
+				continue // a song's fetch is bringing this picture; its end looks again
+			}
+			idx = i
+			break
 		}
 		if idx < 0 {
 			return
-		}
-		it := set.items[idx]
-		if e, ok := s.covers.entries[it.uri]; ok && it.ck != "" && e.ck == it.ck && e.cover != nil {
-			set.cells[idx] = resultCell{state: cellDone, cover: e.cover}
-			set.cgen++
-			continue
 		}
 		set.cells[idx].state = cellBusy
 		set.fetching++

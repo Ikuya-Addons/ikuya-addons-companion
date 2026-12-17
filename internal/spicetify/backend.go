@@ -48,6 +48,7 @@ type TrackRow struct {
 	Title, Artist string
 	DurationMs    int64
 	TrackID       string // the 22-character track id, "" for a row with none (a local file, an episode)
+	CoverKey      string // the album picture's identity, 12 lowercase hex digits; "" when there is none
 }
 
 // Row is one library row or search result.
@@ -356,6 +357,7 @@ func resultOf(r Reply) ackResult {
 				id = t.TrackID
 			}
 			d.ids = append(d.ids, id)
+			d.cks = append(d.cks, songCoverKey(id, t.CoverKey))
 		}
 		out.tracks = &d
 	}

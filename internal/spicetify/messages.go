@@ -428,15 +428,27 @@ type tracksMsg struct {
 		Artist     string   `json:"artist"`
 		DurationMs *float64 `json:"durationMs"`
 		URI        string   `json:"uri"`
+		CK         string   `json:"ck"`
 	} `json:"tracks"`
 }
 
 // tracksData is a validated page of songs from the extension. ids holds each
-// row's track id, "" for a row with none (a local file, an episode).
+// row's track id, "" for a row with none (a local file, an episode), and cks
+// the identity of its album picture, "" for a row with none.
 type tracksData struct {
 	total  int
 	tracks []protocol.QueueTrack
 	ids    []string
+	cks    []string
+}
+
+// songCoverKey returns ck when it is a picture identity and the song has a
+// track id to ask the picture by, and "" otherwise.
+func songCoverKey(id, ck string) string {
+	if id == "" {
+		return ""
+	}
+	return coverKeyOf(true, ck)
 }
 
 // parseTracks returns the command id a tracks reply answers and its page.
@@ -460,7 +472,9 @@ func parseTracks(text string) (uint64, tracksData, error) {
 			Artist:     clipText(cleanText(t.Artist), protocol.MaxTextBytes),
 			DurationMs: uint32(ms),
 		})
-		d.ids = append(d.ids, trackIDOf(t.URI))
+		id := trackIDOf(t.URI)
+		d.ids = append(d.ids, id)
+		d.cks = append(d.cks, songCoverKey(id, t.CK))
 	}
 	return uint64(*m.ID), d, nil
 }

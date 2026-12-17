@@ -37,6 +37,7 @@ type pageEntry struct {
 	total  int
 	tracks []protocol.QueueTrack
 	ids    []string // each row's track id, "" for a row with none
+	cks    []string // each row's album picture identity, "" for a row with none
 	failed bool
 }
 
@@ -282,6 +283,7 @@ func (s *Source) List(req protocol.ListRequest) protocol.List {
 			out.Index = append(out.Index, protocol.IndexRow{Kind: it.kind, Name: it.name, Sub: it.sub, Count: it.count})
 			sheet, _ := s.sheetFor(i)
 			out.IndexCovers = append(out.IndexCovers, sheet)
+			out.IndexKeys = append(out.IndexKeys, it.ck)
 		}
 		// Asking for the index is what starts loading every cover ahead.
 		s.covers.eager = coverEager{has: true, rev: s.lib.rev}
@@ -407,7 +409,7 @@ func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
 	e := pageEntry{failed: true}
 	arg := map[string]any{"uri": key.uri, "offset": key.offset, "limit": protocol.MaxListRows}
 	if r, err := s.exchange(sess, "tracks", arg, pageTimeout); err == nil && r.err == nil && r.tracks != nil {
-		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks, ids: r.tracks.ids}
+		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks, ids: r.tracks.ids, cks: r.tracks.cks}
 	}
 	s.mu.Lock()
 	if s.lib.inflight[key] == gen {

@@ -208,6 +208,7 @@ func (s *Source) Covers(req protocol.ListRequest) protocol.CoverAnswer {
 			out.Pending++
 		}
 		out.Covers = append(out.Covers, sheet)
+		out.Keys = append(out.Keys, items[i].ck)
 	}
 	if out.Pending > 0 {
 		s.startCoverFetches()
@@ -246,13 +247,28 @@ func (s *Source) coverKeyOf(uri string) string {
 }
 
 // wantsCover reports whether uri has no usable answer and no fetch under way.
-// Callers hold mu.
+// A cover whose picture is already held under the same identity (as a cell of
+// a song, of another row or of a search result) is taken from there, and one
+// whose picture a song fetch is bringing is waited for: neither is asked for
+// again. Callers hold mu.
 func (s *Source) wantsCover(uri string, now time.Time) bool {
 	if s.covers.fetching[uri] || s.covers.loading[uri] {
 		return false
 	}
 	e, ok := s.covers.entries[uri]
-	return !ok || (e.failed && now.Sub(e.at) >= coverRetry)
+	if ok && !(e.failed && now.Sub(e.at) >= coverRetry) {
+		return false
+	}
+	if ck := s.coverKeyOf(uri); ck != "" {
+		if cell := s.cellForKey(ck); cell != nil {
+			s.storeCover(uri, ck, cell, false)
+			return false
+		}
+		if s.songFetching[ck] {
+			return false
+		}
+	}
+	return true
 }
 
 // nextWanted returns the address of the next cover to fetch, or "" when there

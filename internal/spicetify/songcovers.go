@@ -1,0 +1,417 @@
+package spicetify
+
+import (
+	"slices"
+	"time"
+
+	"github.com/wowify/wowify/companion/internal/art"
+	"github.com/wowify/wowify/companion/internal/media"
+	"github.com/wowify/wowify/companion/internal/protocol"
+)
+
+// Source answers song-covers requests.
+var _ media.SongCoverSource = (*Source)(nil)
+
+const (
+	// maxSongCells is how many prepared cells of song pictures are kept at
+	// once, about 3 MB; the oldest go first. A picture dropped here is read
+	// from the disk cache the next time it is wanted.
+	maxSongCells = 48
+
+	// maxSongFailures bounds the remembered failures.
+	maxSongFailures = 256
+
+	// songDiskKey stands in for the address of the disk cache's files, so
+	// that every song of one album shares one file, named by the picture's
+	// identity alone.
+	songDiskKey = "song-picture"
+)
+
+// songWant is a song picture to fetch: its identity and the track to ask it
+// by.
+type songWant struct{ ck, id string }
+
+// pageState says what the kept pages hold for one song of a list.
+type pageState int
+
+const (
+	pageNone   pageState = iota // no page holds the song
+	pageFailed                  // a page that failed holds its place, still remembered
+	pageStale                   // a page holds it, but is older than pageTTL
+	pageLive                    // a page holds it
+)
+
+// pageHolding returns the page of the list uri that holds song idx and the
+// first row of that page, or how the song stands when none does. A live page
+// is preferred to an expired one. Callers hold mu.
+func (s *Source) pageHolding(uri string, idx int, now time.Time) (e pageEntry, first int, state pageState) {
+	for k, p := range s.lib.pages {
+		if k.uri != uri || k.offset > idx {
+			continue
+		}
+		if p.failed {
+			if p.live(now) && idx < k.offset+protocol.MaxListRows && state == pageNone {
+				state = pageFailed
+			}
+			continue
+		}
+		if idx >= k.offset+len(p.ids) {
+			continue
+		}
+		if p.live(now) {
+			return p, k.offset, pageLive
+		}
+		if state < pageStale {
+			e, first, state = p, k.offset, pageStale
+		}
+	}
+	return e, first, state
+}
+
+// alignedPage is the key of the page a read of song idx starts: pages are read
+// in blocks of protocol.MaxListRows.
+func alignedPage(uri string, idx int) pageKey {
+	return pageKey{uri, idx / protocol.MaxListRows * protocol.MaxListRows}
+}
+
+// SongCovers answers a song-covers request from what is kept; it never waits
+// for the extension. For each song row from req.Offset on (at most
+// protocol.MaxSongCoverRows) it names the album picture's identity and, unless
+// held says the art store has it already, the prepared cell. A picture that is
+// not known yet is fetched, once however many songs and lists want it, and
+// counts in Pending; the game asks again while any is pending. held is called
+// only here, on the caller's goroutine.
+func (s *Source) SongCovers(req protocol.ListRequest, held func(string) bool) protocol.SongCoverAnswer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if held == nil {
+		held = func(string) bool { return false }
+	}
+	out := protocol.SongCoverAnswer{Item: req.Item, Offset: req.Offset}
+	var uri string
+	var kind byte
+	switch req.Kind {
+	case protocol.ListSongCovers:
+		if s.sess == nil || !s.lib.has {
+			out.Status = protocol.ListNone
+			return out
+		}
+		out.Rev = s.lib.rev
+		if req.Rev != s.lib.rev {
+			out.Status = protocol.ListStale
+			return out
+		}
+		if int(req.Item) >= len(s.lib.items) {
+			out.Status = protocol.ListFailed
+			return out
+		}
+		uri, kind = s.lib.items[req.Item].uri, s.lib.items[req.Item].kind
+	case protocol.ListSearchSongCovers:
+		set, status := s.searchSetFor(req.Rev, &out.Rev)
+		if set == nil {
+			out.Status = status
+			return out
+		}
+		if int(req.Item) >= len(set.items) {
+			out.Status = protocol.ListFailed
+			return out
+		}
+		uri, kind = set.items[req.Item].uri, set.items[req.Item].kind
+		if !protocol.RowIsAlbum(kind) && kind != protocol.RowPlaylist {
+			out.Status = protocol.ListFailed
+			return out
+		}
+	default:
+		out.Status = protocol.ListNone
+		return out
+	}
+	return s.songCoversOf(out, uri, protocol.RowIsAlbum(kind), int(req.Offset), held)
+}
+
+// songCoversOf answers for the songs of the list uri from song offset on.
+// Callers hold mu.
+func (s *Source) songCoversOf(out protocol.SongCoverAnswer, uri string, album bool, offset int, held func(string) bool) protocol.SongCoverAnswer {
+	now := s.now()
+	s.songQueue = nil // what is wanted is what this ask names
+	e, first, state := s.pageHolding(uri, offset, now)
+	if state == pageNone {
+		// The end of a list is held by no page, but the last one says so.
+		if p, ok := s.lib.pages[alignedPage(uri, offset)]; ok && !p.failed && p.live(now) && offset >= p.total {
+			e, state = p, pageLive
+		}
+	}
+	switch state {
+	case pageNone:
+		out.Status = protocol.ListLoading
+		if !s.startFetch(alignedPage(uri, offset)) {
+			out.Status = protocol.ListFailed
+		}
+		return out
+	case pageFailed:
+		out.Status = protocol.ListFailed
+		return out
+	}
+	if offset > e.total {
+		out.Status = protocol.ListFailed
+		return out
+	}
+	out.Status = protocol.ListOK
+	count := min(protocol.MaxSongCoverRows, e.total-offset)
+	out.Rows = make([]protocol.SongPicture, count)
+	if album {
+		return out // the game does not ask for albums; an answer of none keeps it sure
+	}
+	for j := range count {
+		i := offset + j
+		if i < first || i >= first+len(e.ids) {
+			e, first, state = s.pageHolding(uri, i, now)
+		}
+		switch state {
+		case pageLive:
+			ck, id := "", ""
+			if k := i - first; k < len(e.ids) {
+				id = e.ids[k]
+				if k < len(e.cks) {
+					ck = e.cks[k]
+				}
+			}
+			if ck == "" || id == "" {
+				continue
+			}
+			pic, pending := s.songPicture(ck, id, held, now)
+			out.Rows[j] = pic
+			if pending {
+				out.Pending++
+			}
+		case pageStale:
+			out.Pending++
+			s.startFetch(alignedPage(uri, i))
+		default:
+			// A page read that does not hold the song says it is not there; a
+			// page that was forgotten or never read is read now.
+			if p, ok := s.lib.pages[alignedPage(uri, i)]; ok && p.live(now) {
+				continue
+			}
+			out.Pending++
+			s.startFetch(alignedPage(uri, i))
+		}
+	}
+	return out
+}
+
+// songPicture resolves the picture of identity ck, which the song id has, in
+// the order that spends the least: the art store already has it (nothing to
+// send), a cell is kept for it, another route holds the same picture, a fetch
+// is under way, one failed lately; only then is one started. pending is true
+// while the answer is still to come. Callers hold mu.
+func (s *Source) songPicture(ck, id string, held func(string) bool, now time.Time) (pic protocol.SongPicture, pending bool) {
+	if held(ck) {
+		s.dropSongCell(ck)
+		return protocol.SongPicture{Key: ck}, false
+	}
+	if cell := s.cellForKey(ck); cell != nil {
+		if _, kept := s.songCells[ck]; !kept {
+			s.storeSongCell(ck, cell)
+		}
+		return protocol.SongPicture{Key: ck, Cell: cell}, false
+	}
+	if s.songFetching[ck] || s.coverInFlight(ck) {
+		return protocol.SongPicture{}, true
+	}
+	if at, failed := s.songFailed[ck]; failed {
+		if now.Sub(at) < coverRetry {
+			return protocol.SongPicture{}, false
+		}
+		delete(s.songFailed, ck)
+	}
+	w := songWant{ck, id}
+	if len(s.songFetching) < coverWorkers {
+		return protocol.SongPicture{}, s.launchSong(w)
+	}
+	if !slices.Contains(s.songQueue, w) {
+		s.songQueue = append(s.songQueue, w)
+	}
+	return protocol.SongPicture{}, true
+}
+
+// cellForKey returns the prepared cell of the picture of identity ck from any
+// place that holds it: a song's cell, a library cover or a result's cover; nil
+// when none does. The bytes are shared, never changed. Callers hold mu.
+func (s *Source) cellForKey(ck string) []byte {
+	if ck == "" {
+		return nil
+	}
+	if c, ok := s.songCells[ck]; ok {
+		return c
+	}
+	for _, e := range s.covers.entries {
+		if e.ck == ck && e.cover != nil {
+			return e.cover
+		}
+	}
+	for _, set := range []*resultSet{s.search.cur, s.search.prev} {
+		if set == nil {
+			continue
+		}
+		for i, it := range set.items {
+			if it.ck == ck && i < len(set.cells) && set.cells[i].state == cellDone && set.cells[i].cover != nil {
+				return set.cells[i].cover
+			}
+		}
+	}
+	return nil
+}
+
+// coverInFlight reports whether a library cover or a result's cover of
+// identity ck is being fetched or read from the disk now, so that a song
+// waits for it instead of asking again. Callers hold mu.
+func (s *Source) coverInFlight(ck string) bool {
+	for _, it := range s.lib.items {
+		if it.ck == ck && (s.covers.fetching[it.uri] || s.covers.loading[it.uri]) {
+			return true
+		}
+	}
+	for _, set := range []*resultSet{s.search.cur, s.search.prev} {
+		if set == nil {
+			continue
+		}
+		for i, it := range set.items {
+			if it.ck == ck && i < len(set.cells) && set.cells[i].state == cellBusy {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// storeSongCell keeps the cell of identity ck, dropping the oldest when the
+// cache is full. Callers hold mu.
+func (s *Source) storeSongCell(ck string, cell []byte) {
+	if _, kept := s.songCells[ck]; kept {
+		return
+	}
+	for len(s.songOrder) >= maxSongCells {
+		delete(s.songCells, s.songOrder[0])
+		s.songOrder = s.songOrder[1:]
+	}
+	if s.songCells == nil {
+		s.songCells = map[string][]byte{}
+	}
+	s.songCells[ck] = cell
+	s.songOrder = append(s.songOrder, ck)
+}
+
+// dropSongCell forgets the cell kept for ck: the art store has the picture, so
+// the bytes are no longer needed. Callers hold mu.
+func (s *Source) dropSongCell(ck string) {
+	if _, kept := s.songCells[ck]; !kept {
+		return
+	}
+	delete(s.songCells, ck)
+	s.songOrder = slices.DeleteFunc(s.songOrder, func(k string) bool { return k == ck })
+}
+
+// noteSongFailure remembers that fetching the picture of ck failed at now.
+// Callers hold mu.
+func (s *Source) noteSongFailure(ck string, now time.Time) {
+	if s.songFailed == nil {
+		s.songFailed = map[string]time.Time{}
+	}
+	if len(s.songFailed) >= maxSongFailures {
+		for k, at := range s.songFailed {
+			if now.Sub(at) >= coverRetry {
+				delete(s.songFailed, k)
+			}
+		}
+		if len(s.songFailed) >= maxSongFailures {
+			clear(s.songFailed)
+		}
+	}
+	s.songFailed[ck] = now
+}
+
+// dropSongFetches forgets the song fetches of a connection that ended or was
+// replaced: their ends find another session and leave everything alone. Cells
+// and failures stay; they belong to no connection. Callers hold mu.
+func (s *Source) dropSongFetches() {
+	s.songFetching = nil
+	s.songQueue = nil
+}
+
+// launchSong starts fetching the picture w on a goroutine of the server. It
+// reports false when the server is closing. Callers hold mu.
+func (s *Source) launchSong(w songWant) bool {
+	sess, disk := s.sess, s.disk
+	if sess == nil || !s.spawn(func() { s.fetchSong(sess, disk, w) }) {
+		return false
+	}
+	if s.songFetching == nil {
+		s.songFetching = map[string]bool{}
+	}
+	s.songFetching[w.ck] = true
+	return true
+}
+
+// startSongFetches starts queued fetches until coverWorkers are under way or
+// the queue is empty, skipping any a cell or another fetch has answered since.
+// Callers hold mu.
+func (s *Source) startSongFetches() {
+	for len(s.songFetching) < coverWorkers && len(s.songQueue) > 0 {
+		w := s.songQueue[0]
+		s.songQueue = s.songQueue[1:]
+		if s.songFetching[w.ck] || s.cellForKey(w.ck) != nil {
+			continue
+		}
+		if !s.launchSong(w) {
+			return
+		}
+	}
+}
+
+// fetchSong gets the picture of w.ck: from the disk cache when it holds one,
+// from the player otherwise by asking for the cover of one song of the album.
+// It keeps the prepared cell (or the failure), writes a fetched picture to the
+// disk cache, and starts what waits. It holds no lock while it waits.
+func (s *Source) fetchSong(sess *session, disk *diskCovers, w songWant) {
+	var cover, raw []byte
+	if r := disk.load(songDiskKey, w.ck); r != nil {
+		if cover = art.PrepareCell(r); cover == nil {
+			disk.remove(songDiskKey, w.ck)
+		}
+	}
+	fromDisk := cover != nil
+	if cover == nil {
+		if r, err := s.exchange(sess, "cover", map[string]any{"uri": trackURIPrefix + w.id}, coverTimeout); err == nil && r.err == nil {
+			cover, raw = art.PrepareCell(r.image), r.image
+		}
+	}
+	s.mu.Lock()
+	if s.sess != sess {
+		// A connection that ended is not the picture's fault: keep nothing,
+		// so the next connection asks again.
+		s.mu.Unlock()
+		return
+	}
+	delete(s.songFetching, w.ck)
+	if cover != nil {
+		s.storeSongCell(w.ck, cover)
+		delete(s.songFailed, w.ck)
+	} else {
+		s.noteSongFailure(w.ck, s.now())
+	}
+	s.startSongFetches()
+	s.startCoverFetches()
+	for _, set := range []*resultSet{s.search.cur, s.search.prev} {
+		if set != nil {
+			s.startSearchCovers(sess, set)
+		}
+	}
+	idle := len(s.songFetching) == 0 && len(s.covers.fetching) == 0
+	s.mu.Unlock()
+	if cover != nil && !fromDisk {
+		disk.store(songDiskKey, w.ck, raw)
+	}
+	if idle {
+		s.trimMemory() // the last fetch of a burst is done
+	}
+}
