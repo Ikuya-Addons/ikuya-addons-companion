@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -156,12 +157,6 @@ func (p *flowPage) downloads() int {
 		n += c
 	}
 	return n
-}
-
-func (p *flowPage) downloadsOf(uri string) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.asks[uri]
 }
 
 // ---- fixtures ----
@@ -310,9 +305,7 @@ func (f *flow) results(rows []spicetify.Row, lists map[string][]spicetify.TrackR
 	f.t.Helper()
 	f.page.mu.Lock()
 	f.page.search = rows
-	for uri, songs := range lists {
-		f.page.lists[uri] = songs
-	}
+	maps.Copy(f.page.lists, lists)
 	for _, row := range rows {
 		if row.Art {
 			f.page.pics[row.URI] = flowPicOf(row.CoverKey)

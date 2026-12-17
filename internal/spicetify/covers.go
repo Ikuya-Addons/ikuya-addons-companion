@@ -286,7 +286,7 @@ func (s *Source) wantsCover(uri, ck string, now time.Time) bool {
 		return false
 	}
 	e, ok := s.covers.entries[uri]
-	if ok && !(e.failed && now.Sub(e.at) >= coverRetry) {
+	if ok && (!e.failed || now.Sub(e.at) < coverRetry) {
 		return false
 	}
 	if ck == "" {
