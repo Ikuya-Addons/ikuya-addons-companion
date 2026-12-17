@@ -43,11 +43,16 @@ const (
 
 // The search operations. Query takes item 0 and the text (empty text clears the
 // results); Artist opens the artist at row Item of the current set and takes
-// no text; Back takes neither.
+// no text; Back takes neither. Suggest has the wire shape of Query (item 0, then
+// the text) but the text is required: an empty Suggest is refused, clearing the
+// results stays Query's job. It asks for at most 12 rows in Spotify's best-match
+// order, kinds mixed, to fill a dropdown under a search box; it opens a new
+// result set under a new revision and replaces the current one, like a Query.
 const (
-	SearchOpQuery  byte = 1
-	SearchOpArtist byte = 2
-	SearchOpBack   byte = 3
+	SearchOpQuery   byte = 1
+	SearchOpArtist  byte = 2
+	SearchOpBack    byte = 3
+	SearchOpSuggest byte = 4
 )
 
 // The search-play actions: start the result now, or add it to the queue.
@@ -257,6 +262,13 @@ func parseSearch(body []byte) (Command, error) {
 	case SearchOpQuery:
 		if c.Item != 0 {
 			return Command{}, fmt.Errorf("command search: query takes item 0, not %d", c.Item)
+		}
+	case SearchOpSuggest:
+		if c.Item != 0 {
+			return Command{}, fmt.Errorf("command search: suggest takes item 0, not %d", c.Item)
+		}
+		if c.Text == "" {
+			return Command{}, errors.New("command search: suggest needs text")
 		}
 	case SearchOpArtist:
 		if c.Text != "" {

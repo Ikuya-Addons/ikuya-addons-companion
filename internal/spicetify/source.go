@@ -27,9 +27,11 @@ var (
 type ackResult struct {
 	err    error
 	tracks *tracksData
-	image  []byte      // for a cover command, the picture that came back
-	search []libItem   // for a search or artist command, the rows that came back
-	lyrics *lyricsData // for a lyrics command, the lines that came back
+	image  []byte    // for a cover command, the picture that came back
+	search []libItem // for a search or artist command, the rows that came back
+	// ordered: the search rows are already in Spotify's best-match order.
+	ordered bool
+	lyrics  *lyricsData // for a lyrics command, the lines that came back
 }
 
 // session is one authenticated connection to a backend: an extension's
@@ -124,13 +126,13 @@ func (s *session) resolveTracks(id uint64, d tracksData) {
 
 // resolveSearch completes the command id with the rows of a result set, if it
 // is still waiting.
-func (s *session) resolveSearch(id uint64, items []libItem) {
+func (s *session) resolveSearch(id uint64, items []libItem, ordered bool) {
 	s.mu.Lock()
 	ch := s.pending[id]
 	delete(s.pending, id)
 	s.mu.Unlock()
 	if ch != nil {
-		ch <- ackResult{search: items}
+		ch <- ackResult{search: items, ordered: ordered}
 	}
 }
 

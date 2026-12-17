@@ -777,6 +777,7 @@
   // (single, compilation and appears are albums in all but the heading), then
   // the artists Spotify lists as related.
   const ARTIST_CAPS = [["song", 10], ["album", 10], ["single", 10], ["compilation", 5], ["appears", 10], ["artist", 8]];
+  const SUGGEST_ROWS = 12; // the most rows a suggestion answer sends
   const MAX_SEARCH_ITEMS = 60;
   const MAX_SEARCH_BYTES = 60000;
   const KEEP_SEARCH_COVERS = 8; // the companion holds two sets; a few more replies of slack cost little (25 small entries each)
@@ -948,6 +949,45 @@
         n++;
       }
     }
+    return finishSearch(all);
+  }
+
+  // The mixed best-match list of a search answer (GraphQL data.searchV2.
+  // topResultsV2.itemsV2, one list in Spotify's own order), or null when the
+  // answer has none. UNVERIFIED: that searchDesktop answers it too; seen
+  // answering: searchModalResults.
+  function mixedList(resp) {
+    if (!resp || typeof resp !== "object") return null;
+    const root = (resp.data && resp.data.searchV2) || resp.searchV2 || resp.data || resp;
+    const top = root && typeof root === "object" ? root.topResultsV2 : null;
+    return top && Array.isArray(top.itemsV2) ? top.itemsV2 : null;
+  }
+
+  // The first `limit` readable songs, artists, albums and playlists of a search
+  // answer's mixed list, in the list's own order, as {items, covers, ordered:
+  // true}; null when the answer has no mixed list. Rows of any other type
+  // (autocomplete entries, sections, pre-releases, episodes, ...) are skipped.
+  function parseMixedResponse(resp, limit) {
+    const mixed = mixedList(resp);
+    if (!mixed) return null;
+    const all = [];
+    const seen = {};
+    for (const raw of mixed) {
+      if (all.length >= limit) break;
+      const kind = mixedKind(raw);
+      const r = kind ? readResult(kind, raw, "") : null;
+      if (!r || seen[r.uri]) continue;
+      seen[r.uri] = true;
+      all.push(r);
+    }
+    const out = finishSearch(all);
+    out.ordered = true;
+    return out;
+  }
+
+  // The wire items (clipped, within the byte budget) and the cover map of rows
+  // read by readResult, in the order given.
+  function finishSearch(all) {
     const items = [];
     let size = byteLen(JSON.stringify({ type: "search", id: Number.MAX_SAFE_INTEGER, items: [] }));
     for (const it of all) {
@@ -1067,7 +1107,9 @@
     }
     if (typeof arg.query !== "string") return { ok: false, error: "bad argument" };
     const q = clipBytes(arg.query, SEARCH_QUERY_BYTES).trim();
-    return q ? { ok: true, query: q } : { ok: false, error: "bad argument" };
+    if (!q) return { ok: false, error: "bad argument" };
+    // suggest: true asks for the few best matches for a dropdown, in Spotify's order.
+    return arg.suggest === true ? { ok: true, query: q, suggest: true } : { ok: true, query: q };
   }
 
   // The picture address for a cover request: a library row that has one, else
@@ -1138,6 +1180,9 @@
   // The names of the search queries tried, in order. Which one a Spotify
   // version has varies.
   const SEARCH_DEFINITIONS = ["searchDesktop", "searchModalResults"];
+  // The same for a suggestion: the lighter query that gives only the mixed
+  // best-match list first.
+  const SUGGEST_DEFINITIONS = ["searchModalResults", "searchDesktop"];
 
   // Seen working against a live Spotify: GraphQL.Request(Definitions.
   // searchModalResults, searchVariables(q)) answers {data: {searchV2:
@@ -1148,18 +1193,29 @@
   // answers {tracks, artists, albums, playlists} (each with items); Spotify
   // often refuses it. All shapes are read by parseSearchResponse. env: {now,
   // timeout, searchDefs, tracksDef, request(def, variables), cosmos}.
-  async function readSearchBudgeted(env, query, totalMs) {
+  //
+  // suggest: the few best matches for a dropdown. The queries of env.suggestDefs
+  // (searchModalResults first, the lighter one) are tried in turn, and the first
+  // answer with the mixed best-match list is sent in that order, at most
+  // SUGGEST_ROWS rows, marked ordered. When no query gives that list the answer
+  // is the plain grouped search, unmarked.
+  async function readSearchBudgeted(env, query, totalMs, suggest) {
     const end = env.now() + totalMs;
-    const defs = env.searchDefs || (env.searchDef ? [env.searchDef] : []);
+    const defs = (suggest && env.suggestDefs) || env.searchDefs || (env.searchDef ? [env.searchDef] : []);
+    let grouped = null;
     for (const def of defs) {
       try {
         const r = await callWithin(env, end, SEARCH_FIRST_MS, function () {
           return env.request(def, searchVariables(query));
         });
+        const mixed = suggest ? parseMixedResponse(r, SUGGEST_ROWS) : null;
+        if (mixed) return fillSongLengths(env, mixed, end);
         const out = parseSearchResponse(r);
-        if (out) return fillSongLengths(env, out, end);
+        if (out && !suggest) return fillSongLengths(env, out, end);
+        if (out && !grouped) grouped = out; // kept in case no query has the mixed list
       } catch (e) { /* try the next way */ }
     }
+    if (grouped) return fillSongLengths(env, grouped, end);
     if (!env.cosmos) return null;
     const url = "https://api.spotify.com/v1/search?q=" + encodeURIComponent(query) + "&type=track,artist,album,playlist&limit=10";
     return parseSearchResponse(await callWithin(env, end, Infinity, function () { return env.cosmos.get(url); }));
@@ -1527,7 +1583,7 @@
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
-    entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse,
+    entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse, parseMixedResponse,
     lyricsUrl, parseLyricsResponse, artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
@@ -2002,6 +2058,7 @@
         now: function () { return Date.now(); },
         timeout: withTimeout,
         searchDefs: searchDefinitions(),
+        suggestDefs: SUGGEST_DEFINITIONS.map(definition).filter(Boolean),
         tracksDef: definition("decorateContextTracks"),
         artistDef: definition("queryArtistOverview"),
         request: function (def, vars) { return g.Request(def, vars); },
@@ -2023,7 +2080,7 @@
           err = "unavailable";
         } else {
           out = await runLatest(latestSearch, function () {
-            return m.name === "artist" ? readArtistBudgeted(searchEnv(), v.uri, SEARCH_BUDGET_MS) : readSearchBudgeted(searchEnv(), v.query, SEARCH_BUDGET_MS);
+            return m.name === "artist" ? readArtistBudgeted(searchEnv(), v.uri, SEARCH_BUDGET_MS) : readSearchBudgeted(searchEnv(), v.query, SEARCH_BUDGET_MS, v.suggest === true);
           });
           if (!out) err = "no results found";
         }
@@ -2032,7 +2089,9 @@
       }
       if (out) {
         searchCovers = rememberSearchCovers(searchCovers, out.covers);
-        if (send({ type: "search", id: m.id, items: out.items })) return;
+        const reply = { type: "search", id: m.id, items: out.items };
+        if (out.ordered === true) reply.ordered = true; // the rows are in Spotify's best-match order
+        if (send(reply)) return;
       }
       send({ type: "search", id: m.id, error: err || "failed" });
     }

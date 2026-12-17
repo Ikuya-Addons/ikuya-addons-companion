@@ -55,6 +55,7 @@ type resultSet struct {
 	status   byte
 	byArtist bool
 	origin   string
+	suggest  bool // a suggestion set: at most maxSuggestRows rows, best match first
 	items    []libItem
 
 	cells    []resultCell   // parallel to items
@@ -170,6 +171,15 @@ func (s *Source) doSearch(c protocol.Command) error {
 		}
 		set = s.search.begin(q, false)
 		name, arg = "search", map[string]any{"query": q}
+	case protocol.SearchOpSuggest:
+		q := strings.TrimSpace(c.Text)
+		if q == "" {
+			s.mu.Unlock()
+			return errors.New("spicetify: a suggestion needs text")
+		}
+		set = s.search.begin(q, false)
+		set.suggest = true
+		name, arg = "search", map[string]any{"query": q, "suggest": true}
 	case protocol.SearchOpArtist:
 		cur := s.search.cur
 		if cur == nil || cur.status != searchOK || int(c.Item) >= len(cur.items) || cur.items[c.Item].kind != protocol.RowArtist {
@@ -220,6 +230,12 @@ func (s *Source) runSearch(sess *session, set *resultSet, name string, arg any) 
 		return
 	}
 	set.items = r.search
+	if set.suggest {
+		if !r.ordered {
+			set.items = rankSuggestions(set.items, set.origin)
+		}
+		set.items = set.items[:min(len(set.items), maxSuggestRows)]
+	}
 	set.cells = make([]resultCell, len(set.items))
 	set.byKey = map[string]int{}
 	for i, it := range set.items {

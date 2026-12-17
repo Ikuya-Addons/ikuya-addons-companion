@@ -515,7 +515,9 @@ const maxSearchItems = 60
 type searchMsg struct {
 	ID    *float64 `json:"id"`
 	Error string   `json:"error"`
-	Items []struct {
+	// Ordered: the rows are in Spotify's best-match order (optional, default false).
+	Ordered bool `json:"ordered"`
+	Items   []struct {
 		Kind  string   `json:"kind"`
 		Name  string   `json:"name"`
 		Sub   string   `json:"sub"`
@@ -581,18 +583,33 @@ func newSearchItem(kind byte, typ, name, sub string, count int64, uri string, ar
 // kind, without a name, or with an address that does not fit its kind is
 // skipped: rows are only ever addressed by their position in what is kept.
 func parseSearch(text string) (id uint64, items []libItem, reason string, err error) {
+	id, r, err := parseSearchMsg(text)
+	return id, r.items, r.reason, err
+}
+
+// parsedSearch is a parsed reply of the extension to a search or artist command.
+type parsedSearch struct {
+	items  []libItem
+	reason string
+	// ordered says the rows are already in Spotify's own best-match order. A
+	// reply that leaves it out (an older extension) is not.
+	ordered bool
+}
+
+// parseSearchMsg is parseSearch with the whole reply.
+func parseSearchMsg(text string) (id uint64, r parsedSearch, err error) {
 	var m searchMsg
 	if !utf8.ValidString(text) {
-		return 0, nil, "", errBadMessage
+		return 0, parsedSearch{}, errBadMessage
 	}
 	if err := json.Unmarshal([]byte(text), &m); err != nil || m.ID == nil || !isWhole(*m.ID) || *m.ID < 0 {
-		return 0, nil, "", errBadMessage
+		return 0, parsedSearch{}, errBadMessage
 	}
 	id = uint64(*m.ID)
 	if m.Error != "" {
-		return id, nil, clipText(cleanText(m.Error), maxReasonBytes), nil
+		return id, parsedSearch{reason: clipText(cleanText(m.Error), maxReasonBytes)}, nil
 	}
-	items = []libItem{}
+	items := []libItem{}
 	for _, it := range m.Items[:min(len(m.Items), maxSearchItems)] {
 		k, known := searchURIKinds[it.Kind]
 		n, ok := optMs(it.Count)
@@ -603,5 +620,5 @@ func parseSearch(text string) (id uint64, items []libItem, reason string, err er
 			items = append(items, item)
 		}
 	}
-	return id, items, "", nil
+	return id, parsedSearch{items: items, ordered: m.Ordered}, nil
 }

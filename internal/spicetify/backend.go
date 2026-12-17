@@ -29,11 +29,14 @@ type Backend interface {
 
 // Reply is a backend's answer to one command.
 type Reply struct {
-	Err    error       // a refusal; wrap media.ErrUnsupported or media.ErrQueueChanged where they apply
-	Tracks *TrackPage  // for "tracks"
-	Rows   []Row       // for "search" and "artist"
-	Image  []byte      // for "cover"
-	Lyrics *LyricsData // for "lyrics"
+	Err    error      // a refusal; wrap media.ErrUnsupported or media.ErrQueueChanged where they apply
+	Tracks *TrackPage // for "tracks"
+	Rows   []Row      // for "search" and "artist"
+	// Ordered says Rows are already in Spotify's best-match order; false (the
+	// default) leaves the ranking of a suggestion to the Source.
+	Ordered bool
+	Image   []byte      // for "cover"
+	Lyrics  *LyricsData // for "lyrics"
 }
 
 // TrackPage is one page of the songs of a library row.
@@ -380,6 +383,7 @@ func resultOf(r Reply) ackResult {
 	}
 	if r.Rows != nil {
 		out.search = searchItems(r.Rows)
+		out.ordered = r.Ordered
 	}
 	if len(r.Image) <= maxCoverBytes {
 		out.image = r.Image

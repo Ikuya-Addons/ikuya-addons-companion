@@ -503,11 +503,11 @@ func dispatch(src *Source, sess *session, text string) {
 			sess.resolveTracks(id, d)
 		}
 	case "search":
-		if id, items, reason, err := parseSearch(text); err == nil {
-			if reason != "" {
-				sess.resolve(id, false, reason)
+		if id, r, err := parseSearchMsg(text); err == nil {
+			if r.reason != "" {
+				sess.resolve(id, false, r.reason)
 			} else {
-				sess.resolveSearch(id, items)
+				sess.resolveSearch(id, r.items, r.ordered)
 			}
 		}
 	case "lyrics":
