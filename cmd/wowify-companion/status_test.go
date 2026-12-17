@@ -149,11 +149,11 @@ func TestTooltipLineShortensTheTitleAndKeepsTheNotice(t *testing.T) {
 func TestTooltipLineCutsTheTitleAtAWordWhenOneIsNear(t *testing.T) {
 	st := engine.Status{Phase: engine.Linked, Title: "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Kappa Lambda Mu"}
 	got := tooltipLine(st, testNotice, false)
-	i := strings.Index(got, "… "+testNotice)
-	if i < 0 {
+	before, _, found := strings.Cut(got, "… "+testNotice)
+	if !found {
 		t.Fatalf("no cut in %q", got)
 	}
-	cut := strings.TrimPrefix(got[:i], statusLinked)
+	cut := strings.TrimPrefix(before, statusLinked)
 	for word := range strings.FieldsSeq(cut) {
 		if !strings.Contains(st.Title, word+" ") && word != "Mu" {
 			t.Errorf("the cut split a word: %q in %q", word, got)
