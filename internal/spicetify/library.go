@@ -193,13 +193,14 @@ func (s *Source) loadDiskCovers(sess *session) {
 			stale = append(stale, diskWant{it.uri, e.ck})
 			s.forgetCover(it.uri)
 		}
-		if s.covers.fetching[it.uri] || s.covers.loading[it.uri] {
-			continue
+		if s.covers.fetching[it.uri] || s.covers.loading[it.uri] || s.imgFetching[it.ck] {
+			continue // a row of the same picture is read or fetched; this one takes it after
 		}
 		if s.covers.loading == nil {
 			s.covers.loading = map[string]bool{}
 		}
 		s.covers.loading[it.uri] = true
+		s.markImage(it.ck)
 		wants = append(wants, diskWant{it.uri, it.ck})
 	}
 	disk := s.disk
@@ -207,11 +208,12 @@ func (s *Source) loadDiskCovers(sess *session) {
 	if !started {
 		for _, w := range wants {
 			delete(s.covers.loading, w.uri)
+			delete(s.imgFetching, w.ck)
 		}
 	}
 	s.mu.Unlock()
 	for _, w := range stale {
-		disk.remove(w.uri, w.ck)
+		disk.remove(imageDiskKey, w.ck)
 	}
 }
 
@@ -227,18 +229,22 @@ func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) 
 		wg.Go(func() {
 			for w := range jobs {
 				var cover []byte
-				if raw := disk.load(w.uri, w.ck); raw != nil {
+				if raw := disk.load(imageDiskKey, w.ck); raw != nil {
 					if cover = art.PrepareCell(raw); cover == nil {
-						disk.remove(w.uri, w.ck)
+						disk.remove(imageDiskKey, w.ck)
 					}
 				}
 				s.mu.Lock()
 				delete(s.covers.loading, w.uri)
+				if s.sess == sess {
+					delete(s.imgFetching, w.ck) // a read is not a failure, whatever it found
+				}
 				if _, has := s.covers.entries[w.uri]; cover != nil && !has && s.sess == sess && s.coverKeyOf(w.uri) == w.ck {
 					s.storeCover(w.uri, w.ck, cover, false)
 				}
-				if cover == nil && s.sess == sess {
-					s.startCoverFetches()
+				if s.sess == sess {
+					s.wakeImageWaiters(sess)
+					s.startCoverFetches() // rows of the same picture take it, others are fetched
 				}
 				s.mu.Unlock()
 			}

@@ -41,13 +41,14 @@ type coverEntry struct {
 // Source.mu guards every field.
 type coverCache struct {
 	entries  map[string]coverEntry
-	order    []string        // addresses, oldest first
-	fetching map[string]bool // addresses being fetched now, at most coverWorkers
-	loading  map[string]bool // addresses being read from the disk cache now
-	asked    coverAsk        // the range the game asked for last
-	eager    coverEager      // the library the game asked the index of
-	sheets   []builtSheet    // the sheets made last, most recent first
-	gen      uint64          // goes up whenever a cell changes, so a built sheet may be stale
+	order    []string          // addresses, oldest first
+	fetching map[string]bool   // addresses being fetched now, at most coverWorkers
+	loading  map[string]bool   // addresses being read from the disk cache now
+	asked    coverAsk          // the range the game asked for last
+	eager    coverEager        // the library the game asked the index of
+	sheets   []builtSheet      // the sheets made last, most recent first
+	byKey    map[string]string // picture identity to the address whose entry holds its cell
+	gen      uint64            // goes up whenever a cell changes, so a built sheet may be stale
 }
 
 // builtSheet is a sheet kept for a short while. The covers are kept as cells
@@ -153,21 +154,38 @@ func (s *Source) storeCover(uri, ck string, cover []byte, failed bool) {
 		c.entries = map[string]coverEntry{}
 	}
 	if _, had := c.entries[uri]; had {
+		c.unindex(uri)
 		c.order = slices.DeleteFunc(c.order, func(u string) bool { return u == uri })
 	}
 	for len(c.order) >= maxCoverEntries {
+		c.unindex(c.order[0])
 		delete(c.entries, c.order[0])
 		c.order = c.order[1:]
 	}
 	c.order = append(c.order, uri)
 	c.gen++ // a sheet built before this may hold the cell it replaces
 	c.entries[uri] = coverEntry{ck: ck, cover: cover, failed: failed, at: s.now()}
+	if cover != nil && ck != "" {
+		if c.byKey == nil {
+			c.byKey = map[string]string{}
+		}
+		c.byKey[ck] = uri
+	}
+}
+
+// unindex forgets that uri's entry holds the cell of its identity. Callers
+// hold mu.
+func (c *coverCache) unindex(uri string) {
+	if e, ok := c.entries[uri]; ok && e.ck != "" && c.byKey[e.ck] == uri {
+		delete(c.byKey, e.ck)
+	}
 }
 
 // forgetCover drops what is kept for uri, and the built sheets, which may
 // hold its picture. Callers hold mu.
 func (s *Source) forgetCover(uri string) {
 	c := &s.covers
+	c.unindex(uri)
 	delete(c.entries, uri)
 	c.order = slices.DeleteFunc(c.order, func(u string) bool { return u == uri })
 	s.dropSheets()
@@ -232,6 +250,7 @@ func (s *Source) startCoverFetches() {
 			s.covers.fetching = map[string]bool{}
 		}
 		s.covers.fetching[want] = true
+		s.markImage(ck)
 	}
 }
 
@@ -246,12 +265,14 @@ func (s *Source) coverKeyOf(uri string) string {
 	return ""
 }
 
-// wantsCover reports whether uri has no usable answer and no fetch under way.
-// A cover whose picture is already held under the same identity (as a cell of
-// a song, of another row or of a search result) is taken from there, and one
-// whose picture a song fetch is bringing is waited for: neither is asked for
-// again. Callers hold mu.
-func (s *Source) wantsCover(uri string, now time.Time) bool {
+// wantsCover reports whether uri, whose cover has the identity ck ("" when
+// the library named none), has no usable answer and no fetch under way. A cover
+// whose picture is already held under the same identity (as a cell of a song,
+// of another row or of a search result) is taken from there; one whose picture
+// any fetch is bringing is waited for; one whose picture failed lately fails
+// with it until the pause is over. None of these is asked for again. Callers
+// hold mu.
+func (s *Source) wantsCover(uri, ck string, now time.Time) bool {
 	if s.covers.fetching[uri] || s.covers.loading[uri] {
 		return false
 	}
@@ -259,14 +280,19 @@ func (s *Source) wantsCover(uri string, now time.Time) bool {
 	if ok && !(e.failed && now.Sub(e.at) >= coverRetry) {
 		return false
 	}
-	if ck := s.coverKeyOf(uri); ck != "" {
-		if cell := s.cellForKey(ck); cell != nil {
-			s.storeCover(uri, ck, cell, false)
-			return false
-		}
-		if s.songFetching[ck] {
-			return false
-		}
+	if ck == "" {
+		return true
+	}
+	if cell := s.cellForKey(ck); cell != nil {
+		s.storeCover(uri, ck, cell, false)
+		return false
+	}
+	if s.imgFetching[ck] {
+		return false
+	}
+	if at, bad := s.imgFailed[ck]; bad && now.Sub(at) < coverRetry {
+		s.storeCover(uri, ck, nil, true)
+		return false
 	}
 	return true
 }
@@ -289,7 +315,7 @@ func (s *Source) nextWanted() string {
 		last := min(len(items), a.offset+a.count)
 		last = min(len(items), (last+art.SheetCells-1)/art.SheetCells*art.SheetCells)
 		for _, it := range items[first:last] {
-			if it.art && s.wantsCover(it.uri, now) {
+			if it.art && s.wantsCover(it.uri, it.ck, now) {
 				return it.uri
 			}
 		}
@@ -303,7 +329,7 @@ func (s *Source) nextWanted() string {
 			if seen++; seen > maxCoverEntries {
 				break
 			}
-			if s.wantsCover(it.uri, now) {
+			if s.wantsCover(it.uri, it.ck, now) {
 				return it.uri
 			}
 		}
@@ -337,23 +363,67 @@ func (s *Source) fetchCover(sess *session, uri, ck string) {
 		if current {
 			s.storeCover(uri, ck, cover, cover == nil)
 		}
-		disk, doneURI, doneCK := s.disk, uri, ck
+		s.imageDone(ck, cover != nil && current, !current)
+		disk, doneCK := s.disk, ck
+		s.wakeImageWaiters(sess)
 		uri = s.nextWanted()
 		ck = ""
 		if uri != "" {
 			s.covers.fetching[uri] = true
 			ck = s.coverKeyOf(uri)
+			s.markImage(ck)
 		}
 		idle := uri == "" && len(s.covers.fetching) == 0
 		s.mu.Unlock()
-		if current && cover != nil {
-			disk.store(doneURI, doneCK, raw)
+		if cover != nil && doneCK != "" {
+			disk.store(imageDiskKey, doneCK, raw)
 		}
 		if uri == "" {
 			if idle {
 				s.trimMemory() // the last fetch of a burst is done
 			}
 			return
+		}
+	}
+}
+
+// markImage records that a fetch of the picture of identity ck is under way.
+// Callers hold mu.
+func (s *Source) markImage(ck string) {
+	if ck == "" {
+		return
+	}
+	if s.imgFetching == nil {
+		s.imgFetching = map[string]bool{}
+	}
+	s.imgFetching[ck] = true
+}
+
+// imageDone records that the fetch of the picture of identity ck ended: it
+// is no longer under way, and a failure is remembered for coverRetry so that
+// every row that waited for it leaves it alone for as long. ok clears an
+// earlier failure; skip (the fetch no longer answers anything the library
+// asks) leaves the failures alone. Callers hold mu.
+func (s *Source) imageDone(ck string, ok, skip bool) {
+	if ck == "" {
+		return
+	}
+	delete(s.imgFetching, ck)
+	switch {
+	case ok:
+		delete(s.imgFailed, ck)
+	case !skip:
+		s.noteImageFailure(ck, s.now())
+	}
+}
+
+// wakeImageWaiters starts what waited for a fetch that ended: queued song
+// fetches and the rows of the result sets. Callers hold mu.
+func (s *Source) wakeImageWaiters(sess *session) {
+	s.startSongFetches()
+	for _, set := range []*resultSet{s.search.cur, s.search.prev} {
+		if set != nil {
+			s.startSearchCovers(sess, set)
 		}
 	}
 }

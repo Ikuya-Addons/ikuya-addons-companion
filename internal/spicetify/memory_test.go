@@ -31,7 +31,7 @@ func memCovers(t testing.TB, dir string, n int) []libItem {
 			t.Fatal(err)
 		}
 		items[i] = libItem{kind: protocol.RowPlaylist, name: fmt.Sprint("P", i), uri: fmt.Sprint("spotify:playlist:", i), art: true, ck: fmt.Sprintf("%012x", i)}
-		d.store(items[i].uri, items[i].ck, b.Bytes())
+		d.store(imageDiskKey, items[i].ck, b.Bytes())
 	}
 	return items
 }

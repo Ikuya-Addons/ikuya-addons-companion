@@ -274,9 +274,9 @@ func TestLibraryLoadsKnownCoversFromDiskAndFetchesTheRest(t *testing.T) {
 		switch i {
 		case 3: // not on disk
 		case 5: // on disk but not a picture
-			warm.store(uri, sameCK(i), []byte("not a picture"))
+			warm.store(imageDiskKey, sameCK(i), []byte("not a picture"))
 		default:
-			warm.store(uri, sameCK(i), fakeCover(byte(i+1)))
+			warm.store(imageDiskKey, sameCK(i), fakeCover(byte(i+1)))
 		}
 	}
 	ts := startTest(t)
@@ -305,7 +305,7 @@ func TestLibraryLoadsKnownCoversFromDiskAndFetchesTheRest(t *testing.T) {
 	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "block 0 complete")
 	// The unreadable file was replaced by the fetched picture.
 	waitUntil(t, func() bool {
-		b := warm.load("spotify:playlist:k5", sameCK(5))
+		b := warm.load(imageDiskKey, sameCK(5))
 		return b != nil && string(b) != "not a picture"
 	}, "the bad file replaced")
 }
@@ -328,7 +328,7 @@ func TestLibraryChangedKeyForgetsTheOldCover(t *testing.T) {
 	disk := newDiskCovers(dir, time.Now, nil)
 	items := ckRows(2, sameCK)
 	for _, it := range items {
-		disk.store(it.uri, it.ck, fakeCover(9))
+		disk.store(imageDiskKey, it.ck, fakeCover(9))
 	}
 	var spawned atomic.Int32
 	src, sess := diskSource(t, dir, &spawned)
@@ -353,7 +353,7 @@ func TestLibraryChangedKeyForgetsTheOldCover(t *testing.T) {
 	if kept0 || !kept1 || e1.ck != sameCK(1) {
 		t.Fatalf("after a changed key: row 0 kept %v, row 1 kept %v", kept0, kept1)
 	}
-	if disk.load(items[0].uri, sameCK(0)) != nil {
+	if disk.load(imageDiskKey, sameCK(0)) != nil {
 		t.Fatal("the replaced file stays")
 	}
 	if src.State(time.Now()).LibraryRev != 1 {
@@ -378,8 +378,8 @@ func TestFetchedCoverIsWrittenToDiskAsReceived(t *testing.T) {
 	c.sendJSON(coverReply(cmd["id"], b64))
 	waitUntil(t, func() bool { return p.Covers(coversReq(1, 0)).Pending == 0 }, "fetched")
 	d := newDiskCovers(dir, time.Now, nil)
-	waitUntil(t, func() bool { return d.load("spotify:playlist:p1", "0123456789ab") != nil }, "written")
-	if got := d.load("spotify:playlist:p1", "0123456789ab"); base64.StdEncoding.EncodeToString(got) != b64 {
+	waitUntil(t, func() bool { return d.load(imageDiskKey, "0123456789ab") != nil }, "written")
+	if got := d.load(imageDiskKey, "0123456789ab"); base64.StdEncoding.EncodeToString(got) != b64 {
 		t.Fatal("the file is not the picture as received")
 	}
 }
@@ -410,7 +410,7 @@ func warmLibrary(t testing.TB, n int) (string, []libItem) {
 	warm := newDiskCovers(dir, time.Now, nil)
 	items := ckRows(n, sameCK)
 	for i, it := range items {
-		warm.store(it.uri, it.ck, noisyCover(int64(i)))
+		warm.store(imageDiskKey, it.ck, noisyCover(int64(i)))
 	}
 	return dir, items
 }

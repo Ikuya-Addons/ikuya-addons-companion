@@ -50,11 +50,12 @@ type resultSet struct {
 	origin   string
 	items    []libItem
 
-	cells    []resultCell // parallel to items
-	asked    bool         // the game asked for this set's covers
-	fetching int          // covers under way
-	cgen     uint64       // goes up whenever a cell changes
-	sheets   []builtSheet // most recent first
+	cells    []resultCell   // parallel to items
+	byKey    map[string]int // picture identity to the first row that has it
+	asked    bool           // the game asked for this set's covers
+	fetching int            // covers under way
+	cgen     uint64         // goes up whenever a cell changes
+	sheets   []builtSheet   // most recent first
 }
 
 // searchState holds the current result set and the one before it, which Back
@@ -213,6 +214,12 @@ func (s *Source) runSearch(sess *session, set *resultSet, name string, arg any) 
 	}
 	set.items = r.search
 	set.cells = make([]resultCell, len(set.items))
+	set.byKey = map[string]int{}
+	for i, it := range set.items {
+		if _, seen := set.byKey[it.ck]; it.ck != "" && !seen {
+			set.byKey[it.ck] = i
+		}
+	}
 	set.status = searchOK
 	s.keepLists(s.lib.items)
 	// The pictures are fetched ahead of the game's ask, which follows the rows
@@ -478,6 +485,7 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 	if set != s.search.cur && set != s.search.prev {
 		return
 	}
+	now := s.now()
 	for set.fetching < searchCoverWorkers {
 		idx := -1
 		for i, it := range set.items {
@@ -489,8 +497,15 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 				set.cgen++
 				continue
 			}
-			if it.ck != "" && s.songFetching[it.ck] {
-				continue // a song's fetch is bringing this picture; its end looks again
+			if it.ck != "" {
+				if s.imgFetching[it.ck] {
+					continue // a fetch is bringing this picture; its end looks again
+				}
+				if at, bad := s.imgFailed[it.ck]; bad && now.Sub(at) < coverRetry {
+					set.cells[i] = resultCell{state: cellDone}
+					set.cgen++
+					continue
+				}
 			}
 			idx = i
 			break
@@ -498,6 +513,7 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 		if idx < 0 {
 			return
 		}
+		it := set.items[idx]
 		set.cells[idx].state = cellBusy
 		set.fetching++
 		if !s.spawn(func() { s.fetchSearchCover(sess, set, idx) }) {
@@ -505,6 +521,7 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 			set.fetching--
 			return
 		}
+		s.markImage(it.ck)
 	}
 }
 
@@ -519,9 +536,9 @@ func (s *Source) fetchSearchCover(sess *session, set *resultSet, idx int) {
 	var cover, raw []byte
 	fromDisk := false
 	if it.ck != "" {
-		if r := disk.load(it.uri, it.ck); r != nil {
+		if r := disk.load(imageDiskKey, it.ck); r != nil {
 			if cover = art.PrepareCell(r); cover == nil {
-				disk.remove(it.uri, it.ck)
+				disk.remove(imageDiskKey, it.ck)
 			}
 			fromDisk = cover != nil
 		}
@@ -539,11 +556,13 @@ func (s *Source) fetchSearchCover(sess *session, set *resultSet, idx int) {
 	}
 	set.cells[idx] = resultCell{state: cellDone, cover: cover}
 	set.cgen++
-	s.startSearchCovers(sess, set)
+	s.imageDone(it.ck, cover != nil, false)
+	s.wakeImageWaiters(sess)
+	s.startCoverFetches() // library rows of the same picture take it
 	idle := set.fetching == 0
 	s.mu.Unlock()
 	if cover != nil && !fromDisk && it.ck != "" {
-		disk.store(it.uri, it.ck, raw)
+		disk.store(imageDiskKey, it.ck, raw)
 	}
 	if idle {
 		s.trimMemory()

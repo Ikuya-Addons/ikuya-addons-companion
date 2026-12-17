@@ -823,7 +823,7 @@ func TestSearchCoverShortcutsFromTheLibraryAndTheDisk(t *testing.T) {
 	p.mu.Lock()
 	disk := p.disk
 	p.mu.Unlock()
-	disk.store("spotify:track:"+sid(100), fmt.Sprintf("%012x", 100), decodeB64(t, jpegB64(t, 33)))
+	disk.store(imageDiskKey, fmt.Sprintf("%012x", 100), decodeB64(t, jpegB64(t, 33)))
 	lib := srRow("song", "S1", 101, true)
 	p.mu.Lock()
 	p.storeCover(lib["uri"].(string), lib["ck"].(string), art.PrepareCell(decodeB64(t, jpegB64(t, 77))), false)
@@ -842,7 +842,7 @@ func TestSearchCoverShortcutsFromTheLibraryAndTheDisk(t *testing.T) {
 		t.Fatal("rows without a sheet")
 	}
 	// The fetched cover was kept on disk by its identity for next time.
-	waitUntil(t, func() bool { return disk.load("spotify:track:"+sid(102), fmt.Sprintf("%012x", 102)) != nil }, "stored on disk")
+	waitUntil(t, func() bool { return disk.load(imageDiskKey, fmt.Sprintf("%012x", 102)) != nil }, "stored on disk")
 }
 
 func TestSearchCoverFailureLeavesTheCellEmpty(t *testing.T) {

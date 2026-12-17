@@ -191,14 +191,20 @@ type Source struct {
 	search searchState // the result sets of the game's searches, see search.go
 	covers coverCache  // playlist covers, see covers.go
 	// The album pictures of songs, see songcovers.go. mu guards all of them.
-	songCells    map[string][]byte    // prepared cells by picture identity
-	songOrder    []string             // the identities of songCells, oldest first
-	songFetching map[string]bool      // identities being fetched now
-	songFailed   map[string]time.Time // identities whose fetch failed, and when
-	songQueue    []songWant           // fetches wanted and not yet started
-	disk         *diskCovers          // prepared covers kept between runs; nil for none
-	closer       func()               // stops the work of a Source made by NewSource; nil when a Server owns it
-	trim         func()               // asked for when a burst of cover work ends; nil for none. Set before use
+	songCells    map[string][]byte // prepared cells by picture identity
+	songOrder    []string          // the identities of songCells, oldest first
+	songFetching map[string]bool   // identities being fetched for a song now, at most coverWorkers
+	// imgFetching holds every picture identity a fetch of any route (a
+	// library cover, a result's cover, a song) is bringing now; a second want
+	// of one waits for that fetch instead of asking again. imgFailed holds
+	// the identities whose fetch failed, and when: every row that waited for
+	// one, whatever its route, leaves it alone for coverRetry.
+	imgFetching map[string]bool
+	imgFailed   map[string]time.Time
+	songQueue   []songWant  // fetches wanted and not yet started
+	disk        *diskCovers // prepared covers kept between runs; nil for none
+	closer      func()      // stops the work of a Source made by NewSource; nil when a Server owns it
+	trim        func()      // asked for when a burst of cover work ends; nil for none. Set before use
 }
 
 // trimMemory tells the owner a burst of cover work has ended, so freed memory
