@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 const (

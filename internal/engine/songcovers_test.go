@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // ---- fakes ----

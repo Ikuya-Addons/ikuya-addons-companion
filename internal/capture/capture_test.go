@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/link"
+	"github.com/Ikuya-Addons/companion/internal/link"
 )
 
 // goldenCells returns the strip cells of every golden frame that fits one strip.

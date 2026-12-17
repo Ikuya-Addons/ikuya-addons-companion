@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 type panicModel struct{ fakeModel }

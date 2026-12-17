@@ -3,7 +3,7 @@ package engine
 import (
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // A linked tick with nothing new on the strip is what the companion does

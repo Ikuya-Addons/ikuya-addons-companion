@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 // modeRig is an App with every Spotify connection faked, so a test can see

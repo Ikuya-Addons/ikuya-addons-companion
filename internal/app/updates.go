@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/brand"
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/engine"
-	"github.com/wowify/wowify/companion/internal/update"
+	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/engine"
+	"github.com/Ikuya-Addons/companion/internal/update"
 )
 
 const (

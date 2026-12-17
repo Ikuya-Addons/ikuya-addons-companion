@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spotifyapi"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/spotifyapi"
 )
 
 const goodClientID = "0123456789abcdef0123456789abcdef"

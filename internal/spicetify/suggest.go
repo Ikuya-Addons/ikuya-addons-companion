@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // maxSuggestRows is how many rows a suggestion set holds.

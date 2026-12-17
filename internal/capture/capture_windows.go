@@ -14,8 +14,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/wowify/wowify/companion/internal/link"
-	"github.com/wowify/wowify/companion/internal/wow"
+	"github.com/Ikuya-Addons/companion/internal/link"
+	"github.com/Ikuya-Addons/companion/internal/wow"
 )
 
 // Account safety: this file only copies pixels (screen BitBlt, or PrintWindow

@@ -18,7 +18,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/wowify/wowify/companion/internal/update"
+	"github.com/Ikuya-Addons/companion/internal/update"
 )
 
 const keyVar = "WOWIFY_SIGNING_KEY"

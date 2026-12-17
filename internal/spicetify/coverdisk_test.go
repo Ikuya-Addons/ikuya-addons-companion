@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // fakeCover is a small JPEG of one shade, as the extension would send.

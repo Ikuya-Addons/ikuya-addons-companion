@@ -1,0 +1,10 @@
+# Build output
+dist/
+*.exe
+*.exe.old
+*.log
+
+# Local-only tools and notes
+cmd/padprobe/
+.claude/
+CLAUDE.local.md

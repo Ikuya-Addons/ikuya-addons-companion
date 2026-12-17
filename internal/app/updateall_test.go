@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/addon"
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/Ikuya-Addons/companion/internal/addon"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/engine"
 )
 
 // allApp is an app that has found a release all three parts are behind, with

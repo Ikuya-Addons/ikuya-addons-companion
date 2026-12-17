@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/update"
+	"github.com/Ikuya-Addons/companion/internal/update"
 )
 
 func TestSignThenVerify(t *testing.T) {

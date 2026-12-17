@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // The settings folder is %APPDATA%\IkuyaAddonCompanion. Releases before the

@@ -1,6 +1,6 @@
 package media
 
-import "github.com/wowify/wowify/companion/internal/protocol"
+import "github.com/Ikuya-Addons/companion/internal/protocol"
 
 // SongCoverSource is implemented by a player that can name the album picture
 // of each song of an opened list. It is optional: a player without it is

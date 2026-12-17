@@ -9,8 +9,8 @@ import (
 	"image"
 	"image/color"
 
-	"github.com/wowify/wowify/companion/internal/link"
-	"github.com/wowify/wowify/companion/internal/wow"
+	"github.com/Ikuya-Addons/companion/internal/link"
+	"github.com/Ikuya-Addons/companion/internal/wow"
 )
 
 // Strip geometry: StripCells squares of CellSize x CellSize pixels in one row.

@@ -8,13 +8,13 @@ import (
 )
 
 func TestEmbeddedAdapterMatchesSource(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "spicetify", "wowify-direct.js"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "spicetify", "wowify-direct.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	norm := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
 	if !bytes.Equal(norm(src), norm([]byte(adapterJS))) {
-		t.Fatal("companion/internal/spotifydirect/assets/wowify-direct.js differs from spicetify/wowify-direct.js; run tools/sync-extension.ps1")
+		t.Fatal("internal/spotifydirect/assets/wowify-direct.js differs from spicetify/wowify-direct.js; run tools/sync-extension.ps1")
 	}
 }
 

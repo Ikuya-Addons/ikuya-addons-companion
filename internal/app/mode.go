@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/config"
 )
 
 // The sentences a refused action gives, and the question a switch asks.

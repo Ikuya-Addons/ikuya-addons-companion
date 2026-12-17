@@ -1,0 +1,72 @@
+WoWify Personal Use Licence, version 1.0
+
+Copyright (c) 2026 ikuyaa and the WoWify contributors.
+All rights reserved, except for the permissions given below.
+
+"The software" means everything in this repository and in its releases: the
+addons, the companion program, the Spotify scripts, the artwork and the
+documentation, as source code or as built files.
+
+1. What you may do
+
+   a. Download, install and run the software, free of charge, for your own
+      use.
+   b. Read and study the source code.
+   c. Change the software for your own use, on your own computers.
+   d. Fork the repository on GitHub, as GitHub's terms of service provide, in
+      order to propose changes to this project.
+   e. Share a link to this repository or to its official releases.
+
+2. What you may not do
+
+   a. Sell the software or any part of it, or charge for access to it. This
+      includes renting it, putting it behind a paywall, a subscription or a
+      required donation, and including it in a product or service that is
+      paid for.
+   b. Redistribute the software or any part of it, changed or unchanged, as
+      source code or as built files. This includes uploading it to an addon
+      site, a file host, a mirror, a package manager or an addon pack, and
+      publishing a changed version of it, other than the fork allowed in 1d.
+   c. Remove or change the copyright and licence notices.
+   d. Use the WoWify name or logos in a way that suggests your copy or your
+      project is the official one, or is endorsed by this project.
+
+3. Contributions
+
+   If you send a change to this project, for example as a pull request, you
+   keep your copyright in it, and you give the copyright holder named above a
+   permanent, worldwide, free right to use, change, publish and license it,
+   under this licence or any other.
+
+4. Earlier versions
+
+   Versions of the software that were published under the MIT licence (v0.1.4
+   and earlier) stay available under the MIT licence. This licence covers
+   everything published after them.
+
+5. Parts written by others
+
+   Parts of the software that come from other projects stay under their own
+   licences. They are listed in the README under "Third-party notices" and in
+   the folders that hold them.
+
+6. Ending
+
+   Your permissions under this licence end automatically if you break its
+   terms. When they end, you must stop using the software and delete your
+   copies of it.
+
+7. Anything else
+
+   Anything this licence does not allow needs written permission from the
+   copyright holder. Open an issue on the project's GitHub page to ask.
+
+8. No warranty
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.

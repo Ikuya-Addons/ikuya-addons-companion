@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // Backend answers the commands a Source sends, in the extension's vocabulary:

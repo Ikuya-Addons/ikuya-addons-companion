@@ -3,7 +3,7 @@ package media
 import (
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // coverSrc is a fake source that names song pictures.

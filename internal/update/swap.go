@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // ErrNotWritable means the folder holding the running exe cannot take a new

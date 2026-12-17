@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/addon"
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/addon"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // Repo is the "owner/name" of the GitHub repository that publishes releases.

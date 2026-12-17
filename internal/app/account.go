@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spotifyapi"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/spotifyapi"
 )
 
 // SpotifyAccount is the connection to the player's own Spotify account through

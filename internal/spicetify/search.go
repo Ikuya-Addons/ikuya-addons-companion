@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // searchTimeout is how long a search or an artist page may take before its

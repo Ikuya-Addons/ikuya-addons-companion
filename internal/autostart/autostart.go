@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // ValueName is the name of the Run-key value that launches the companion.

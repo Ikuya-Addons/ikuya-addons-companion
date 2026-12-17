@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	mediapkg "github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	mediapkg "github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 const (

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // lyricSrc is a fake extension that can read lyrics.

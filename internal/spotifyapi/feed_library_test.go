@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // library gives the rig a playlist, an album and the pictures for them.

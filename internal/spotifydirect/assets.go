@@ -3,7 +3,7 @@ package spotifydirect
 import (
 	_ "embed"
 
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 //go:embed assets/wowify-direct.js

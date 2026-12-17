@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // fakePlayer is a media.Player with a settable state. It reads lyrics too

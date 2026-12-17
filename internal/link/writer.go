@@ -19,7 +19,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // SessionFileName is the sentinel the addon reads to tell a client restart from

@@ -1,0 +1,8 @@
+# Go sources are LF everywhere, so gofmt agrees on every machine.
+*.go text eol=lf
+
+spicetify/*.js text eol=lf
+internal/spicetify/extension/*.js text eol=lf
+internal/spotifydirect/assets/*.js text eol=lf
+
+*.sh text eol=lf

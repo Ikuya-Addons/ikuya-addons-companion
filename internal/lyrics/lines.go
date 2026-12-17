@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 // symbols are the music notes some lyrics put in front of or between lines.

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
 )
 
 type stripGolden struct {

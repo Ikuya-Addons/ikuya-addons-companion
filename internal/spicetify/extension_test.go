@@ -19,13 +19,13 @@ func extensionsRoot(t *testing.T) (root, dir string) {
 }
 
 func TestEmbeddedCopyMatchesSource(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "spicetify", "wowify.js"))
+	src, err := os.ReadFile(filepath.Join("..", "..", "spicetify", "wowify.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	norm := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
 	if !bytes.Equal(norm(src), norm(ExtensionJS())) {
-		t.Fatal("companion/internal/spicetify/extension/wowify.js differs from spicetify/wowify.js; run tools/sync-extension.ps1")
+		t.Fatal("internal/spicetify/extension/wowify.js differs from spicetify/wowify.js; run tools/sync-extension.ps1")
 	}
 }
 

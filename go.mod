@@ -1,4 +1,4 @@
-module github.com/wowify/wowify/companion
+module github.com/Ikuya-Addons/companion
 
 go 1.26.0
 

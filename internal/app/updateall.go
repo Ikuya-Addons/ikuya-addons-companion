@@ -5,7 +5,7 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/wowify/wowify/companion/internal/engine"
+	"github.com/Ikuya-Addons/companion/internal/engine"
 )
 
 // errNothingToUpdate is what Update all answers when no part is due.

@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/addon"
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/engine"
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/update"
+	"github.com/Ikuya-Addons/companion/internal/addon"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/engine"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/update"
 )
 
 // fake is the shared set of fake dependencies. Fields are set by a test before

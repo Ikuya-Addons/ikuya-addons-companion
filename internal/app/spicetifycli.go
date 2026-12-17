@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/brand"
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spicetifycli"
+	"github.com/Ikuya-Addons/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/spicetifycli"
 )
 
 // SpicetifyCLI is the optional means to find, install, update, re-apply and

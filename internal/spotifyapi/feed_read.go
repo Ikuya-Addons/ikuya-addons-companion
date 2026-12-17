@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/protocol"
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 // readState reads the playback and pushes it.

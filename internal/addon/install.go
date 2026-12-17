@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // ErrDevInstall is returned when the addon folder is a junction or symlink (a

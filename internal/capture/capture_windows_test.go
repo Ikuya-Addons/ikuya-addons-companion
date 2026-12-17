@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/link"
-	"github.com/wowify/wowify/companion/internal/wow"
+	"github.com/Ikuya-Addons/companion/internal/link"
+	"github.com/Ikuya-Addons/companion/internal/wow"
 )
 
 func TestNewMethods(t *testing.T) {

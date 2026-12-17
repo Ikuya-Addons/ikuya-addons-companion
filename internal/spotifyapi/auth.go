@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/brand"
+	"github.com/Ikuya-Addons/companion/internal/brand"
 )
 
 // Endpoints are the base addresses of Spotify's services, without a trailing

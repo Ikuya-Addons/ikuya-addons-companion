@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/config"
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/config"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 // fakeLink is a SpotifyLink whose answers a test sets before it acts.

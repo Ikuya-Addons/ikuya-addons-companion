@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/link"
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/protocol"
-	"github.com/wowify/wowify/companion/internal/wow"
+	"github.com/Ikuya-Addons/companion/internal/link"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/wow"
 )
 
 // ---- fakes ----

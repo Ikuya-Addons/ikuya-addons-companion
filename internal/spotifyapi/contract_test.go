@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/media"
-	"github.com/wowify/wowify/companion/internal/spicetify"
-	"github.com/wowify/wowify/companion/internal/spicetify/contracttest"
+	"github.com/Ikuya-Addons/companion/internal/media"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/spicetify/contracttest"
 )
 
 // TestWebFedSourceMeetsTheContract runs the shared cases against a Source fed by

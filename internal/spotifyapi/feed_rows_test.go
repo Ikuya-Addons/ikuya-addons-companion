@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wowify/wowify/companion/internal/art"
-	"github.com/wowify/wowify/companion/internal/protocol"
-	"github.com/wowify/wowify/companion/internal/spicetify"
+	"github.com/Ikuya-Addons/companion/internal/art"
+	"github.com/Ikuya-Addons/companion/internal/protocol"
+	"github.com/Ikuya-Addons/companion/internal/spicetify"
 )
 
 const tid3 = "5CQ30WqJwcep0pYcV4AMNc"

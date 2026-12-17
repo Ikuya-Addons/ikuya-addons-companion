@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wowify/wowify/companion/internal/app"
+	"github.com/Ikuya-Addons/companion/internal/app"
 )
 
 func readAsset(t *testing.T, name string) string {
