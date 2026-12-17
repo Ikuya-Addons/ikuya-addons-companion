@@ -239,7 +239,10 @@ func (s *Source) songCoversOf(out protocol.SongCoverAnswer, uri string, album bo
 // while the answer is still to come. Callers hold mu.
 func (s *Source) songPicture(ck, id string, held bool, now time.Time) (pic protocol.SongPicture, pending bool) {
 	if held {
-		s.dropSongCell(ck)
+		// The bytes stay in the cache, bounded by maxSongCells: a new game
+		// load starts with an empty store, and a list cover of the same
+		// picture needs them for its own sheet, and neither should cost a
+		// second download.
 		return protocol.SongPicture{Key: ck}, false
 	}
 	if cell := s.cellForKey(ck); cell != nil {
@@ -305,16 +308,6 @@ func (s *Source) storeSongCell(ck string, cell []byte) {
 	}
 	s.songCells[ck] = cell
 	s.songOrder = append(s.songOrder, ck)
-}
-
-// dropSongCell forgets the cell kept for ck: the art store has the picture, so
-// the bytes are no longer needed. Callers hold mu.
-func (s *Source) dropSongCell(ck string) {
-	if _, kept := s.songCells[ck]; !kept {
-		return
-	}
-	delete(s.songCells, ck)
-	s.songOrder = slices.DeleteFunc(s.songOrder, func(k string) bool { return k == ck })
 }
 
 // failedLately reports whether fetching the picture of identity ck failed less

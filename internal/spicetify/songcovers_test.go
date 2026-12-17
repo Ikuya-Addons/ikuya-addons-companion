@@ -298,8 +298,8 @@ func TestHeldKeyIsNeitherFetchedNorCopied(t *testing.T) {
 			t.Fatalf("row %d: %q with %d bytes", i, row.Key, len(row.Cell))
 		}
 	}
-	if _, ok := r.src.songCells[songKey(1)]; ok {
-		t.Fatal("a held picture stayed in the cell cache")
+	if _, ok := r.src.songCells[songKey(1)]; !ok {
+		t.Fatal("a held picture left the cell cache: a new game load or a list cover would ask for it again")
 	}
 	// A key held from the start is never asked for.
 	r2 := newSongRig(t)
