@@ -578,15 +578,6 @@ func newSearchItem(kind byte, typ, name, sub string, count int64, uri string, ar
 	}, true
 }
 
-// parseSearch returns the command id a search reply answers and either its
-// rows or the reason the extension gave for having none. A row of an unknown
-// kind, without a name, or with an address that does not fit its kind is
-// skipped: rows are only ever addressed by their position in what is kept.
-func parseSearch(text string) (id uint64, items []libItem, reason string, err error) {
-	id, r, err := parseSearchMsg(text)
-	return id, r.items, r.reason, err
-}
-
 // parsedSearch is a parsed reply of the extension to a search or artist command.
 type parsedSearch struct {
 	items  []libItem
@@ -596,7 +587,10 @@ type parsedSearch struct {
 	ordered bool
 }
 
-// parseSearchMsg is parseSearch with the whole reply.
+// parseSearchMsg returns the command id a search reply answers and either its
+// rows or the reason the extension gave for having none. A row of an unknown
+// kind, without a name, or with an address that does not fit its kind is
+// skipped: rows are only ever addressed by their position in what is kept.
 func parseSearchMsg(text string) (id uint64, r parsedSearch, err error) {
 	var m searchMsg
 	if !utf8.ValidString(text) {

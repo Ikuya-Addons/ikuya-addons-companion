@@ -47,11 +47,15 @@ func matchClass(name, q string) int {
 	case strings.HasPrefix(n, q):
 		return matchPrefix
 	}
-	words := strings.FieldsFunc(n, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
-	for _, w := range words {
-		if strings.HasPrefix(w, q) {
+	// A word starts where a letter or digit follows something else, so a query
+	// of several words ("punk fo") matches from the start of any word.
+	prev := ' '
+	for i, r := range n {
+		isWord := unicode.IsLetter(r) || unicode.IsDigit(r)
+		if isWord && !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && strings.HasPrefix(n[i:], q) {
 			return matchWordPrefix
 		}
+		prev = r
 	}
 	if strings.Contains(n, q) {
 		return matchContains

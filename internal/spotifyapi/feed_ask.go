@@ -515,6 +515,9 @@ func (f *Feed) askCover(ctx context.Context, arg any) spicetify.Reply {
 	return spicetify.Reply{Image: b}
 }
 
+// askSearch answers a search, also one asked with "suggest". It leaves
+// Reply.Ordered false on purpose: the Web API has no best-match order, so the
+// Source ranks the rows itself.
 func (f *Feed) askSearch(ctx context.Context, arg any) spicetify.Reply {
 	q := strings.TrimSpace(strOf(argMap(arg), "query"))
 	res, err := f.o.Client.Search(ctx, q, []string{"track", "artist", "album", "playlist"}, 0)

@@ -194,6 +194,9 @@ func TestRankSuggestions(t *testing.T) {
 		{"regexp characters", ".*", []libItem{
 			it(song, "anything"), it(song, ".* all"),
 		}, []string{".* all", "anything"}},
+		{"a query of several words matches from a word", "punk fo", []libItem{
+			it(song, "Hippunk fo"), it(song, "Daft Punk Forever"), it(song, "Zzz punk fox"),
+		}, []string{"Daft Punk Forever", "Zzz punk fox", "Hippunk fo"}},
 		{"word after punctuation", "pu", []libItem{
 			it(song, "Daft-Punk"), it(song, "Zzz"),
 		}, []string{"Daft-Punk", "Zzz"}},

@@ -71,6 +71,12 @@ func resultsFor(t *testing.T, ts *testServer, c *client, p *Source, text string,
 	return rev
 }
 
+// parseSearch is parseSearchMsg in the four-value form the tests below read.
+func parseSearch(text string) (uint64, []libItem, string, error) {
+	id, r, err := parseSearchMsg(text)
+	return id, r.items, r.reason, err
+}
+
 func TestParseSearch(t *testing.T) {
 	good := mustJSON(t, map[string]any{"type": "search", "id": 7, "items": []map[string]any{
 		srRow("song", "S\x00ong", 1, true),

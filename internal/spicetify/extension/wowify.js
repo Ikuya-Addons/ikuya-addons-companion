@@ -1184,6 +1184,25 @@
   // best-match list first.
   const SUGGEST_DEFINITIONS = ["searchModalResults", "searchDesktop"];
 
+  // The search queries this Spotify has, for a plain search and for a
+  // suggestion, each in the order to try. lookup(name) gives the definition or
+  // a falsy value.
+  function searchDefinitionSets(lookup) {
+    return {
+      searchDefs: SEARCH_DEFINITIONS.map(lookup).filter(Boolean),
+      suggestDefs: SUGGEST_DEFINITIONS.map(lookup).filter(Boolean),
+    };
+  }
+
+  // The message that answers a search command with the result of
+  // readSearchBudgeted. "ordered" is there only for rows in Spotify's own
+  // best-match order; the companion ranks the rest itself.
+  function searchReply(id, out) {
+    const reply = { type: "search", id: id, items: out.items };
+    if (out.ordered === true) reply.ordered = true;
+    return reply;
+  }
+
   // Seen working against a live Spotify: GraphQL.Request(Definitions.
   // searchModalResults, searchVariables(q)) answers {data: {searchV2:
   // {topResultsV2: {itemsV2: [{item: {__typename, data}}]}}}}, one mixed list.
@@ -1583,7 +1602,7 @@
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
     imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
-    entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse, parseMixedResponse,
+    entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse, parseMixedResponse, searchReply, searchDefinitionSets,
     lyricsUrl, parseLyricsResponse, artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
     MAX_LIBRARY_ITEMS, MAX_LIBRARY_BYTES, COVER_SIZE, COVER_MAX_BYTES, SEARCH_QUERY_BYTES,
   };
@@ -2048,7 +2067,7 @@
     function cosmos() { return Spicetify.CosmosAsync && typeof Spicetify.CosmosAsync.get === "function" ? Spicetify.CosmosAsync : null; }
 
     // Searching needs one of the search queries, or CosmosAsync.get.
-    function searchDefinitions() { return SEARCH_DEFINITIONS.map(definition).filter(Boolean); }
+    function searchDefinitions() { return searchDefinitionSets(definition).searchDefs; }
     function searchAvailable() { return searchDefinitions().length > 0 || !!cosmos(); }
 
     // The environment readSearchBudgeted and readArtistBudgeted run in.
@@ -2057,8 +2076,8 @@
       return {
         now: function () { return Date.now(); },
         timeout: withTimeout,
-        searchDefs: searchDefinitions(),
-        suggestDefs: SUGGEST_DEFINITIONS.map(definition).filter(Boolean),
+        searchDefs: searchDefinitionSets(definition).searchDefs,
+        suggestDefs: searchDefinitionSets(definition).suggestDefs,
         tracksDef: definition("decorateContextTracks"),
         artistDef: definition("queryArtistOverview"),
         request: function (def, vars) { return g.Request(def, vars); },
@@ -2089,9 +2108,7 @@
       }
       if (out) {
         searchCovers = rememberSearchCovers(searchCovers, out.covers);
-        const reply = { type: "search", id: m.id, items: out.items };
-        if (out.ordered === true) reply.ordered = true; // the rows are in Spotify's best-match order
-        if (send(reply)) return;
+        if (send(searchReply(m.id, out))) return;
       }
       send({ type: "search", id: m.id, error: err || "failed" });
     }
