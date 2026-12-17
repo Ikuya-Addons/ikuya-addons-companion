@@ -54,7 +54,7 @@
         cli: { state: 'installed', version: '2.46.7', latest: '2.46.7', external: false, step: '', error: '', lines: [],
           canRemoveFolders: true, marketplace: false, registered: true } },
       spotifyMark: false,
-      settings: { musicApp: 'spotify', autostart: true, onlineLyrics: false, appearance: 'night', capture: 'screen',
+      settings: { musicApp: 'spotify', autostart: true, onlineLyrics: false, keepPictures: true, appearance: 'night', capture: 'screen',
         notifications: true, spicetifyAutoUpdate: false },
       notice: '',
       parts: {
@@ -417,6 +417,7 @@
     if (action === 'confirmUpdate') { s.update.needsConfirm = false; s.update.confirmFor = ''; fixtureAll(s); }
     if (action === 'installAddonMyself') { s.setupDone = true; s.page = 'settings'; }
     if (action === 'setOnlineLyrics') { s.settings.onlineLyrics = !!arg; }
+    if (action === 'setKeepPictures') { s.settings.keepPictures = !!arg; }
     if (action === 'setNotifications') { s.settings.notifications = !!arg; }
     if (action === 'setSpicetifyAutoUpdate') { s.settings.spicetifyAutoUpdate = !!arg; }
     if (action === 'setSpotifyMode') { fixtureMode(s, arg || {}); }
@@ -671,6 +672,7 @@
     if (document.activeElement !== music && music.value !== s.settings.musicApp) { music.value = s.settings.musicApp; }
     $('set-autostart').checked = !!s.settings.autostart;
     $('set-lyrics').checked = !!s.settings.onlineLyrics;
+    $('set-pictures').checked = s.settings.keepPictures !== false;
     $('set-notifications').checked = s.settings.notifications !== false;
     markChoice($('appearance-choice'), s.settings.appearance);
   }
@@ -1611,6 +1613,7 @@
     $('set-music').addEventListener('change', function (e) { send('setMusicApp', e.target.value); });
     $('set-autostart').addEventListener('change', function (e) { send('setAutostart', e.target.checked); });
     $('set-lyrics').addEventListener('change', function (e) { send('setOnlineLyrics', e.target.checked); });
+    $('set-pictures').addEventListener('change', function (e) { send('setKeepPictures', e.target.checked); });
     $('spot-mode').addEventListener('change', function (e) {
       var to = e.target.value;
       if (!last || modePending) { return; }

@@ -37,9 +37,11 @@ const ( // touchAfter is how stale a file's modification time may get before a h
 type diskCovers struct {
 	dir  string
 	now  func() time.Time
+	on   func() bool // keeping pictures is wanted; nil means always
 	logf func(string, ...any)
 
 	warned atomic.Bool
+	wasOff atomic.Bool // the folder may have been emptied since it was counted
 
 	mu    sync.Mutex // serialises writes and pruning, which see each other's temporary files
 	known bool       // count and bytes describe the folder
@@ -55,6 +57,44 @@ func newDiskCovers(dir string, now func() time.Time, logf func(string, ...any)) 
 	return &diskCovers{dir: dir, now: now, logf: logf}
 }
 
+// enabled reports whether pictures are kept right now. While they are not, the
+// folder is neither read nor written; someone else empties it (ClearCovers).
+func (d *diskCovers) enabled() bool {
+	if d.on == nil || d.on() {
+		return true
+	}
+	d.wasOff.Store(true)
+	return false
+}
+
+// ClearCovers deletes the pictures kept in dir, and dir itself when nothing
+// else is in it. Files that are not the companion's pictures are left alone.
+// A folder that is not there, or "", is no error.
+func ClearCovers(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var first error
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() || (!strings.HasSuffix(n, coverExt) && !strings.HasSuffix(n, ".tmp")) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !os.IsNotExist(err) && first == nil {
+			first = err
+		}
+	}
+	_ = os.Remove(dir) // only an empty folder goes
+	return first
+}
+
 // name is the file for a cover: a hash of the address and the key, so neither
 // leaks into a file name and a changed key is a new file.
 func (d *diskCovers) name(uri, ck string) string {
@@ -67,7 +107,7 @@ func (d *diskCovers) name(uri, ck string) string {
 // earlier version kept) is deleted. A hit older than a day is touched. The
 // caller decodes it and calls remove when it does not decode.
 func (d *diskCovers) load(uri, ck string) []byte {
-	if d == nil || ck == "" {
+	if d == nil || ck == "" || !d.enabled() {
 		return nil
 	}
 	name := d.name(uri, ck)
@@ -106,11 +146,14 @@ func (d *diskCovers) remove(uri, ck string) {
 // reader never sees half a file. It creates the folder on first use and prunes
 // when over a limit.
 func (d *diskCovers) store(uri, ck string, cover []byte) {
-	if d == nil || ck == "" || len(cover) == 0 || len(cover) > maxCoverBytes {
+	if d == nil || ck == "" || len(cover) == 0 || len(cover) > maxCoverBytes || !d.enabled() {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.wasOff.Swap(false) {
+		d.known = false // counted before it was emptied
+	}
 	if err := d.write(uri, ck, cover); err != nil {
 		if d.warned.CompareAndSwap(false, true) && d.logf != nil {
 			d.logf("spicetify: the cover folder cannot be written: %v", err)
@@ -194,7 +237,7 @@ func (d *diskCovers) scan() []diskFile {
 // limits, and any file that is not a valid cover or was not used for
 // maxDiskAge.
 func (d *diskCovers) Prune() {
-	if d == nil {
+	if d == nil || !d.enabled() {
 		return
 	}
 	d.mu.Lock()

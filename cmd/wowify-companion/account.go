@@ -150,7 +150,7 @@ func (a *spotifyAccount) Start() {
 func (a *spotifyAccount) newStackLocked(id string) *stack {
 	if a.source == nil {
 		a.source = spicetify.NewSource(a.o.now, a.o.logf)
-		a.source.KeepCovers(a.o.coverDir)
+		a.source.KeepCovers(a.o.coverDir, func() bool { return !a.o.store.Get().NoPictureCache })
 	}
 	st := &stack{clientID: id, quit: make(chan struct{})}
 	st.ts = spotifyapi.NewTokenSource(a.o.ep, id, a.o.secrets, a.o.now)

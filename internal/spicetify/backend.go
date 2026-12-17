@@ -165,13 +165,15 @@ func (s *Source) exchange(sess *session, name string, arg any, timeout time.Dura
 
 // KeepCovers makes a Source made by NewSource keep the pictures it fetches in
 // dir between runs, within the folder's limits, and clears out what is over
-// them or too old once, in the background. "" keeps nothing. Call it before
-// the first Attach.
-func (s *Source) KeepCovers(dir string) {
+// them or too old once, in the background. "" keeps nothing. on, if not nil, is
+// asked at each use whether pictures are kept right now. Call it before the
+// first Attach.
+func (s *Source) KeepCovers(dir string, on func() bool) {
 	d := newDiskCovers(dir, s.now, s.logf)
 	if d == nil {
 		return
 	}
+	d.on = on
 	s.mu.Lock()
 	s.disk = d
 	s.mu.Unlock()

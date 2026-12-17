@@ -56,10 +56,11 @@ func (l *spotifyLink) Start() error {
 			_, err := l.store.Update(func(c *config.Config) { c.SpicetifyTokenHash = h })
 			return err
 		},
-		Log:      l.serverLog,
-		Now:      time.Now,
-		CoverDir: coverDir(),
-		Trim:     l.trim,
+		Log:        l.serverLog,
+		Now:        time.Now,
+		CoverDir:   coverDir(),
+		KeepCovers: func() bool { return !l.store.Get().NoPictureCache },
+		Trim:       l.trim,
 	})
 	if err != nil {
 		return err

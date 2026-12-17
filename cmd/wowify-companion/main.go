@@ -24,6 +24,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/media"
 	"github.com/wowify/wowify/companion/internal/memtune"
 	"github.com/wowify/wowify/companion/internal/secret"
+	"github.com/wowify/wowify/companion/internal/spicetify"
 	"github.com/wowify/wowify/companion/internal/spotifyapi"
 	"github.com/wowify/wowify/companion/internal/tray"
 	"github.com/wowify/wowify/companion/internal/ui"
@@ -129,7 +130,10 @@ func run() int {
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim
 	direct := newDirectLink(logger)
-	direct.src.KeepCovers(coverDir())
+	if store.Get().NoPictureCache {
+		_ = spicetify.ClearCovers(coverDir()) // left from before it was turned off
+	}
+	direct.src.KeepCovers(coverDir(), func() bool { return !store.Get().NoPictureCache })
 	spot.direct = direct
 	var host *linkHost
 	hostname, _ := os.Hostname()
@@ -187,6 +191,15 @@ func run() int {
 			return wow.DetectInstall(c, wow.RegistryInstall, wow.UninstallInstall)
 		},
 		Validate: wow.ValidateInstall,
+		// Turned off: the pictures kept so far are deleted at once.
+		PicturesChanged: func() {
+			if !store.Get().NoPictureCache {
+				return
+			}
+			if err := spicetify.ClearCovers(coverDir()); err != nil {
+				logger("the kept pictures could not be deleted: %v", err)
+			}
+		},
 		AddonDir: wow.AddonDirFor,
 		Inspect:  addon.Inspect,
 		Install:  addon.Install,

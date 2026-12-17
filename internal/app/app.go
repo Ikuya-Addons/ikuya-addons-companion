@@ -53,7 +53,10 @@ type Deps struct {
 	PickFolder func(start string) (string, bool)
 	OpenLog    func() error
 	Restart    func() // the engine picks up folder, music app and capture method
-	Quit       func() // after a successful swap
+	// PicturesChanged is called after the keep-pictures setting was stored.
+	// Nil does nothing.
+	PicturesChanged func()
+	Quit            func() // after a successful swap
 	// Notify sends a Windows notification; page is the window page a click on
 	// it opens.
 	Notify     func(title, text, page string)
@@ -138,6 +141,8 @@ type Snapshot struct {
 		Capture    string `json:"capture"`
 		// OnlineLyrics lets the companion look lyrics up on lrclib.net.
 		OnlineLyrics bool `json:"onlineLyrics"`
+		// KeepPictures is whether pictures are kept on disk between runs.
+		KeepPictures bool `json:"keepPictures"`
 		// Notifications is whether Windows notifications are sent.
 		Notifications bool `json:"notifications"`
 		// SpicetifyAutoUpdate lets Spicetify be updated while nothing plays.
@@ -452,6 +457,7 @@ func (a *App) Snapshot() Snapshot {
 	}
 	s.Settings.Autostart = a.autostart
 	s.Settings.OnlineLyrics = cfg.OnlineLyrics
+	s.Settings.KeepPictures = !cfg.NoPictureCache
 	s.Settings.Notifications = cfg.Notifications()
 	s.Settings.SpicetifyAutoUpdate = cfg.SpicetifyAutoUpdate
 	s.Parts = a.partsLocked(cfg)
@@ -724,6 +730,19 @@ func (a *App) Do(action string, arg json.RawMessage) error {
 		// No restart: the lyrics layer reads the setting when it needs it.
 		_, err := a.d.Store.Update(func(c *config.Config) { c.OnlineLyrics = on })
 		return err
+	case "setKeepPictures":
+		var on bool
+		if err := json.Unmarshal(arg, &on); err != nil {
+			return errors.New("setKeepPictures needs true or false")
+		}
+		// No restart: the picture folder is asked about the setting at each use.
+		if _, err := a.d.Store.Update(func(c *config.Config) { c.NoPictureCache = !on }); err != nil {
+			return err
+		}
+		if a.d.PicturesChanged != nil {
+			a.d.PicturesChanged()
+		}
+		return nil
 	case "setSpotifyMode":
 		return a.setSpotifyMode(arg)
 	case "installExtension", "removeExtension", "forgetExtension":

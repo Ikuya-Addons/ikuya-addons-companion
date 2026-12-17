@@ -489,11 +489,11 @@ func TestSourceWithoutAServerKeepsCoversInItsFolder(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "covers")
 	s := NewSource(time.Now, nil)
 	defer s.Close()
-	s.KeepCovers("") // no per-user folder: nothing is kept
+	s.KeepCovers("", nil) // no per-user folder: nothing is kept
 	if s.disk != nil {
 		t.Fatal("a source without a folder keeps covers")
 	}
-	s.KeepCovers(dir)
+	s.KeepCovers(dir, nil)
 	if s.disk == nil || s.disk.dir != dir {
 		t.Fatal("the source does not keep covers in the folder it was given")
 	}
@@ -501,8 +501,61 @@ func TestSourceWithoutAServerKeepsCoversInItsFolder(t *testing.T) {
 	s.disk.store(imageDiskKey, "bbbbbbbbbbbb", raw)
 	again := NewSource(time.Now, nil)
 	defer again.Close()
-	again.KeepCovers(dir)
+	again.KeepCovers(dir, nil)
 	if got := again.disk.load(imageDiskKey, "bbbbbbbbbbbb"); !bytes.Equal(got, raw) {
 		t.Fatal("a later run does not find the picture an earlier one kept")
+	}
+}
+
+func TestDiskCoversTurnedOffNeitherReadNorWrite(t *testing.T) {
+	d, _ := newDisk(t)
+	on := true
+	d.on = func() bool { return on }
+	raw := fakeCover(3)
+	d.store("u", "aaaaaaaaaaaa", raw)
+	on = false
+	if d.load("u", "aaaaaaaaaaaa") != nil {
+		t.Fatal("a picture was read from disk while keeping pictures is off")
+	}
+	d.store("v", "aaaaaaaaaaaa", raw)
+	d.Prune()
+	if _, err := os.Stat(d.name("v", "aaaaaaaaaaaa")); err == nil {
+		t.Fatal("a picture was written while keeping pictures is off")
+	}
+	// Turned on again after the folder was emptied: the count starts over.
+	if err := ClearCovers(d.dir); err != nil {
+		t.Fatal(err)
+	}
+	on = true
+	d.store("w", "aaaaaaaaaaaa", raw)
+	if d.count != 1 || d.bytes != int64(len(raw)) {
+		t.Fatalf("the folder is counted as %d files, %d bytes", d.count, d.bytes)
+	}
+}
+
+func TestClearCoversDeletesOnlyThePicturesAndAnEmptyFolder(t *testing.T) {
+	d, _ := newDisk(t)
+	d.store("u", "aaaaaaaaaaaa", fakeCover(1))
+	_ = os.WriteFile(filepath.Join(d.dir, "left.tmp"), []byte("half"), 0o600)
+	other := filepath.Join(d.dir, "notes.txt")
+	_ = os.WriteFile(other, []byte("not ours"), 0o600)
+	if err := ClearCovers(d.dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := coverFiles(t, d); len(got) != 1 || got[0] != "notes.txt" {
+		t.Fatalf("files after clearing: %v", got)
+	}
+	_ = os.Remove(other)
+	if err := ClearCovers(d.dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.dir); !os.IsNotExist(err) {
+		t.Fatal("the empty folder was left behind")
+	}
+	if err := ClearCovers(d.dir); err != nil {
+		t.Fatalf("clearing a folder that is not there: %v", err)
+	}
+	if err := ClearCovers(""); err != nil {
+		t.Fatalf("clearing no folder: %v", err)
 	}
 }

@@ -55,6 +55,9 @@ type Options struct {
 	// CoverDir is the folder prepared covers are kept in between runs; "" for
 	// none.
 	CoverDir string
+	// KeepCovers, if not nil, is asked at each use of CoverDir whether pictures
+	// are kept right now.
+	KeepCovers func() bool
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
 	// Trim is called, from any goroutine and without a lock held, when a burst
@@ -143,6 +146,7 @@ func Start(o Options) (*Server, error) {
 	s.src.logf = o.Log
 	s.src.trim = o.Trim
 	if d := newDiskCovers(o.CoverDir, o.Now, o.Log); d != nil {
+		d.on = o.KeepCovers
 		s.src.disk = d
 		s.spawn(d.Prune)
 	}

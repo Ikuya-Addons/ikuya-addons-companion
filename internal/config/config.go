@@ -46,6 +46,9 @@ type Config struct {
 	// OnlineLyrics lets the companion look a song's lyrics up on lrclib.net,
 	// which is sent the song's title, artist, album and length. Off by default.
 	OnlineLyrics bool `json:"onlineLyrics"`
+	// NoPictureCache stops the companion keeping playlist, album and song
+	// pictures on disk between runs. Off by default: pictures are kept.
+	NoPictureCache bool `json:"noPictureCache,omitempty"`
 	// FullPlayer is still written for older companions; nothing is decided from
 	// it any more. Off by default.
 	FullPlayer bool `json:"fullPlayer"`

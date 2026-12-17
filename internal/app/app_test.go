@@ -50,9 +50,10 @@ type fake struct {
 	windowOpen  bool
 	now         time.Time
 
-	restarts int
-	quits    int
-	notifies []string
+	restarts        int
+	picturesChanged int
+	quits           int
+	notifies        []string
 	// notifyPages is the page each notification opens, in step with notifies.
 	notifyPages    []string
 	removed        []string
@@ -222,12 +223,13 @@ func (f *fake) deps(t *testing.T, cfg config.Config) Deps {
 			f.mu.Unlock()
 			return f.swapErr
 		},
-		Writable:   func() error { f.rec("Writable"); return f.writableErr },
-		Autostart:  fakeAutostart{f},
-		PickFolder: func(string) (string, bool) { return f.picked, f.pickedOK },
-		OpenLog:    func() error { f.rec("OpenLog"); return nil },
-		Restart:    func() { f.mu.Lock(); f.restarts++; f.mu.Unlock() },
-		Quit:       func() { f.rec("Quit"); f.mu.Lock(); f.quits++; f.mu.Unlock() },
+		Writable:        func() error { f.rec("Writable"); return f.writableErr },
+		Autostart:       fakeAutostart{f},
+		PickFolder:      func(string) (string, bool) { return f.picked, f.pickedOK },
+		OpenLog:         func() error { f.rec("OpenLog"); return nil },
+		Restart:         func() { f.mu.Lock(); f.restarts++; f.mu.Unlock() },
+		PicturesChanged: func() { f.mu.Lock(); f.picturesChanged++; f.mu.Unlock() },
+		Quit:            func() { f.rec("Quit"); f.mu.Lock(); f.quits++; f.mu.Unlock() },
 		Notify: func(title, text, page string) {
 			f.mu.Lock()
 			f.notifies = append(f.notifies, title+"|"+text)
@@ -838,6 +840,35 @@ func TestOnlineLyricsSetting(t *testing.T) {
 	}
 	if err := a.Do("setOnlineLyrics", raw(false)); err != nil || a.Snapshot().Settings.OnlineLyrics {
 		t.Fatalf("turning it off: %v", err)
+	}
+}
+
+func TestKeepPicturesSetting(t *testing.T) {
+	f := newFake()
+	a, store := newApp(t, f, config.Config{})
+	if !a.Snapshot().Settings.KeepPictures || store.Get().NoPictureCache {
+		t.Fatal("keeping pictures is off by default")
+	}
+	if err := a.Do("setKeepPictures", raw(false)); err != nil {
+		t.Fatal(err)
+	}
+	if a.Snapshot().Settings.KeepPictures || !store.Get().NoPictureCache {
+		t.Fatal("the setting was not stored")
+	}
+	if f.picturesChanged != 1 {
+		t.Fatalf("told %d times that the setting changed, want once", f.picturesChanged)
+	}
+	if f.restarts != 0 {
+		t.Errorf("restarts = %d, want none: the setting takes effect at once", f.restarts)
+	}
+	if err := a.Do("setKeepPictures", raw("yes")); err == nil {
+		t.Fatal("a non-boolean was accepted")
+	}
+	if !store.Get().NoPictureCache || f.picturesChanged != 1 {
+		t.Fatal("a rejected value changed something")
+	}
+	if err := a.Do("setKeepPictures", raw(true)); err != nil || !a.Snapshot().Settings.KeepPictures {
+		t.Fatalf("turning it on: %v", err)
 	}
 }
 

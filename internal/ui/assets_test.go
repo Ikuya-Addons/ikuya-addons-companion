@@ -39,6 +39,29 @@ func TestIndexReferencesExist(t *testing.T) {
 	}
 }
 
+func TestKeepPicturesToggleIsWiredEndToEnd(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	for _, want := range []string{
+		`<label for="set-pictures">Keep pictures on this PC</label>`,
+		`<input class="box" type="checkbox" id="set-pictures">`,
+		"never more than 24 MB",
+		"Turning this off deletes them all.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		"$('set-pictures').checked = s.settings.keepPictures !== false;",
+		"send('setKeepPictures', e.target.checked)",
+		"keepPictures: true",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+}
+
 func TestOnlineLyricsToggleIsWiredEndToEnd(t *testing.T) {
 	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
 	for _, want := range []string{
