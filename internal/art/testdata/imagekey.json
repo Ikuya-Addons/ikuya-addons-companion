@@ -1,0 +1,19 @@
+[
+  {"name": "640 px on i.scdn.co", "address": "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "300 px on i.scdn.co is the same picture", "address": "https://i.scdn.co/image/ab67616d00001e020123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "640 px on the image cdn", "address": "https://image-cdn-ak.spotifycdn.com/image/ab67616d0000b2730123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "another cdn host", "address": "https://image-cdn-fa.spotifycdn.com/image/ab67616d00001e020123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "spotify image address", "address": "spotify:image:ab67616d0000b2730123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "64 px stays apart", "address": "https://i.scdn.co/image/ab67616d000048510123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:S"},
+  {"name": "64 px as a spotify image address", "address": "spotify:image:ab67616d000048510123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:S"},
+  {"name": "unknown size code is kept", "address": "https://i.scdn.co/image/ab67616d0000ffff0123456789abcdef01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:0000ffff"},
+  {"name": "upper-case hex is folded", "address": "https://i.scdn.co/image/AB67616D0000B2730123456789ABCDEF01234567", "key": "scdn:ab67616d:0123456789abcdef01234567:L"},
+  {"name": "another type keeps its type", "address": "https://i.scdn.co/image/ab6761610000b2730123456789abcdef01234567", "key": "scdn:ab676161:0123456789abcdef01234567:L"},
+  {"name": "short id is returned unchanged", "address": "https://i.scdn.co/image/ab67616d0000b273", "key": "https://i.scdn.co/image/ab67616d0000b273"},
+  {"name": "non-hex id is returned unchanged", "address": "https://i.scdn.co/image/zb67616d0000b2730123456789abcdef01234567", "key": "https://i.scdn.co/image/zb67616d0000b2730123456789abcdef01234567"},
+  {"name": "long id is returned unchanged", "address": "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef012345678", "key": "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef012345678"},
+  {"name": "empty id is returned unchanged", "address": "https://i.scdn.co/image/", "key": "https://i.scdn.co/image/"},
+  {"name": "another host is returned unchanged", "address": "https://mosaic.scdn.co/640/ab67616d0000b2730123456789abcdef01234567", "key": "https://mosaic.scdn.co/640/ab67616d0000b2730123456789abcdef01234567"},
+  {"name": "a query after the id is returned unchanged", "address": "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef01234567?x=1", "key": "https://i.scdn.co/image/ab67616d0000b2730123456789abcdef01234567?x=1"},
+  {"name": "empty string", "address": "", "key": ""}
+]

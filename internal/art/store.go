@@ -51,8 +51,19 @@ type Store struct {
 	loads []load
 
 	live  bool // a hello arrived since Open: loads[0] is the running load
-	rows  int  // files Place has newly handed out in the running load
+	rows  int  // files newly handed out to rows and song sheets in the running load
 	known map[[sha256.Size]byte]byte
+	// whole holds the pixels (a file without its header) of every single
+	// cover file this load wrote, so a cell of the same picture can point at
+	// that file instead of taking a cell of its own.
+	whole map[[sha256.Size]byte]byte
+
+	cells     map[string]CellRef // keys with a place: written sheets and registered cells
+	open      []queuedCell       // the sheet being filled, in cell order
+	openKeys  map[string]int     // the keys of open, with their place in it
+	refused   map[string]struct{}
+	songFiles int // files song sheets took in the running load
+	flushWait int // calls still to skip before a failed sheet write is tried again
 
 	haveGen bool
 	gen     uint64
@@ -87,7 +98,14 @@ const RowCoverBudget = 120
 // Nothing is written until EnsurePool. A missing or unreadable index is read
 // as a new pool, which keeps covers off until the game reloads.
 func Open(dir string) *Store {
-	s := &Store{dir: dir, mode: poolNew, known: map[[sha256.Size]byte]byte{}}
+	s := &Store{
+		dir: dir, mode: poolNew,
+		known:    map[[sha256.Size]byte]byte{},
+		whole:    map[[sha256.Size]byte]byte{},
+		cells:    map[string]CellRef{},
+		openKeys: map[string]int{},
+		refused:  map[string]struct{}{},
+	}
 	data, err := os.ReadFile(filepath.Join(dir, indexName))
 	if err != nil {
 		return s
@@ -196,7 +214,12 @@ func (s *Store) OnHello(nonce uint32, sawPool bool) {
 			s.loads = s.loads[:maxLoads]
 		}
 		clear(s.known)
-		s.rows = 0
+		clear(s.whole)
+		clear(s.cells)
+		clear(s.openKeys)
+		clear(s.refused)
+		s.open = nil
+		s.rows, s.songFiles, s.flushWait = 0, 0, 0
 		changed = true
 	}
 	if !changed {
@@ -275,6 +298,9 @@ func (s *Store) place(cover []byte) (file byte, failed bool) {
 		return 0, true
 	}
 	s.known[key] = byte(slot)
+	if len(cover) == FileBytes {
+		s.whole[sha256.Sum256(cover[headerBytes:])] = byte(slot)
+	}
 	return byte(slot), false
 }
 
@@ -291,12 +317,32 @@ func (s *Store) Place(cover []byte) byte {
 	if slot, ok := s.known[sha256.Sum256(cover)]; ok {
 		return slot
 	}
-	if s.rows >= RowCoverBudget {
+	if s.rows+s.reserved() >= RowCoverBudget {
 		return 0
 	}
-	file, _ := s.place(cover)
-	if file != 0 {
-		s.rows++
-	}
+	file, _ := s.placeCounted(cover, true, false)
 	return file
+}
+
+// placeCounted is place for the callers that spend the load's file budget:
+// a file newly written counts against the row budget (rowsToo) and against
+// the song sheets' share (songs). A picture that already has a file costs
+// nothing. The caller has checked the budget.
+func (s *Store) placeCounted(cover []byte, rowsToo, songs bool) (file byte, failed bool) {
+	if !s.live || s.mode != poolSeen {
+		return 0, false
+	}
+	if slot, ok := s.known[sha256.Sum256(cover)]; ok {
+		return slot, false
+	}
+	file, failed = s.place(cover)
+	if file != 0 {
+		if rowsToo {
+			s.rows++
+		}
+		if songs {
+			s.songFiles++
+		}
+	}
+	return file, failed
 }

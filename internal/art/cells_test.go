@@ -1,0 +1,466 @@
+package art
+
+import (
+	"bytes"
+	"fmt"
+	"image/color"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// cellN is a cell of its own colour for every n.
+func cellN(n int) []byte {
+	return solidCell(color.RGBA{R: byte(n), G: byte(n >> 8), B: 7})
+}
+
+func keyN(n int) string { return fmt.Sprintf("k%d", n) }
+
+// queueN queues cells from..to-1 under their own keys and returns the states.
+func queueN(s *Store, from, to int) []CellState {
+	var out []CellState
+	for n := from; n < to; n++ {
+		out = append(out, s.QueueCell(keyN(n), cellN(n)))
+	}
+	return out
+}
+
+func fileOf(dir string, n int) string { return filepath.Join(dir, fmt.Sprintf("a%03d.tga", n)) }
+
+func readFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestQueueCellSharesOneCellPerKey(t *testing.T) {
+	s, dir := visible(t, 5)
+	if got := s.QueueCell("a", cellN(1)); got != CellQueued {
+		t.Fatalf("first: %v", got)
+	}
+	if got := s.QueueCell("a", cellN(1)); got != CellQueued {
+		t.Fatalf("second, still queued: %v", got)
+	}
+	if _, ok := s.Lookup("a"); ok {
+		t.Fatal("a queued key has a cell")
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("flush wrote nothing")
+	}
+	ref, ok := s.Lookup("a")
+	if !ok || ref.File != 1 || ref.Cell != 0 {
+		t.Fatalf("lookup after flush: %v %v", ref, ok)
+	}
+	if got := s.QueueCell("a", cellN(1)); got != CellPlaced {
+		t.Fatalf("third, placed: %v", got)
+	}
+	if s.FlushOpenSheet() {
+		t.Fatal("a held key opened a second sheet")
+	}
+	if _, err := os.Stat(fileOf(dir, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, fileOf(dir, 2)); len(got) == SheetBytes {
+		t.Fatal("a second file was written")
+	}
+}
+
+func TestSheetIsWrittenWhenSixteenAreQueued(t *testing.T) {
+	s, dir := visible(t, 5)
+	states := queueN(s, 0, SheetCells-1)
+	for _, st := range states {
+		if st != CellQueued {
+			t.Fatalf("state %v before the sheet is full", st)
+		}
+	}
+	if got := readFile(t, fileOf(dir, 1)); len(got) == SheetBytes {
+		t.Fatal("written before it was full")
+	}
+	if got := s.QueueCell(keyN(SheetCells-1), cellN(SheetCells-1)); got != CellQueued && got != CellPlaced {
+		t.Fatalf("16th: %v", got)
+	}
+	cells := make([][]byte, SheetCells)
+	for i := range cells {
+		cells[i] = cellN(i)
+	}
+	if !bytes.Equal(readFile(t, fileOf(dir, 1)), Sheet(cells)) {
+		t.Fatal("file 1 is not the sheet of the sixteen cells")
+	}
+	for i := range SheetCells {
+		ref, ok := s.Lookup(keyN(i))
+		if !ok || ref != (CellRef{File: 1, Cell: byte(i)}) {
+			t.Fatalf("key %d: %v %v", i, ref, ok)
+		}
+	}
+	if got := s.QueueCell(keyN(SheetCells), cellN(SheetCells)); got != CellQueued {
+		t.Fatalf("17th: %v", got)
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("no second sheet")
+	}
+	ref, _ := s.Lookup(keyN(SheetCells))
+	if ref != (CellRef{File: 2, Cell: 0}) {
+		t.Fatalf("17th cell: %v", ref)
+	}
+}
+
+func TestNoSecondSheetWhilePartFullOneHasRoom(t *testing.T) {
+	s, dir := visible(t, 5)
+	queueN(s, 0, 5)
+	if s.songFiles != 0 || len(s.open) != 5 {
+		t.Fatalf("files %d, open %d", s.songFiles, len(s.open))
+	}
+	s.QueueCell(keyN(5), cellN(5))
+	if s.songFiles != 0 || len(s.open) != 6 {
+		t.Fatalf("files %d, open %d", s.songFiles, len(s.open))
+	}
+	if got := readFile(t, fileOf(dir, 1)); len(got) == SheetBytes {
+		t.Fatal("a file was written")
+	}
+}
+
+func TestFlushWritesPartFullOnceAndNeverAgain(t *testing.T) {
+	s, dir := visible(t, 5)
+	if s.FlushOpenSheet() {
+		t.Fatal("flushed nothing")
+	}
+	queueN(s, 0, 5)
+	if !s.FlushOpenSheet() {
+		t.Fatal("not flushed")
+	}
+	cells := make([][]byte, 5)
+	for i := range cells {
+		cells[i] = cellN(i)
+	}
+	first := readFile(t, fileOf(dir, 1))
+	if !bytes.Equal(first, Sheet(cells)) {
+		t.Fatal("part-full sheet is not the sheet of its cells")
+	}
+	if pixelOf(first, 5) != [3]byte{} {
+		t.Fatal("an empty cell is not black")
+	}
+	if s.FlushOpenSheet() {
+		t.Fatal("second flush wrote again")
+	}
+	if got := s.QueueCell("later", cellN(100)); got != CellQueued {
+		t.Fatalf("next cell: %v", got)
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("new sheet not written")
+	}
+	if ref, _ := s.Lookup("later"); ref.File != 2 {
+		t.Fatalf("later cell went to file %d", ref.File)
+	}
+	if !bytes.Equal(readFile(t, fileOf(dir, 1)), first) {
+		t.Fatal("the first sheet changed")
+	}
+}
+
+func pixelOf(sheet []byte, n int) [3]byte {
+	return pixel(sheet, (n%SheetSide)*CellSize+1, (n/SheetSide)*CellSize+1)
+}
+
+func TestHeldCoversQueuedAndPlaced(t *testing.T) {
+	s, _ := visible(t, 5)
+	if s.Held("a") {
+		t.Fatal("unknown key held")
+	}
+	s.QueueCell("a", cellN(1))
+	if !s.Held("a") {
+		t.Fatal("queued key not held")
+	}
+	s.FlushOpenSheet()
+	if !s.Held("a") {
+		t.Fatal("placed key not held")
+	}
+	s.RegisterCell("b", 9, 2)
+	if !s.Held("b") {
+		t.Fatal("registered key not held")
+	}
+	if s.Held("c") {
+		t.Fatal("other key held")
+	}
+}
+
+func TestSongSheetsStopAtTheirShare(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range SongSheetBudget * SheetCells {
+		if got := s.QueueCell(keyN(i), cellN(i)); got == CellRefused {
+			t.Fatalf("cell %d refused inside the budget", i)
+		}
+	}
+	if s.songFiles != SongSheetBudget {
+		t.Fatalf("song files %d", s.songFiles)
+	}
+	n := SongSheetBudget * SheetCells
+	if got := s.QueueCell(keyN(n), cellN(n)); got != CellRefused {
+		t.Fatalf("past the share: %v", got)
+	}
+	if _, ok := s.Lookup(keyN(0)); !ok {
+		t.Fatal("a placed key was lost")
+	}
+	if got := s.QueueCell(keyN(0), cellN(0)); got != CellPlaced {
+		t.Fatalf("placed key answered %v", got)
+	}
+	for i := range RowCoverBudget - SongSheetBudget {
+		if s.Place(cover(t, byte(i))) == 0 {
+			t.Fatalf("list cover %d refused though only the song share is used", i)
+		}
+	}
+	if s.Place(cover(t, 250)) != 0 {
+		t.Fatal("list covers went past the whole budget")
+	}
+}
+
+func TestBudgetIsSharedWithRowCovers(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range 100 {
+		if s.Place(cover(t, byte(i))) == 0 {
+			t.Fatalf("row cover %d", i)
+		}
+	}
+	for i := range 20 * SheetCells {
+		if got := s.QueueCell(keyN(i), cellN(i)); got == CellRefused {
+			t.Fatalf("cell %d refused with room left", i)
+		}
+	}
+	n := 20 * SheetCells
+	if got := s.QueueCell(keyN(n), cellN(n)); got != CellRefused {
+		t.Fatalf("past the shared budget: %v", got)
+	}
+
+	full, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		full.Place(cover(t, byte(i)))
+	}
+	if got := full.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("with nothing left: %v", got)
+	}
+}
+
+func TestOpenSheetKeepsItsFileAgainstRowCovers(t *testing.T) {
+	s, dir := visible(t, 5)
+	for i := range RowCoverBudget - 1 {
+		s.Place(cover(t, byte(i)))
+	}
+	s.QueueCell("a", cellN(1))
+	if s.Place(cover(t, 200)) != 0 {
+		t.Fatal("a row cover took the file the open sheet needs")
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("the open sheet lost its file")
+	}
+	if len(readFile(t, fileOf(dir, RowCoverBudget))) != SheetBytes {
+		t.Fatal("sheet not in the last budgeted file")
+	}
+}
+
+func TestRefusedKeyIsNotQueuedAgain(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range RowCoverBudget {
+		s.Place(cover(t, byte(i)))
+	}
+	if got := s.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("%v", got)
+	}
+	if s.Held("a") || len(s.open) != 0 {
+		t.Fatal("a refused key was queued")
+	}
+	if got := s.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("again: %v", got)
+	}
+	if _, ok := s.refused["a"]; !ok {
+		t.Fatal("refusal not remembered")
+	}
+}
+
+func TestPlayingCoverFileIsReusedForTheSamePicture(t *testing.T) {
+	s, dir := visible(t, 5)
+	raw := pngBytes(t, solid(300, 200, color.RGBA{R: 40, G: 90, B: 160, A: 255}))
+	file := s.Slot(Prepare(raw), 1)
+	if file == 0 {
+		t.Fatal("no slot")
+	}
+	cell := PrepareCell(raw)
+	if got := s.QueueCell("a", cell); got != CellPlaced {
+		t.Fatalf("%v", got)
+	}
+	ref, ok := s.Lookup("a")
+	if !ok || ref != (CellRef{File: file, Cell: CellWhole}) {
+		t.Fatalf("lookup: %v %v", ref, ok)
+	}
+	if s.FlushOpenSheet() || len(s.open) != 0 {
+		t.Fatal("something was queued")
+	}
+	if got := readFile(t, fileOf(dir, int(file)+1)); len(got) == SheetBytes || len(got) == FileBytes {
+		t.Fatal("a new file was written")
+	}
+	// A different picture is not mistaken for it.
+	other := PrepareCell(pngBytes(t, solid(300, 200, color.RGBA{R: 41, G: 90, B: 160, A: 255})))
+	if got := s.QueueCell("b", other); got != CellQueued {
+		t.Fatalf("other picture: %v", got)
+	}
+}
+
+func TestPlacedCoverFromAListIsReusedToo(t *testing.T) {
+	s, _ := visible(t, 5)
+	raw := pngBytes(t, solid(64, 64, color.RGBA{R: 1, G: 2, B: 3, A: 255}))
+	file := s.Place(Prepare(raw))
+	if got := s.QueueCell("a", PrepareCell(raw)); got != CellPlaced {
+		t.Fatalf("%v", got)
+	}
+	if ref, _ := s.Lookup("a"); ref != (CellRef{File: file, Cell: CellWhole}) {
+		t.Fatalf("%v", ref)
+	}
+}
+
+func TestRegisteredListCellIsReused(t *testing.T) {
+	s, dir := visible(t, 5)
+	s.RegisterCell("k", 7, 3)
+	if got := s.QueueCell("k", cellN(1)); got != CellPlaced {
+		t.Fatalf("%v", got)
+	}
+	if ref, ok := s.Lookup("k"); !ok || ref != (CellRef{File: 7, Cell: 3}) {
+		t.Fatalf("%v %v", ref, ok)
+	}
+	if s.FlushOpenSheet() || len(readFile(t, fileOf(dir, 1))) == SheetBytes {
+		t.Fatal("something was written")
+	}
+	s.RegisterCell("k", 8, 1)
+	if ref, _ := s.Lookup("k"); ref.File != 7 {
+		t.Fatal("a held key was overwritten")
+	}
+	s.QueueCell("q", cellN(2))
+	s.RegisterCell("q", 9, 9)
+	if _, ok := s.Lookup("q"); ok {
+		t.Fatal("a queued key was registered over")
+	}
+}
+
+func TestFailedFlushKeepsTheQueueAndSpendsNoFile(t *testing.T) {
+	s, dir := visible(t, 5)
+	queueN(s, 0, 5)
+	path := fileOf(dir, 1)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := s.loads[0].next
+	if s.FlushOpenSheet() {
+		t.Fatal("flushed into a directory")
+	}
+	if s.Err() == nil {
+		t.Fatal("no error reported")
+	}
+	if s.loads[0].next != next || s.songFiles != 0 || len(s.open) != 5 {
+		t.Fatalf("next %d, files %d, open %d", s.loads[0].next, s.songFiles, len(s.open))
+	}
+	if !s.Held("k0") {
+		t.Fatal("queue lost")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < retryAfter; i++ {
+		if s.FlushOpenSheet() {
+			t.Fatalf("retried on call %d", i)
+		}
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("not retried")
+	}
+	if ref, ok := s.Lookup("k4"); !ok || ref != (CellRef{File: 1, Cell: 4}) {
+		t.Fatalf("%v %v", ref, ok)
+	}
+}
+
+func TestFullSheetThatCannotBeWrittenTakesNoMoreCells(t *testing.T) {
+	s, dir := visible(t, 5)
+	path := fileOf(dir, 1)
+	os.Remove(path)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queueN(s, 0, SheetCells)
+	if len(s.open) != SheetCells {
+		t.Fatalf("open %d", len(s.open))
+	}
+	if got := s.QueueCell("extra", cellN(99)); got != CellRefused {
+		t.Fatalf("%v", got)
+	}
+	if _, ok := s.refused["extra"]; ok {
+		t.Fatal("a transient refusal was remembered")
+	}
+	if s.Held("extra") || len(s.open) != SheetCells {
+		t.Fatal("the cell was kept")
+	}
+}
+
+func TestNewLoadClearsTheTable(t *testing.T) {
+	s, dir := visible(t, 5)
+	queueN(s, 0, SheetCells) // file 1, placed
+	queueN(s, 20, 23)        // open
+	s.OnHello(6, true)
+	if _, ok := s.Lookup(keyN(0)); ok {
+		t.Fatal("table survived a new load")
+	}
+	if s.Held(keyN(20)) || s.songFiles != 0 || len(s.refused) != 0 {
+		t.Fatal("state survived a new load")
+	}
+	before := readFile(t, fileOf(dir, 1))
+	s.QueueCell(keyN(0), cellN(0))
+	s.FlushOpenSheet()
+	ref, ok := s.Lookup(keyN(0))
+	if !ok || ref.File != 1 {
+		t.Fatalf("the new load starts from its own count: %v %v", ref, ok)
+	}
+	if bytes.Equal(readFile(t, fileOf(dir, 1)), before) {
+		t.Fatal("file 1 was not rewritten for the new load")
+	}
+	// Back to the first load: it goes on from its own count.
+	s.OnHello(5, true)
+	s.QueueCell(keyN(40), cellN(40))
+	s.FlushOpenSheet()
+	if ref, _ := s.Lookup(keyN(40)); ref.File != 2 {
+		t.Fatalf("returned load reused a shown file: %d", ref.File)
+	}
+}
+
+func TestPoolNotSeenRefuses(t *testing.T) {
+	s, dir := store(t)
+	if got := s.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("before hello: %v", got)
+	}
+	s.OnHello(1, false)
+	if got := s.QueueCell("a", cellN(1)); got != CellRefused {
+		t.Fatalf("blind: %v", got)
+	}
+	if s.Held("a") || s.FlushOpenSheet() {
+		t.Fatal("something was queued")
+	}
+	if len(readFile(t, fileOf(dir, 1))) == SheetBytes {
+		t.Fatal("written")
+	}
+	s.OnHello(2, false)
+	if got := s.QueueCell("a", cellN(1)); got != CellQueued {
+		t.Fatalf("seen: %v", got)
+	}
+}
+
+func TestMalformedCellIsRefused(t *testing.T) {
+	s, _ := visible(t, 5)
+	if got := s.QueueCell("a", []byte{1, 2, 3}); got != CellRefused {
+		t.Fatalf("%v", got)
+	}
+	if got := s.QueueCell("a", nil); got != CellRefused {
+		t.Fatalf("%v", got)
+	}
+	if s.Held("a") {
+		t.Fatal("held")
+	}
+}
