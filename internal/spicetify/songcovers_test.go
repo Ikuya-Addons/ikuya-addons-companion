@@ -1019,3 +1019,149 @@ func TestOneDiskKeyForAnIdentityWhicheverRouteFetchedIt(t *testing.T) {
 	r.settleSearch(rs)
 	waitUntil(t, func() bool { return disk.load(imageDiskKey, songKey(12)) != nil }, "the search cover on disk")
 }
+
+func TestASearchRowIsTriedAgainAfterItsOwnFailure(t *testing.T) {
+	r := newSongRig(t)
+	r.mu.Lock()
+	r.fails["spotify:playlist:"+sid(50)] = true
+	r.mu.Unlock()
+	rev := r.startSearch(songKey(20))
+	if a := r.settleSearch(rev); a.Covers[0] != nil {
+		t.Fatal("a failed picture was given")
+	}
+	r.mu.Lock()
+	clear(r.fails)
+	r.mu.Unlock()
+	r.clk.Advance(coverRetry + time.Second)
+	waitUntil(t, func() bool { return r.searchCovers(rev).Covers[0] != nil }, "the retry")
+	if n := r.coverAsks(); n != 2 {
+		t.Fatalf("%d asks", n)
+	}
+}
+
+func TestASearchRowThatInheritedAFailureIsTriedAgainAfterThePause(t *testing.T) {
+	r := newSongRig(t)
+	r.libraryRows(songKey(21))
+	r.mu.Lock()
+	r.fails["spotify:playlist:L0"] = true
+	r.mu.Unlock()
+	r.settleLibrary()
+	r.mu.Lock()
+	clear(r.fails)
+	r.mu.Unlock()
+	rev := r.startSearch(songKey(21))
+	if a := r.settleSearch(rev); a.Covers[0] != nil {
+		t.Fatal("a failed picture was given")
+	}
+	if n := r.coverAsks(); n != 1 {
+		t.Fatalf("%d asks inside the pause", n)
+	}
+	r.clk.Advance(coverRetry + time.Second)
+	waitUntil(t, func() bool { return r.searchCovers(rev).Covers[0] != nil }, "the retry")
+}
+
+func TestQueuedSongFetchesLeaveAFailedPictureAlone(t *testing.T) {
+	was := coverWorkers
+	coverWorkers = 1
+	t.Cleanup(func() { coverWorkers = was })
+	r := newSongRig(t)
+	r.library(nil, []TrackRow{song(1, songKey(30)), song(2, songKey(31))})
+	r.open(0)
+	r.hold()
+	r.src.SongCovers(r.songReq(0, 0), never)
+	r.waitAsks(1)
+	r.src.mu.Lock()
+	r.src.noteImageFailure(songKey(31), r.clk.Now())
+	r.src.mu.Unlock()
+	r.release()
+	waitUntil(t, func() bool {
+		r.src.mu.Lock()
+		defer r.src.mu.Unlock()
+		_, kept := r.src.songCells[songKey(30)]
+		return kept && len(r.src.songFetching) == 0
+	}, "the first picture and an idle queue")
+	a := r.settle(r.songReq(0, 0), never)
+	if len(a.Rows[0].Cell) != art.CellBytes || a.Rows[1].Cell != nil {
+		t.Fatalf("rows %d %d", len(a.Rows[0].Cell), len(a.Rows[1].Cell))
+	}
+	if n := r.asksFor("spotify:track:" + songID(2)); n != 0 {
+		t.Fatalf("%d asks for a picture that failed lately", n)
+	}
+}
+
+func TestASessionThatEndsDuringTheAskAnswersNone(t *testing.T) {
+	r := newSongRig(t)
+	r.library(nil, []TrackRow{song(1, songKey(32))})
+	r.open(0)
+	a := r.src.SongCovers(r.songReq(0, 0), func(string) bool {
+		r.src.detach(r.src.current())
+		return false
+	})
+	if a.Status != protocol.ListNone || a.Item != 0 {
+		t.Fatalf("%+v", a)
+	}
+}
+
+func TestAnIdentityHeldByAnOlderAddressIsStillFound(t *testing.T) {
+	r := newSongRig(t)
+	cell := make([]byte, art.CellBytes)
+	r.src.mu.Lock()
+	defer r.src.mu.Unlock()
+	r.src.storeCover("spotify:playlist:a", songKey(33), cell, false)
+	r.src.storeCover("spotify:playlist:b", songKey(33), cell, false)
+	r.src.storeCover("spotify:playlist:b", songKey(33), nil, true) // the newest address lost it
+	if r.src.cellForKey(songKey(33)) == nil {
+		t.Fatal("the older address's cell was not found")
+	}
+}
+
+func TestAFetchInFlightWhenTheSessionIsReplacedLeavesNothingBehind(t *testing.T) {
+	r := newSongRig(t)
+	r.libraryRows(songKey(34))
+	r.hold()
+	r.libraryCovers()
+	r.waitAsks(1) // the old session's ask is under way and held
+	asks2 := 0
+	var mu2 sync.Mutex
+	fb2 := &fakeBackend{reply: func(name string, arg any) (Reply, error) {
+		if name != "cover" {
+			return Reply{}, nil
+		}
+		mu2.Lock()
+		asks2++
+		mu2.Unlock()
+		return Reply{Image: decodeB64(t, jpegB64(t, 200))}, nil
+	}}
+	r.src.Attach(fb2)
+	r.src.PushState(fb2, PlayState{Title: "S"})
+	r.src.mu.Lock()
+	leaked := len(r.src.imgFetching)
+	r.src.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("%d in-flight entries survived the replaced session", leaked)
+	}
+	r.src.PushLibrary(fb2, []Row{{Kind: protocol.RowPlaylist, Name: "P0", URI: "spotify:playlist:L0", Art: true, CoverKey: songKey(34)}})
+	a := r.settleLibrary()
+	if a.Covers[0] == nil {
+		t.Fatal("no cover in the new session")
+	}
+	mu2.Lock()
+	got := asks2
+	mu2.Unlock()
+	if got != 1 {
+		t.Fatalf("%d asks in the new session", got)
+	}
+	r.src.mu.Lock()
+	before := r.src.covers.entries["spotify:playlist:L0"].cover
+	r.src.mu.Unlock()
+	r.release()
+	_ = r.src.Close() // waits for the old goroutine to end
+	r.src.mu.Lock()
+	defer r.src.mu.Unlock()
+	if after := r.src.covers.entries["spotify:playlist:L0"].cover; !bytes.Equal(before, after) {
+		t.Fatal("the old session's late picture replaced the new one")
+	}
+	if len(r.src.imgFetching) != 0 {
+		t.Fatal("an in-flight entry leaked")
+	}
+}

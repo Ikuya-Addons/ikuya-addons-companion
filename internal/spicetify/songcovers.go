@@ -18,8 +18,8 @@ const (
 	// from the disk cache the next time it is wanted.
 	maxSongCells = 48
 
-	// maxSongFailures bounds the remembered failures.
-	maxSongFailures = 256
+	// maxImageFailures bounds the remembered failures of every route.
+	maxImageFailures = 256
 
 	// imageDiskKey stands in for the address of the disk cache's files, so
 	// that a picture shares one file whichever route fetched it, named by
@@ -97,6 +97,10 @@ func (s *Source) SongCovers(req protocol.ListRequest, held func(string) bool) pr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sess == nil {
+		// The connection ended while held ran: nothing is known yet, not "none".
+		return protocol.SongCoverAnswer{Item: req.Item, Offset: req.Offset, Status: protocol.ListNone}
+	}
 	s.songQueue = nil // what is wanted is what this ask names
 	now := s.now()
 	for _, w := range wants {
@@ -247,11 +251,8 @@ func (s *Source) songPicture(ck, id string, held bool, now time.Time) (pic proto
 	if s.imgFetching[ck] {
 		return protocol.SongPicture{}, true
 	}
-	if at, failed := s.imgFailed[ck]; failed {
-		if now.Sub(at) < coverRetry {
-			return protocol.SongPicture{}, false
-		}
-		delete(s.imgFailed, ck)
+	if s.failedLately(ck, now) {
+		return protocol.SongPicture{}, false
 	}
 	w := songWant{ck, id}
 	if len(s.songFetching) < coverWorkers {
@@ -316,30 +317,42 @@ func (s *Source) dropSongCell(ck string) {
 	s.songOrder = slices.DeleteFunc(s.songOrder, func(k string) bool { return k == ck })
 }
 
+// failedLately reports whether fetching the picture of identity ck failed less
+// than coverRetry ago; an older failure is forgotten. Callers hold mu.
+func (s *Source) failedLately(ck string, now time.Time) bool {
+	at, failed := s.imgFailed[ck]
+	if failed && now.Sub(at) >= coverRetry {
+		delete(s.imgFailed, ck)
+		return false
+	}
+	return failed
+}
+
 // noteImageFailure remembers that fetching the picture of identity ck failed
-// at now, by whatever route.
-// Callers hold mu.
+// at now, by whatever route. Callers hold mu.
 func (s *Source) noteImageFailure(ck string, now time.Time) {
 	if s.imgFailed == nil {
 		s.imgFailed = map[string]time.Time{}
 	}
-	if len(s.imgFailed) >= maxSongFailures {
+	if len(s.imgFailed) >= maxImageFailures {
 		for k, at := range s.imgFailed {
 			if now.Sub(at) >= coverRetry {
 				delete(s.imgFailed, k)
 			}
 		}
-		if len(s.imgFailed) >= maxSongFailures {
+		if len(s.imgFailed) >= maxImageFailures {
 			clear(s.imgFailed)
 		}
 	}
 	s.imgFailed[ck] = now
 }
 
-// dropSongFetches forgets the song fetches of a connection that ended or was
-// replaced: their ends find another session and leave everything alone. Cells
+// dropSongFetches forgets every fetch under way of a connection that ended or
+// was replaced (library covers, results' covers' marks and songs): their ends
+// find another session and leave everything alone. Cells
 // and failures stay; they belong to no connection. Callers hold mu.
 func (s *Source) dropSongFetches() {
+	s.covers.fetching, s.covers.loading = nil, nil
 	s.songFetching = nil
 	s.imgFetching = nil
 	s.songQueue = nil
@@ -367,7 +380,7 @@ func (s *Source) startSongFetches() {
 	for len(s.songFetching) < coverWorkers && len(s.songQueue) > 0 {
 		w := s.songQueue[0]
 		s.songQueue = s.songQueue[1:]
-		if s.imgFetching[w.ck] || s.cellForKey(w.ck) != nil {
+		if s.imgFetching[w.ck] || s.failedLately(w.ck, s.now()) || s.cellForKey(w.ck) != nil {
 			continue
 		}
 		if !s.launchSong(w) {

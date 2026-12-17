@@ -235,8 +235,8 @@ func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) 
 					}
 				}
 				s.mu.Lock()
-				delete(s.covers.loading, w.uri)
 				if s.sess == sess {
+					delete(s.covers.loading, w.uri)
 					delete(s.imgFetching, w.ck) // a read is not a failure, whatever it found
 				}
 				if _, has := s.covers.entries[w.uri]; cover != nil && !has && s.sess == sess && s.coverKeyOf(w.uri) == w.ck {

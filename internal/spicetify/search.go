@@ -33,6 +33,13 @@ const (
 type resultCell struct {
 	state byte
 	cover []byte
+	at    time.Time // when a cell was left without a picture
+}
+
+// retryable reports whether the cell was left without a picture, and long
+// enough ago that it is to be tried again.
+func (c resultCell) retryable(now time.Time) bool {
+	return c.state == cellDone && c.cover == nil && now.Sub(c.at) >= coverRetry
 }
 
 // resultSet is the rows of one search, or of one artist's page, and what is
@@ -438,11 +445,17 @@ func (s *Source) searchSheetFor(set *resultSet, idx int) (sheet []byte, pending 
 	if idx < 0 || idx >= len(set.items) || !set.items[idx].art {
 		return nil, false
 	}
-	if c := set.cells[idx]; c.state == cellDone && c.cover == nil {
-		return nil, false // this row's own cover failed: its cell is empty
-	}
+	now := s.now()
 	block := idx / art.SheetCells
 	first := block * art.SheetCells
+	for n := first; n < min(len(set.items), first+art.SheetCells); n++ {
+		if set.items[n].art && set.cells[n].retryable(now) {
+			return nil, true // a cell left empty is tried again; the ask starts it
+		}
+	}
+	if c := set.cells[idx]; c.state == cellDone && c.cover == nil {
+		return nil, false // this row's cover failed lately: its cell is empty for now
+	}
 	for i, b := range set.sheets {
 		if b.block != block || b.gen != set.cgen {
 			continue
@@ -479,8 +492,8 @@ var searchCoverWorkers = art.SheetCells
 // startSearchCovers starts fetching the set's covers, up to searchCoverWorkers
 // at once, the rows of the first block first. A cover held under the same
 // identity (by the library, a song or another result) is taken from there,
-// read only. A set that is
-// no longer held fetches nothing more. Callers hold mu.
+// read only. A cell left empty by a failure is tried again once coverRetry has
+// passed. A set that is no longer held fetches nothing more. Callers hold mu.
 func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 	if set != s.search.cur && set != s.search.prev {
 		return
@@ -489,6 +502,10 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 	for set.fetching < searchCoverWorkers {
 		idx := -1
 		for i, it := range set.items {
+			if set.cells[i].retryable(now) {
+				set.cells[i] = resultCell{}
+				set.cgen++
+			}
 			if !it.art || set.cells[i].state != cellNone {
 				continue
 			}
@@ -502,7 +519,7 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 					continue // a fetch is bringing this picture; its end looks again
 				}
 				if at, bad := s.imgFailed[it.ck]; bad && now.Sub(at) < coverRetry {
-					set.cells[i] = resultCell{state: cellDone}
+					set.cells[i] = resultCell{state: cellDone, at: now}
 					set.cgen++
 					continue
 				}
@@ -554,7 +571,7 @@ func (s *Source) fetchSearchCover(sess *session, set *resultSet, idx int) {
 		s.mu.Unlock()
 		return // a connection that ended is not the picture's fault
 	}
-	set.cells[idx] = resultCell{state: cellDone, cover: cover}
+	set.cells[idx] = resultCell{state: cellDone, cover: cover, at: s.now()}
 	set.cgen++
 	s.imageDone(it.ck, cover != nil, false)
 	s.wakeImageWaiters(sess)

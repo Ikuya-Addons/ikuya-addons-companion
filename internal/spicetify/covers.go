@@ -176,8 +176,17 @@ func (s *Source) storeCover(uri, ck string, cover []byte, failed bool) {
 // unindex forgets that uri's entry holds the cell of its identity. Callers
 // hold mu.
 func (c *coverCache) unindex(uri string) {
-	if e, ok := c.entries[uri]; ok && e.ck != "" && c.byKey[e.ck] == uri {
-		delete(c.byKey, e.ck)
+	e, ok := c.entries[uri]
+	if !ok || e.ck == "" || c.byKey[e.ck] != uri {
+		return
+	}
+	delete(c.byKey, e.ck)
+	// Another address may hold the same picture still: it takes the place.
+	for other, o := range c.entries {
+		if other != uri && o.ck == e.ck && o.cover != nil {
+			c.byKey[e.ck] = other
+			return
+		}
 	}
 }
 
@@ -300,8 +309,8 @@ func (s *Source) wantsCover(uri, ck string, now time.Time) bool {
 // nextWanted returns the address of the next cover to fetch, or "" when there
 // is none. The blocks of the last asked range come first; then, once the game
 // has asked for the index of this library, its first maxCoverEntries art rows
-// in order, so block 0 is complete before block 1 is started. A range or an index ask for another revision counts for nothing.
-// Callers hold mu.
+// in order, so block 0 is complete before block 1 is started. A range or an
+// index ask for another revision counts for nothing. Callers hold mu.
 func (s *Source) nextWanted() string {
 	if !s.lib.has {
 		return ""
@@ -352,11 +361,11 @@ func (s *Source) fetchCover(sess *session, uri, ck string) {
 		s.mu.Lock()
 		// A connection that ended is not the picture's fault: leave no entry,
 		// so the next connection asks again.
-		delete(s.covers.fetching, uri)
 		if s.sess != sess {
 			s.mu.Unlock()
 			return
 		}
+		delete(s.covers.fetching, uri)
 		// A library that named another picture since is not answered by this
 		// one: nothing is kept, and the row is asked for again.
 		current := s.coverKeyOf(uri) == ck
