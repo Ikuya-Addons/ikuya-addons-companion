@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/media"
@@ -192,7 +193,7 @@ const (
 	refreshIdle     = time.Minute
 	workDeadline    = 10 * time.Minute
 	hintChooseGame  = "Choose the game folder first"
-	hintDev         = "Development install. WoWify will not change it"
+	hintDev         = "Development install. " + brand.Name + " will not change it"
 	hintOlder       = "The WoWify addon is older than this companion. Some things may not work until it is updated."
 	hintNewer       = "The WoWify addon is newer than this companion. Update the companion."
 	hintReload      = "Type /reload in game"

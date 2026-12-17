@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // DefaultMaxBytes is the rotation size used when Open is given maxBytes <= 0.
@@ -65,7 +67,7 @@ func (l *Logger) Path() string { return l.path }
 func (l *Logger) fail(err error) {
 	if !l.reported {
 		l.reported = true
-		fmt.Fprintf(os.Stderr, "wowify-companion: log write failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: log write failed: %v\n", brand.Short, err)
 	}
 }
 

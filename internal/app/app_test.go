@@ -535,7 +535,7 @@ func TestAddonStates(t *testing.T) {
 		hint  string
 	}{
 		{"missing", addon.State{}, "1.0.0", "missing", ""},
-		{"dev", addon.State{Installed: true, Dev: true, Version: "1.0.0"}, "1.0.0", "dev", "Development install. WoWify will not change it"},
+		{"dev", addon.State{Installed: true, Dev: true, Version: "1.0.0"}, "1.0.0", "dev", "Development install. Ikuya Addons Companion will not change it"},
 		{"ok", addon.State{Installed: true, Version: "1.0.0"}, "1.0.0", "ok", ""},
 		{"older", addon.State{Installed: true, Version: "0.9.0"}, "1.0.0", "older", wantOlderNotice},
 		{"newer", addon.State{Installed: true, Version: "1.1.0"}, "1.0.0", "newer", wantNewerNotice},

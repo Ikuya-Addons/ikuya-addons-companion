@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // ErrNotWritable means the folder holding the running exe cannot take a new
 // file, so a self-update cannot be done there.
-var ErrNotWritable = errors.New("WoWify cannot write to its own folder")
+var ErrNotWritable = errors.New(brand.Name + " cannot write to its own folder")
 
 // Swapper replaces the running exe with a downloaded one and starts it.
 // The zero value works: Exe defaults to the running executable and Start to

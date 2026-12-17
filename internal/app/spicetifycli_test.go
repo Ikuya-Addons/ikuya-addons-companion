@@ -752,7 +752,7 @@ func TestCLINeedsApplyIsNotifiedOncePerEntry(t *testing.T) {
 	for range 3 {
 		r.tick()
 	}
-	want := "Spicetify needs applying again|Open WoWify to fix it."
+	want := "Spicetify needs applying again|Open Ikuya Addons Companion to fix it."
 	if got := r.notified(); len(got) != 1 || got[0] != want {
 		t.Fatalf("notifications = %v", got)
 	}
@@ -784,7 +784,7 @@ func TestCLIUpdateAvailableIsNotifiedOncePerVersionWhenAutoIsOff(t *testing.T) {
 	r.learnLatest(t, "2.46.7")
 	r.tick()
 	r.tick()
-	want := "Spicetify 2.46.7 is available|Open WoWify to update it."
+	want := "Spicetify 2.46.7 is available|Open Ikuya Addons Companion to update it."
 	if got := r.notified(); len(got) != 1 || got[0] != want {
 		t.Fatalf("notifications = %v", got)
 	}
@@ -904,7 +904,7 @@ func TestCLIAutoUpdateIsNotRetriedForAFailedVersion(t *testing.T) {
 	if r.state() != "failed" {
 		t.Errorf("state %q", r.state())
 	}
-	want := []string{"Updating Spicetify|Spotify will restart.", "Spicetify could not be updated|Open WoWify to see why."}
+	want := []string{"Updating Spicetify|Spotify will restart.", "Spicetify could not be updated|Open Ikuya Addons Companion to see why."}
 	if got := r.notified(); strings.Join(got, "#") != strings.Join(want, "#") {
 		t.Errorf("notifications = %v", got)
 	}
@@ -1417,7 +1417,7 @@ func TestCLICloseBeforeAnyJobStillEndsTheContext(t *testing.T) {
 	c := managed()
 	r := newCLIRig(t, config.Config{}, c)
 	r.a.Close() // no job has run, so no context exists yet
-	if err := r.do("cliApply", nil); err == nil || err.Error() != "WoWify is closing." {
+	if err := r.do("cliApply", nil); err == nil || err.Error() != "Ikuya Addons Companion is closing." {
 		t.Errorf("job after Close: %v", err)
 	}
 	if r.a.cliContext().Err() == nil {

@@ -1,6 +1,6 @@
 Third-party notices
 
-The background of the WoWify window is adapted, as plain CSS, from the
+The background of the Ikuya Addons Companion window is adapted, as plain CSS, from the
 NoiseField component by BAGHERIFarzad (fb-components), used under the MIT
 licence.
 

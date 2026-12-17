@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 type panicModel struct{ fakeModel }
@@ -148,5 +150,12 @@ func TestModalActionPanicFreesSlot(t *testing.T) {
 	w.dispatch(job{id: json.RawMessage("8"), run: func() []byte { return []byte(`{"id":8}`) }}, true)
 	if got := nextReply(t, w); got != `{"id":8}` {
 		t.Errorf("after a panic: %s", got)
+	}
+}
+
+// The window's title is the program's display name, from the one place.
+func TestWindowTitleIsTheProgramName(t *testing.T) {
+	if title != brand.Name {
+		t.Errorf("title = %q, want %q", title, brand.Name)
 	}
 }

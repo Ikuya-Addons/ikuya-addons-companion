@@ -41,7 +41,7 @@ func TestPartsAddonRow(t *testing.T) {
 		wantVersion string
 	}{
 		{name: "no game folder", rootOK: false, wantStatus: "unavailable", wantNote: "Choose the game folder first", wantLatest: "2.0.0"},
-		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0-dev", Dev: true}, wantStatus: "dev", wantNote: "Development install. WoWify will not change it", wantLatest: "2.0.0", wantVersion: "1.0.0-dev"},
+		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "1.0.0-dev", Dev: true}, wantStatus: "dev", wantNote: "Development install. Ikuya Addons Companion will not change it", wantLatest: "2.0.0", wantVersion: "1.0.0-dev"},
 		{name: "not installed", rootOK: true, wantStatus: "missing", wantAction: "install", wantLatest: "2.0.0"},
 		{name: "installed older", rootOK: true, state: addon.State{Installed: true, Version: "1.5.0"}, wantStatus: "available", wantAction: "update", wantLatest: "2.0.0", wantVersion: "1.5.0"},
 		{name: "installed equal", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0"}, wantStatus: "upToDate", wantLatest: "2.0.0", wantVersion: "2.0.0"},
@@ -93,7 +93,7 @@ func TestPartsFullPlayerRow(t *testing.T) {
 		{name: "installed current", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0"}, wantInstalled: true, wantStatus: "upToDate", wantRemove: true},
 		{name: "installed unreadable version", rootOK: true, state: addon.State{Installed: true, Version: "abc"}, wantInstalled: true, wantStatus: "unknown", wantRemove: true},
 		{name: "installed, newer than the release", rootOK: true, state: addon.State{Installed: true, Version: "3.0.0"}, wantInstalled: true, wantStatus: "upToDate", wantRemove: true},
-		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0", Dev: true}, wantInstalled: true, wantStatus: "dev", wantNote: "Development install. WoWify will not change the Full Player"},
+		{name: "development install", rootOK: true, state: addon.State{Installed: true, Version: "2.0.0", Dev: true}, wantInstalled: true, wantStatus: "dev", wantNote: "Development install. Ikuya Addons Companion will not change the Full Player"},
 		{name: "not available in this build", rootOK: true, noFullPlayer: true, wantStatus: "unavailable", wantNote: "The Full Player is not available in this build"},
 		{name: "no game folder", rootOK: false, wantStatus: "unavailable", wantNote: "Choose the game folder first"},
 		{name: "release without a Full Player archive", rootOK: true, noArchive: true, wantStatus: "unavailable", wantNote: "This release has no Full Player yet"},

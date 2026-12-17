@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
 	"github.com/wowify/wowify/companion/internal/update"
@@ -313,7 +314,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 		case open:
 			if rel.Version != a.dismissed {
 				a.setToastLocked(Toast{
-					Text:   fmt.Sprintf("WoWify %s is ready to install", rel.Version),
+					Text:   fmt.Sprintf("%s %s is ready to install", brand.Name, rel.Version),
 					Action: "showPage:updates",
 					Label:  "See what changed",
 				}, rel.Version, a.toast != nil && a.toast.Action == "") // a toast without an action is only a passing message
@@ -326,7 +327,7 @@ func (a *App) runCheck(ctx context.Context, manual bool) {
 	a.mu.Unlock()
 	a.cliCheckLatest(false) // the release check of Spicetify rides on this one
 	if notifyVersion != "" {
-		a.notify(fmt.Sprintf("WoWify %s is available", notifyVersion), "Open WoWify to update.", pageUpdates)
+		a.notify(fmt.Sprintf("%s %s is available", brand.Name, notifyVersion), "Open "+brand.Name+" to update.", pageUpdates)
 		// Fails quietly: the worst case is one more notification next start.
 		_, _ = a.d.Store.Update(func(c *config.Config) { c.NotifiedVersion = notifyVersion })
 	}

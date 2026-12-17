@@ -52,7 +52,7 @@ func TestLatest(t *testing.T) {
 	if seen.URL.Path != "/repos/spicetify/cli/releases/latest" || seen.URL.RawQuery != "" {
 		t.Fatalf("path %q", seen.URL.String())
 	}
-	if seen.Header.Get("User-Agent") != "WoWify-companion" || seen.Header.Get("Cookie") != "" || seen.Header.Get("Authorization") != "" {
+	if seen.Header.Get("User-Agent") != "IkuyaAddonCompanion" || seen.Header.Get("Cookie") != "" || seen.Header.Get("Authorization") != "" {
 		t.Fatalf("headers %v", seen.Header)
 	}
 }

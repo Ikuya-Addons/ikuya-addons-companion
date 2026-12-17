@@ -204,18 +204,15 @@ func NormalAppearance(s string) string {
 // renameFile is os.Rename; tests replace it to make the final step of Save fail.
 var renameFile = os.Rename
 
-// DefaultPath returns %APPDATA%\WoWify\config.json, or "" when no per-user
-// config directory is available. Callers treat "" as "no config file".
+// DefaultPath returns config.json in the program's settings folder (see Dir),
+// or "" when no per-user config directory is available. Callers treat "" as
+// "no config file".
 func DefaultPath() string {
-	dir := os.Getenv("APPDATA")
+	dir := Dir()
 	if dir == "" {
-		d, err := os.UserConfigDir()
-		if err != nil || d == "" {
-			return ""
-		}
-		dir = d
+		return ""
 	}
-	return filepath.Join(dir, "WoWify", "config.json")
+	return filepath.Join(dir, "config.json")
 }
 
 // Load reads path. A missing file or an empty path yields the zero Config and

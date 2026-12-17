@@ -63,7 +63,7 @@ func TestLoadUnknownKeysIgnored(t *testing.T) {
 func TestDefaultPath(t *testing.T) {
 	t.Setenv("APPDATA", `C:\Users\x\AppData\Roaming`)
 	p := DefaultPath()
-	if !strings.HasSuffix(p, filepath.Join("WoWify", "config.json")) || !strings.Contains(p, "Roaming") {
+	if !strings.HasSuffix(p, filepath.Join("IkuyaAddonCompanion", "config.json")) || !strings.Contains(p, "Roaming") {
 		t.Fatalf("path = %q", p)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // Account safety: this file only creates and talks to the program's own hidden
@@ -289,7 +291,7 @@ func run(icon []byte, status func() string, items []Item, o Options) error {
 	mu.Lock()
 	cur = t
 	mu.Unlock()
-	hwnd, _, e := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(utf16z("WoWify"))),
+	hwnd, _, e := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(utf16z(brand.Name))),
 		0, 0, 0, 0, 0, 0, 0, hinst, 0)
 	if hwnd == 0 {
 		mu.Lock()

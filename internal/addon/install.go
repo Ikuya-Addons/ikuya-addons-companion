@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // ErrDevInstall is returned when the addon folder is a junction or symlink (a
 // developer's checkout). Such a folder is never written to.
-var ErrDevInstall = errors.New("this is a development install; WoWify will not change it")
+var ErrDevInstall = errors.New("this is a development install; " + brand.Name + " will not change it")
 
 // ErrBadArchive is returned when the release archive is not shaped like a
 // WoWify release, or tries to write outside its own folder.

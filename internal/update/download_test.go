@@ -139,7 +139,7 @@ func TestFetchVerifiesBoth(t *testing.T) {
 		if r.URL.RawQuery != "" || r.Method != http.MethodGet {
 			t.Errorf("request %s %s", r.Method, r.URL)
 		}
-		if r.Header.Get("User-Agent") != "WoWify-companion" || r.Header.Get("Accept") != "application/octet-stream" {
+		if r.Header.Get("User-Agent") != "IkuyaAddonCompanion" || r.Header.Get("Accept") != "application/octet-stream" {
 			t.Errorf("headers %v", r.Header)
 		}
 		for k := range r.Header {

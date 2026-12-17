@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // Repo is the "owner/name" of the GitHub repository that publishes releases.
@@ -41,7 +42,7 @@ var (
 )
 
 // UserAgent is the User-Agent every request the companion makes carries.
-const UserAgent = "WoWify-companion"
+const UserAgent = brand.Short
 
 const (
 	defaultBaseURL   = "https://api.github.com"
@@ -109,7 +110,7 @@ type Release struct {
 type Client struct {
 	HTTP      *http.Client // nil: 30 s timeout for lookups, no overall timeout for downloads
 	BaseURL   string       // default https://api.github.com
-	UserAgent string       // default WoWify-companion
+	UserAgent string       // default UserAgent
 }
 
 type releaseJSON struct {

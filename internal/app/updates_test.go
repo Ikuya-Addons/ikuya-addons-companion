@@ -25,7 +25,7 @@ func TestUpdateAvailableToastWhenWindowOpen(t *testing.T) {
 	if s.Update.State != "available" || s.Update.Version != "2.0.0" || s.Update.PageURL != "https://example.test/r" || s.Update.Notes != "notes" {
 		t.Errorf("update = %+v", s.Update)
 	}
-	want := Toast{Text: "WoWify 2.0.0 is ready to install", Action: "showPage:updates", Label: "See what changed"}
+	want := Toast{Text: "Ikuya Addons Companion 2.0.0 is ready to install", Action: "showPage:updates", Label: "See what changed"}
 	if s.Toast == nil || *s.Toast != want {
 		t.Errorf("toast = %+v", s.Toast)
 	}
@@ -64,7 +64,7 @@ func TestUpdateAvailableNotifiesOncePerVersionWhenClosed(t *testing.T) {
 		_ = a.Do("checkUpdate", nil)
 		a.wait()
 	}
-	if len(f.notifies) != 1 || f.notifies[0] != "WoWify 2.0.0 is available|Open WoWify to update." {
+	if len(f.notifies) != 1 || f.notifies[0] != "Ikuya Addons Companion 2.0.0 is available|Open Ikuya Addons Companion to update." {
 		t.Errorf("notifies = %v", f.notifies)
 	}
 	if a.Snapshot().Toast != nil {

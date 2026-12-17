@@ -18,6 +18,7 @@ import (
 	"github.com/wowify/wowify/companion/internal/app"
 	"github.com/wowify/wowify/companion/internal/applog"
 	"github.com/wowify/wowify/companion/internal/autostart"
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/capture"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/engine"
@@ -54,7 +55,7 @@ func run() int {
 	addonUpdated := flag.Bool("addon-updated", false, "set with -updated when the update also installed the addon")
 	flag.Parse()
 	if *showVersion {
-		fmt.Printf("wowify-companion %s\n", version.String())
+		fmt.Println(brand.VersionLine(version.String()))
 		return 0
 	}
 
@@ -74,7 +75,7 @@ func run() int {
 	}, wait, instanceStep, time.Sleep)
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "wowify-companion: single-instance guard: %v\n", err)
+		fmt.Fprintf(os.Stderr, "%s: single-instance guard: %v\n", brand.Short, err)
 	case !held:
 		signalWithRetry(signalRunningInstance, signalWait, instanceStep, time.Sleep) // the running one opens its window
 		return 0
@@ -85,11 +86,21 @@ func run() int {
 	// 2. strip coordinates must be physical pixels
 	dpiErr := capture.EnablePerMonitorDPI()
 
+	// 2b. the settings folder and the autostart entry of an earlier release move
+	// to this program's names, before anything opens a file there. The log is
+	// not open yet, so what is worth saying waits for it.
+	folderNote := config.MigrateDir()
+	autostartOutcome, autostartErr := autostart.Migrate()
+
 	// 3. log
 	cfgPath := config.DefaultPath()
 	logger, logPath, closeLog := openLog(cfgPath)
 	defer closeLog()
-	logger("wowify-companion %s starting", version.String())
+	logger("%s starting", brand.VersionLine(version.String()))
+	if folderNote != "" {
+		logger("main: %s", folderNote)
+	}
+	logAutostartMigration(logger, autostartOutcome, autostartErr)
 	if *updated {
 		logger("updated to %s", version.String())
 	}
@@ -318,7 +329,7 @@ func run() int {
 
 	// 8. tray, until Quit
 	items := []tray.Item{
-		{Label: "Open WoWify", OnClick: func() { go op.Open("") }},
+		{Label: "Open " + brand.Name, OnClick: func() { go op.Open("") }},
 		{Label: "Open log", OnClick: func() {
 			if logPath == "" {
 				return // no log file to open
@@ -374,7 +385,7 @@ func run() int {
 		logger("main: tray: %v", trayErr)
 		return 1
 	}
-	logger("wowify-companion stopped")
+	logger("%s stopped", brand.Short)
 	return 0
 }
 
@@ -460,7 +471,7 @@ func tickLoop(a *app.App, logf func(string, ...any), quit <-chan struct{}, done 
 	}
 }
 
-// openLog opens the log next to the config, under %APPDATA%\WoWify, and
+// openLog opens the log next to the config, in the settings folder (config.Dir), and
 // returns a printf-style logger, the log's path and a close function. The log
 // is never written anywhere else: when the config path cannot be resolved
 // (cfgPath is empty) or the file cannot be opened, the logger is a no-op, the
@@ -468,12 +479,12 @@ func tickLoop(a *app.App, logf func(string, ...any), quit <-chan struct{}, done 
 func openLog(cfgPath string) (logf func(string, ...any), path string, closeLog func()) {
 	noop := func(string, ...any) {}
 	if cfgPath == "" {
-		fmt.Fprintln(os.Stderr, "wowify-companion: no application data folder; running without a log")
+		fmt.Fprintln(os.Stderr, brand.Short+": no application data folder; running without a log")
 		return noop, "", func() {}
 	}
 	l, err := applog.Open(filepath.Dir(cfgPath), 0)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "wowify-companion: cannot open log: %v; running without one\n", err)
+		fmt.Fprintf(os.Stderr, "%s: cannot open log: %v; running without one\n", brand.Short, err)
 		return noop, "", func() {}
 	}
 	return l.Printf, l.Path(), l.Close

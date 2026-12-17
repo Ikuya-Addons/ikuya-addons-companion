@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/config"
 )
 
@@ -51,7 +52,7 @@ func signalWithRetry(signal func() bool, wait, step time.Duration, sleep func(ti
 // updatedNotice is the notification the new program shows once after an
 // update: what changed, and what the user has to do for the addon to load.
 func updatedNotice(version string, restartGame, addonUpdated bool) (title, text string) {
-	title = "WoWify updated to " + version
+	title = brand.Name + " updated to " + version
 	switch {
 	case restartGame:
 		text = "Restart the game to load the new addon files."

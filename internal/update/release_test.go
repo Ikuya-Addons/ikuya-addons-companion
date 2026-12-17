@@ -141,7 +141,7 @@ func TestRequestCarriesNothingPersonal(t *testing.T) {
 		t.Errorf("url = %s", got.URL.String())
 	}
 	want := map[string]string{
-		"User-Agent":      "WoWify-companion",
+		"User-Agent":      "IkuyaAddonCompanion",
 		"Accept":          "application/vnd.github+json",
 		"Accept-Encoding": "gzip",
 	}

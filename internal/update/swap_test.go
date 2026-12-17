@@ -188,3 +188,46 @@ func TestWritableKeepsCause(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotWritable wrapping fs.ErrNotExist", err)
 	}
 }
+
+// The program file keeps whatever name the player has it under: an update
+// replaces the running file at its own path and never moves it to a new name.
+func TestSwapTargetsTheRunningFileWhateverItIsCalled(t *testing.T) {
+	for _, name := range []string{"wowify-companion.exe", "IkuyaAddonCompanion.exe", "my companion (copy).exe"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			exe := filepath.Join(dir, name)
+			newExe := filepath.Join(dir, "download.tmp")
+			writeFile(t, exe, "old-bytes")
+			writeFile(t, newExe, "new-bytes")
+			var started string
+			s := Swapper{Exe: exe, Start: func(e string, _ []string) error { started = e; return nil }}
+			if err := s.Swap(newExe, nil); err != nil {
+				t.Fatal(err)
+			}
+			if started != exe || readFile(t, exe) != "new-bytes" || readFile(t, exe+".old") != "old-bytes" {
+				t.Errorf("started %q; exe %q, old %q", started, readFile(t, exe), readFile(t, exe+".old"))
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 2 {
+				t.Errorf("the folder holds %d files, want the exe and its .old copy", len(entries))
+			}
+		})
+	}
+}
+
+func TestSwapperDefaultsToTheRunningProgramsOwnPath(t *testing.T) {
+	want, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err = filepath.EvalSymlinks(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (Swapper{}).exe(); err != nil || got != want {
+		t.Errorf("exe() = %q, %v; want %q", got, err, want)
+	}
+}

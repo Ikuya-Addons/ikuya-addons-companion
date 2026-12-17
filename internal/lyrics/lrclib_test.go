@@ -41,7 +41,7 @@ func TestLookupSendsOnlyTheSongAndAnonymousHeaders(t *testing.T) {
 	if q := got.URL.Query(); q.Encode() != want.Encode() {
 		t.Fatalf("query %v", q)
 	}
-	if got.Header.Get("User-Agent") != "WoWify-companion" {
+	if got.Header.Get("User-Agent") != "IkuyaAddonCompanion" {
 		t.Fatalf("user agent %q", got.Header.Get("User-Agent"))
 	}
 	for name := range got.Header {

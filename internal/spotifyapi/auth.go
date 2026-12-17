@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // Endpoints are the base addresses of Spotify's services, without a trailing
@@ -78,9 +80,9 @@ var (
 // callbackPage is what the browser shows after the redirect. It has no script
 // and refers to nothing outside itself.
 const callbackPage = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>WoWify</title>
+<html lang="en"><head><meta charset="utf-8"><title>` + brand.Name + `</title>
 <meta name="referrer" content="no-referrer"></head>
-<body><p>You can close this tab and go back to WoWify.</p></body></html>
+<body><p>You can close this tab and go back to ` + brand.Name + `.</p></body></html>
 `
 
 // ValidClientID reports whether s looks like a Spotify client ID: 32

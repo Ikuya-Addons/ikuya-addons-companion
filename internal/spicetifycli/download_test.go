@@ -48,7 +48,7 @@ func TestDownloadHappyPath(t *testing.T) {
 	if lastDone != int64(len(body)) || lastTotal != int64(len(body)) {
 		t.Fatalf("final progress %d/%d", lastDone, lastTotal)
 	}
-	if seen.Header.Get("User-Agent") != "WoWify-companion" || seen.Header.Get("Cookie") != "" || seen.Header.Get("Authorization") != "" {
+	if seen.Header.Get("User-Agent") != "IkuyaAddonCompanion" || seen.Header.Get("Cookie") != "" || seen.Header.Get("Authorization") != "" {
 		t.Fatalf("headers %v", seen.Header)
 	}
 }

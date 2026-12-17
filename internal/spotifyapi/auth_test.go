@@ -382,3 +382,10 @@ func TestValidClientID(t *testing.T) {
 		}
 	}
 }
+
+func TestCallbackPageNamesTheProgram(t *testing.T) {
+	if !strings.Contains(callbackPage, "<title>Ikuya Addons Companion</title>") ||
+		!strings.Contains(callbackPage, "go back to Ikuya Addons Companion.") {
+		t.Errorf("page = %q", callbackPage)
+	}
+}

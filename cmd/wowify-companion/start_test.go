@@ -95,7 +95,7 @@ func TestUpdatedNotice(t *testing.T) {
 	}
 	for _, c := range cases {
 		title, text := updatedNotice("1.2.3", c.restart, c.addon)
-		if title != "WoWify updated to 1.2.3" || text != c.text {
+		if title != "Ikuya Addons Companion updated to 1.2.3" || text != c.text {
 			t.Errorf("restart=%v addon=%v: %q / %q", c.restart, c.addon, title, text)
 		}
 	}

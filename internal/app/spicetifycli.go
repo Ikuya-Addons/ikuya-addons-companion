@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/config"
 	"github.com/wowify/wowify/companion/internal/spicetifycli"
 )
@@ -66,8 +67,8 @@ const (
 	cliExternal = "external"
 
 	msgCLIBusy       = "Spicetify is busy."
-	msgCLIClosing    = "WoWify is closing."
-	msgCLIUpdating   = "WoWify is updating itself."
+	msgCLIClosing    = brand.Name + " is closing."
+	msgCLIUpdating   = brand.Name + " is updating itself."
 	msgCLINoSpotify  = "Install the Spotify desktop app first."
 	msgCLITimeout    = "Spicetify did not finish in time."
 	msgCLIOther      = "Something went wrong."
@@ -413,14 +414,14 @@ func (a *App) cliTick(cfg config.Config, now time.Time) {
 	// the notice the automatic repair sends when it acts is the one for this
 	// occurrence.
 	case entered && !cfg.SpicetifyAutoUpdate && !open:
-		tell = func() { a.notify("Spicetify needs applying again", "Open WoWify to fix it.", pageSpotify) }
+		tell = func() { a.notify("Spicetify needs applying again", "Open "+brand.Name+" to fix it.", pageSpotify) }
 	case base == cliUpdateAvailable && c.kind == cliManaged && !cfg.SpicetifyAutoUpdate && !open &&
 		c.latest != c.notifiedFor && c.latest != cfg.SpicetifyNotifiedVersion:
 		latest := c.latest
 		tell = func() {
 			// Nothing is remembered when notifications are off, so turning them on
 			// later still tells the player once.
-			if !a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open WoWify to update it.", pageSpotify) {
+			if !a.notify(fmt.Sprintf("Spicetify %s is available", latest), "Open "+brand.Name+" to update it.", pageSpotify) {
 				return
 			}
 			a.mu.Lock()
@@ -708,7 +709,7 @@ func (a *App) finishCLIJob(spec cliSpec, auto bool, r cliResult) {
 			if spec.kind == cliJobApply {
 				title = "Spicetify could not be applied"
 			}
-			a.notify(title, "Open WoWify to see why.", pageSpotify)
+			a.notify(title, "Open "+brand.Name+" to see why.", pageSpotify)
 		}
 	} else {
 		a.d.Log("spicetify: %s finished", name)

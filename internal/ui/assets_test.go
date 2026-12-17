@@ -95,7 +95,7 @@ func TestPartRowsAreWiredEndToEnd(t *testing.T) {
 		`id="part-full-remove"`, `id="upd-yes"`, `id="upd-no"`, `id="upd-notice"`,
 		`id="upd-all"`, `>Update all</button>`,
 		`id="setup-self"`, `>I will install it myself</button>`,
-		`Put the WoWify addon in the game's Interface\AddOns folder. WoWify finds it by itself.`,
+		`Put the WoWify addon in the game's Interface\AddOns folder. Ikuya Addons Companion finds it by itself.`,
 	} {
 		if !strings.Contains(html, want) && !strings.Contains(js, want) {
 			t.Errorf("the page lacks %q", want)
@@ -410,5 +410,48 @@ func TestPageFollowsTheRowsForInstallAndRemove(t *testing.T) {
 	}
 	if !strings.Contains(renderCode(t, js), "removeDisabled") {
 		t.Error("the render code never reads removeDisabled")
+	}
+}
+
+// The window names the program by its new name; the sentences about the
+// WoWify addon, the Spotify extension and what WoWify does with Spotify keep
+// the old one.
+func TestPageNamesTheProgram(t *testing.T) {
+	html, js := readAsset(t, "index.html"), readAsset(t, "app.js")
+	for _, want := range []string{
+		"<title>Ikuya Addons Companion</title>",
+		`id="headline">Ikuya Addons Companion</h1>`,
+		"Updates and other things Ikuya Addons Companion wants you to know when its window is closed.",
+		"The background of the Ikuya Addons Companion window",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html lacks %q", want)
+		}
+	}
+	for _, want := range []string{
+		"Ikuya Addons Companion could not reach GitHub",
+		"Ikuya Addons Companion could not check for updates",
+		"Ikuya Addons Companion cannot change its own folder, so it cannot update itself.",
+		"Ikuya Addons Companion 0.2.0 is ready to install",
+		"Development install. Ikuya Addons Companion will not change it",
+		"Development install. Ikuya Addons Companion will not change the Full Player",
+		"s.headline || 'Ikuya Addons Companion'",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	for _, kept := range []string{
+		"WoWify needs to reopen it.", "choose WoWify and type this code", "Install the WoWify extension to continue.",
+	} {
+		if !strings.Contains(js, kept) {
+			t.Errorf("app.js lost %q", kept)
+		}
+	}
+	if !strings.Contains(html, `id="cp-name" aria-labelledby="cp-name-k">WoWify</code>`) {
+		t.Error("the suggested Spotify app name is not WoWify any more")
+	}
+	if got := readAsset(t, "NOTICE.txt"); !strings.Contains(got, "The background of the Ikuya Addons Companion window") {
+		t.Error("NOTICE.txt still names the window WoWify")
 	}
 }

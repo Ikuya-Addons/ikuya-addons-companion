@@ -21,6 +21,7 @@ import (
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 
+	"github.com/wowify/wowify/companion/internal/brand"
 	"github.com/wowify/wowify/companion/internal/config"
 )
 
@@ -39,7 +40,7 @@ const (
 	clientW, clientH = 400, 560
 
 	className = "WoWifyWindow"
-	title     = "WoWify"
+	title     = brand.Name
 
 	closeWait     = 5 * time.Second  // how long Open waits for a closing window to end
 	createTimeout = 25 * time.Second // the binding waits forever if the runtime never answers

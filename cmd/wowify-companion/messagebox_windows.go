@@ -2,13 +2,18 @@
 
 package main
 
-import "golang.org/x/sys/windows"
+import (
+	"golang.org/x/sys/windows"
+
+	"github.com/wowify/wowify/companion/internal/brand"
+)
 
 // Account safety: a message box owned by nothing, of this program's own making.
 // The only other action is opening a web page in the default browser.
 
 const (
-	runtimeMissingText  = "WoWify needs the Microsoft Edge WebView2 Runtime to show its window. The link to the game works without it."
+	messageBoxTitle     = brand.Name
+	runtimeMissingText  = brand.Name + " needs the Microsoft Edge WebView2 Runtime to show its window. The link to the game works without it."
 	runtimeDownloadPage = "https://developer.microsoft.com/microsoft-edge/webview2/"
 
 	mbOKCancel        = 0x00000001
@@ -25,7 +30,7 @@ func showRuntimeMissingBox() {
 	if err != nil {
 		return
 	}
-	title, _ := windows.UTF16PtrFromString("WoWify")
+	title, _ := windows.UTF16PtrFromString(messageBoxTitle)
 	ret, _ := windows.MessageBox(0, text, title, mbOKCancel|mbIconInformation|mbSetForeground)
 	if ret != idOK {
 		return

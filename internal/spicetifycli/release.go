@@ -15,10 +15,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // UserAgent is the User-Agent every request carries.
-const UserAgent = "WoWify-companion"
+const UserAgent = brand.Short
 
 const (
 	defaultBaseURL = "https://api.github.com"

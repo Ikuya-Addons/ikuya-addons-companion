@@ -45,34 +45,68 @@ func Enabled() (bool, error) {
 }
 
 // Set writes the Run value when on is true and deletes it when on is false.
-// Deleting a missing value or key is not an error.
+// Deleting a missing value or key is not an error. A leftover value under the
+// old name is removed either way.
 func Set(on bool) error {
+	exe := ""
 	if on {
-		exe, err := currentExe()
-		if err != nil {
+		var err error
+		if exe, err = currentExe(); err != nil {
 			return fmt.Errorf("autostart: locate executable: %w", err)
 		}
-		k, _, err := registry.CreateKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE)
-		if err != nil {
-			return fmt.Errorf("autostart: open run key: %w", err)
-		}
-		defer k.Close()
-		if err := k.SetStringValue(ValueName, CommandLine(exe)); err != nil {
-			return fmt.Errorf("autostart: write %s: %w", ValueName, err)
-		}
-		return nil
 	}
+	return setOn(registryKey{}, exe, on)
+}
 
+// Migrate moves a Run value left by an earlier release to the current name,
+// with the same data. See migrate.
+func Migrate() (Outcome, error) { return migrate(registryKey{}) }
+
+// registryKey is the real Run key. Each call opens and closes it.
+type registryKey struct{}
+
+func (registryKey) Get(name string) (data string, expand, found bool, err error) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	defer k.Close()
+	data, typ, err := k.GetStringValue(name)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	return data, typ == registry.EXPAND_SZ, true, nil
+}
+
+func (registryKey) Put(name, data string, expand bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if expand {
+		return k.SetExpandStringValue(name, data)
+	}
+	return k.SetStringValue(name, data)
+}
+
+func (registryKey) Remove(name string) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.SET_VALUE)
 	if errors.Is(err, registry.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("autostart: open run key: %w", err)
+		return err
 	}
 	defer k.Close()
-	if err := k.DeleteValue(ValueName); err != nil && !errors.Is(err, registry.ErrNotExist) {
-		return fmt.Errorf("autostart: delete %s: %w", ValueName, err)
+	if err := k.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
 	}
 	return nil
 }

@@ -146,7 +146,7 @@
         s.direct.error = 'This is the Microsoft Store version of Spotify. Install Spotify from spotify.com to use this.'; break;
       case 'linked':
         s.update.state = 'available'; s.update.version = '0.2.0'; s.update.notes = notes; s.update.pageUrl = releaseUrl;
-        s.toast = { text: 'WoWify 0.2.0 is ready to install', action: 'showPage:updates', label: 'See what changed' };
+        s.toast = { text: 'Ikuya Addons Companion 0.2.0 is ready to install', action: 'showPage:updates', label: 'See what changed' };
         break;
       case 'update':
         releaseOut(s);
@@ -215,8 +215,8 @@
       case 'parts-dev':
         releaseOut(s, 'idle');
         s.parts.companion = pv('companion', { version: '0.2.0', latest: '0.2.0', status: 'upToDate' });
-        s.parts.addon = pv('addon', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. WoWify will not change it' });
-        s.parts.full = pv('full', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. WoWify will not change the Full Player' });
+        s.parts.addon = pv('addon', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. Ikuya Addons Companion will not change it' });
+        s.parts.full = pv('full', { version: '', latest: '0.2.0', status: 'dev', note: 'Development install. Ikuya Addons Companion will not change the Full Player' });
         s.addon.state = 'dev';
         break;
       case 'parts-no-game':
@@ -228,7 +228,7 @@
         s.addon = { state: 'missing', version: '', hint: '' };
         break;
       case 'parts-no-release':
-        s.page = 'updates'; s.update.state = 'failed'; s.update.error = 'WoWify could not reach GitHub. Check the connection and try again.';
+        s.page = 'updates'; s.update.state = 'failed'; s.update.error = 'Ikuya Addons Companion could not reach GitHub. Check the connection and try again.';
         s.parts.companion = pv('companion', { version: '0.1.0', job: 'failed', note: s.update.error });
         s.parts.addon = pv('addon', { version: '0.1.0' });
         s.parts.full = pv('full', { installed: false, status: 'missing', action: 'install' });
@@ -548,7 +548,7 @@
     applyTheme(s);
     root.setAttribute('data-field', s.flowing ? 'on' : 'off');
     root.setAttribute('data-linked', s.linked ? 'on' : 'off');
-    swapText($('headline'), s.headline || 'WoWify');
+    swapText($('headline'), s.headline || 'Ikuya Addons Companion');
     // While a track plays, the line above the title says so and the line
     // under it is not needed.
     var playing = !!s.flowing;
@@ -1390,9 +1390,9 @@
         line = u.restartNote || '';
         break;
       // The reason is on the companion's row, not repeated here.
-      case 'failed': lead = hasVersion ? 'The update did not finish' : 'WoWify could not check for updates'; break;
+      case 'failed': lead = hasVersion ? 'The update did not finish' : 'Ikuya Addons Companion could not check for updates'; break;
       case 'notWritable':
-        lead = 'WoWify cannot change its own folder, so it cannot update itself.';
+        lead = 'Ikuya Addons Companion cannot change its own folder, so it cannot update itself.';
         line = 'Download the new version from the release page.';
         break;
       default: lead = '';

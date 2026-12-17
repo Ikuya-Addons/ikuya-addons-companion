@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/wowify/wowify/companion/internal/addon"
+	"github.com/wowify/wowify/companion/internal/brand"
 )
 
 // The Full Player is the optional second addon, folder WoWify_FullPlayer. Its
@@ -12,7 +13,7 @@ import (
 // player's click (see partjobs.go).
 
 const (
-	hintFullDev          = "Development install. WoWify will not change the Full Player"
+	hintFullDev          = "Development install. " + brand.Name + " will not change the Full Player"
 	hintFullNoAsset      = "This release has no Full Player yet"
 	hintFullFetch        = "The Full Player could not be downloaded. See the log for the reason"
 	hintFullFailed       = "The Full Player could not be installed. See the log for the reason"
