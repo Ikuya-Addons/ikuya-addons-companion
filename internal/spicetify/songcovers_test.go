@@ -1259,6 +1259,7 @@ func TestALikedSongShiftingTheListMovesTheRevisionAndAsksForNothingNew(t *testin
 	r.library(nil, rows)
 	r.open(0)
 	oldRev := r.rev()
+	r.waitPage(40)
 	first := r.settle(r.songReq(0, 0), never)
 	if first.Rows[0].Key != songKey(0) {
 		t.Fatalf("first row %q", first.Rows[0].Key)
@@ -1307,6 +1308,7 @@ func TestAListWhoseTotalStaysIsKeptAcrossARead(t *testing.T) {
 	r.library(nil, rows)
 	r.open(0)
 	oldRev := r.rev()
+	r.waitPage(40)
 	r.clk.Advance(pageTTL + time.Second)
 	reads := r.pageAsks()
 	r.src.SongCovers(r.songReq(0, 40), never)
@@ -1315,4 +1317,16 @@ func TestAListWhoseTotalStaysIsKeptAcrossARead(t *testing.T) {
 	if r.rev() != oldRev {
 		t.Fatalf("the revision moved from %d to %d with the list unchanged", oldRev, r.rev())
 	}
+}
+
+// waitPage waits until the page of list L0 at offset is kept, so that a read
+// still under way cannot land after a clock jump.
+func (r *songRig) waitPage(offset int) {
+	r.t.Helper()
+	waitUntil(r.t, func() bool {
+		r.src.mu.Lock()
+		defer r.src.mu.Unlock()
+		_, ok := r.src.lib.pages[pageKey{"spotify:playlist:L0", offset}]
+		return ok
+	}, "the page")
 }
