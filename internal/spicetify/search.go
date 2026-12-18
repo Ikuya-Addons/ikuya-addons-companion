@@ -61,9 +61,11 @@ type resultSet struct {
 	cells    []resultCell   // parallel to items
 	byKey    map[string]int // picture identity to the first row that has it
 	asked    bool           // the game asked for this set's covers
-	fetching int            // covers under way
-	cgen     uint64         // goes up whenever a cell changes
-	sheets   []builtSheet   // most recent first
+	wantFrom int            // the rows [wantFrom, wantTo) are fetched before the others
+	wantTo   int
+	fetching int          // covers under way
+	cgen     uint64       // goes up whenever a cell changes
+	sheets   []builtSheet // most recent first
 
 	// began and bumped are when the command that made the set arrived and how
 	// long making the set (the revision bump) took; zero unless timing is on.
@@ -536,8 +538,26 @@ func (s *Source) searchSheetFor(set *resultSet, idx int) (sheet []byte, pending 
 // set has at most a few dozen small pictures.
 var searchCoverWorkers = art.SheetCells
 
+// fetchOrder is the order in which a set's covers are fetched: the rows a
+// pictures request asked for (wantFrom to wantTo) first, then every other row
+// in order. A set no request has named starts at its first row.
+func (set *resultSet) fetchOrder() []int {
+	lo, hi := min(set.wantFrom, len(set.items)), min(set.wantTo, len(set.items))
+	order := make([]int, 0, len(set.items))
+	for i := lo; i < hi; i++ {
+		order = append(order, i)
+	}
+	for i := range set.items {
+		if i < lo || i >= hi {
+			order = append(order, i)
+		}
+	}
+	return order
+}
+
 // startSearchCovers starts fetching the set's covers, up to searchCoverWorkers
-// at once, the rows of the first block first. A cover held under the same
+// at once, the rows a request asked for first, then the rows of the first block
+// on. A cover held under the same
 // identity (by the library, a song or another result) is taken from there,
 // read only. A cell left empty by a failure is tried again once coverRetry has
 // passed. A set that is no longer held fetches nothing more. Callers hold mu.
@@ -546,9 +566,11 @@ func (s *Source) startSearchCovers(sess *session, set *resultSet) {
 		return
 	}
 	now := s.now()
+	order := set.fetchOrder()
 	for set.fetching < searchCoverWorkers {
 		idx := -1
-		for i, it := range set.items {
+		for _, i := range order {
+			it := set.items[i]
 			if set.cells[i].retryable(now) {
 				set.cells[i] = resultCell{}
 				set.cgen++

@@ -2,6 +2,7 @@ package spicetify
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -269,5 +270,114 @@ func TestRowCoversAnswerAtMostThirtyRows(t *testing.T) {
 	a = r.src.RowCovers(r.libraryRowReq(30), func(string) bool { return true })
 	if len(a.Rows) != 10 {
 		t.Fatalf("%d rows from 30", len(a.Rows))
+	}
+}
+
+// recordAsks makes the rig note the addresses of cover asks in order.
+func (r *songRig) recordAsks() func() []string {
+	var mu sync.Mutex
+	var order []string
+	inner := r.fb.reply
+	r.fb.reply = func(name string, arg any) (Reply, error) {
+		if m, ok := arg.(map[string]any); ok && name == "cover" {
+			mu.Lock()
+			order = append(order, fmt.Sprint(m["uri"]))
+			mu.Unlock()
+		}
+		return inner(name, arg)
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), order...)
+	}
+}
+
+func indexOf(list []string, v string) int {
+	for i, x := range list {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestRowCoversSearchAskAtALaterOffsetStartsThatRangeFirst(t *testing.T) {
+	old := searchCoverWorkers
+	searchCoverWorkers = 1
+	t.Cleanup(func() { searchCoverWorkers = old })
+	r := newSongRig(t)
+	order := r.recordAsks()
+	r.hold()
+	rev := r.startSearch(songKey(1), songKey(2), songKey(3), songKey(4), songKey(5), songKey(6))
+	r.waitAsks(1) // row 0 is under way, the only worker is busy
+	a := r.src.RowCovers(searchCoversReq(rev, 4), never)
+	if a.Pending != 2 {
+		t.Fatalf("%+v", a)
+	}
+	r.release()
+	r.settleRows(searchCoversReq(rev, 4), never)
+	r.waitAsks(6) // the rest of the set follows
+	got := order()
+	row := func(n int) int { return indexOf(got, "spotify:playlist:"+sid(50+n)) }
+	if len(got) != 6 || row(0) != 0 {
+		t.Fatalf("order %v", got)
+	}
+	if row(4) > row(1) || row(5) > row(1) {
+		t.Fatalf("rows 4 and 5 were asked for but started after row 1: %v", got)
+	}
+}
+
+func TestRowCoversLibraryAskAtALaterOffsetStartsThatRangeFirst(t *testing.T) {
+	old := coverWorkers
+	coverWorkers = 1
+	t.Cleanup(func() { coverWorkers = old })
+	r := newSongRig(t)
+	order := r.recordAsks()
+	r.libraryRows(songKey(1), songKey(2), songKey(3), songKey(4), songKey(5), songKey(6))
+	r.hold()
+	a := r.src.RowCovers(r.libraryRowReq(4), never)
+	if a.Pending != 2 {
+		t.Fatalf("%+v", a)
+	}
+	r.waitAsks(1)
+	if got := order(); got[0] != "spotify:playlist:L4" {
+		t.Fatalf("the first fetch was %v, not the asked row", got)
+	}
+	r.release()
+	r.settleRows(r.libraryRowReq(4), never)
+	if got := order(); indexOf(got, "spotify:playlist:L5") > 1 {
+		t.Fatalf("order %v", got)
+	}
+}
+
+func TestRowCoversAskWhileAFetchIsUnderWayStartsNoSecond(t *testing.T) {
+	r := newSongRig(t)
+	r.hold()
+	rev := r.startSearch(songKey(1), songKey(2))
+	r.waitAsks(2)
+	for range 3 {
+		if a := r.src.RowCovers(searchCoversReq(rev, 0), never); a.Pending != 2 {
+			t.Fatalf("%+v", a)
+		}
+	}
+	r.libraryRows(songKey(1))
+	for range 3 {
+		r.src.RowCovers(r.libraryRowReq(0), never)
+	}
+	r.release()
+	r.settleRows(searchCoversReq(rev, 0), never)
+	r.settleRows(r.libraryRowReq(0), never)
+	if n := r.coverAsks(); n != 2 {
+		t.Fatalf("%d asks for two pictures", n)
+	}
+}
+
+func TestRowCoversSearchStaleRevisionAgainstARealSet(t *testing.T) {
+	r := newSongRig(t)
+	rev := r.startSearch(songKey(1))
+	a := r.src.RowCovers(searchCoversReq(rev%255+1, 0), never)
+	if a.Status != protocol.ListStale || a.Rev != rev || len(a.Rows) != 0 {
+		t.Fatalf("%+v", a)
 	}
 }

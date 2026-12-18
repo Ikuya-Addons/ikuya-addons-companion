@@ -155,6 +155,9 @@ type coverAsk struct {
 	rev    byte
 	offset int
 	count  int
+	// rowsFirst says the ask was for rows' pictures, which are fetched in the
+	// asked order, not for sheets, which are fetched from their first row.
+	rowsFirst bool
 }
 
 // storeCover records the result for uri, evicting the oldest address when the
@@ -329,6 +332,15 @@ func (s *Source) nextWanted() string {
 	now := s.now()
 	items := s.lib.items
 	if a := s.covers.asked; a.has && s.lib.rev == a.rev && a.offset <= len(items) {
+		if a.rowsFirst {
+			// A row-pictures ask names rows, not sheets: they come before the
+			// others of their blocks.
+			for _, it := range items[a.offset:min(len(items), a.offset+a.count)] {
+				if it.art && s.wantsCover(it.uri, it.ck, now) {
+					return it.uri
+				}
+			}
+		}
 		// A sheet holds a whole block, so the blocks the range touches come first,
 		// each from its first row.
 		first := a.offset / art.SheetCells * art.SheetCells

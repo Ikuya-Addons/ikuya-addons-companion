@@ -40,7 +40,8 @@ type rowOwn struct {
 // rather than by sheet: for each library row (ListCovers) or row of the
 // current result set (ListSearchCovers) from req.Offset on, at most
 // protocol.MaxCoverRows, it names the picture's identity and, unless held says
-// the art store has it already, the prepared cell. A row that has no picture,
+// the art store has it already or will place no picture of it (its room is
+// used up), the prepared cell. A row that has no picture,
 // or whose picture failed lately, is answered empty and is not pending; a
 // picture that is not known yet is fetched, once however many rows and songs
 // want it, and counts in Pending, and the game asks again while any is
@@ -87,9 +88,11 @@ func (s *Source) RowCovers(req protocol.ListRequest, held func(string) bool) pro
 	switch {
 	case !fetch:
 	case plan.set != nil:
+		plan.set.wantFrom = int(req.Offset)
+		plan.set.wantTo = int(req.Offset) + len(plan.out.Rows)
 		s.startSearchCovers(s.sess, plan.set)
 	default:
-		s.covers.asked = coverAsk{has: true, rev: req.Rev, offset: int(req.Offset), count: len(plan.out.Rows)}
+		s.covers.asked = coverAsk{has: true, rev: req.Rev, offset: int(req.Offset), count: len(plan.out.Rows), rowsFirst: true}
 		s.startCoverFetches()
 	}
 	return plan.out
