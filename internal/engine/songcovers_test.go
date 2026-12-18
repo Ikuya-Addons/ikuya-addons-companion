@@ -23,14 +23,15 @@ type registration struct {
 // open sheet that mimic art.Store's contract. Cells are placed 0, 1, 2 ... of
 // a new file when the sheet fills or is flushed.
 type songTable struct {
-	cells      map[string]art.CellRef
-	open       []string
-	refuse     map[string]bool // keys the store refuses for good
-	queueCalls map[string]int
-	flushes    int
-	registered []registration
-	nextFile   byte
-	failWrites int // the next sheet writes that fail, leaving the sheet open
+	cells         map[string]art.CellRef
+	open          []string
+	refuse        map[string]bool // keys the store refuses for good
+	queueCalls    map[string]int
+	rowQueueCalls int // QueueRowCell calls, see rowcovers_test.go
+	flushes       int
+	registered    []registration
+	nextFile      byte
+	failWrites    int // the next sheet writes that fail, leaving the sheet open
 }
 
 func (t *songTable) init() {

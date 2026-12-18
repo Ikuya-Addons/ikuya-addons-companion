@@ -69,6 +69,10 @@ const (
 	// request stays pending and is looked at again every tick, so nothing
 	// sleeps; the answer is still written inside LateAnswer.
 	ListWait = 300 * time.Millisecond
+	// RowSheetWait is how long a picture of a library or search row may wait in
+	// the open sheet for others still being fetched before the sheet is written
+	// without them. A starting value, to be measured in game.
+	RowSheetWait = 400 * time.Millisecond
 )
 
 // Phase is where the engine is in its lifecycle.
@@ -130,6 +134,12 @@ type Covers interface {
 	Refuses(key string) bool
 	Lookup(key string) (art.CellRef, bool)
 	QueueCell(key string, cell []byte) art.CellState
+	// QueueRowCell is QueueCell for the picture of a library or search row,
+	// and RefusesRow is Refuses for one; OpenCells is how many pictures wait in
+	// the open sheet.
+	QueueRowCell(key string, cell []byte) art.CellState
+	RefusesRow(key string) bool
+	OpenCells() int
 	FlushOpenSheet() bool
 	// SheetStuck is true while a full open sheet waits on a failed write: a
 	// refusal then is not final.
@@ -229,6 +239,9 @@ type Engine struct {
 	// whole "already answered" memory. Anything <= highest is ignored.
 	highest uint32
 	pending *pendingRequest
+	// openedAt is when the store's open sheet first held a picture, zero while
+	// none does; see RowSheetWait.
+	openedAt time.Time
 
 	// commands
 	lastCmdAt time.Time

@@ -172,6 +172,11 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	l := protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: req.Item, Offset: req.Offset}
 	switch {
 	case e.player == nil:
+	case isRowPlacesRequest(req):
+		var hold bool
+		if l, hold = e.rowCoversList(req, now); hold {
+			return // pictures still being fetched or waiting for their sheet: see rowCoversList
+		}
 	case req.Kind == protocol.ListCovers || req.Kind == protocol.ListSearchCovers:
 		l = e.coversList(req)
 		if l.Status == protocol.ListOK && l.Total > 0 && now.Sub(p.first) < ListWait {
@@ -187,10 +192,14 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		if waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
 			return // the page may arrive within a tick or two: ask again then
 		}
-		if l.Status == protocol.ListOK && l.CoversPending > 0 && now.Sub(p.first) < ListWait {
-			return // so may the rows' covers, when the game asked for them with the rows
+		// A game that draws row pictures from places asks for them apart and
+		// says so with the flag: its rows carry no art and spend no file.
+		if !isNoRowArtRequest(req) {
+			if l.Status == protocol.ListOK && l.CoversPending > 0 && now.Sub(p.first) < ListWait {
+				return // so may the rows' covers, when the game asked for them with the rows
+			}
+			e.placeIndexCovers(&l)
 		}
-		e.placeIndexCovers(&l)
 	}
 	body := protocol.EncodeList(l)
 	var t0 time.Time
@@ -300,7 +309,8 @@ func waitsForPage(kind byte) bool {
 
 // placeIndexCovers gives each index row the pool file of its prepared cover,
 // under the same condition a covers request uses; a row with no cover, or with
-// covers off for this game load, keeps 0.
+// covers off for this game load, keeps 0. It is for a game that does not ask
+// for row pictures by place: see rowCoversList.
 func (e *Engine) placeIndexCovers(l *protocol.List) {
 	if e.covers == nil || (l.Kind != protocol.ListIndex && l.Kind != protocol.ListSearch) {
 		return
@@ -357,7 +367,7 @@ func (e *Engine) placeAll(pictures [][]byte, forWord string) []byte {
 }
 
 // coversList asks the player for a run of row covers and gives each its pool
-// file. Without a cover store (or when the game cannot see the pool, which
+// file, for a game that does not ask by place (see rowCoversList). Without a cover store (or when the game cannot see the pool, which
 // Place answers with 0) every byte is 0, and the pending count is still sent.
 func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	a := e.player.Covers(req)
@@ -408,50 +418,83 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 	l.SongCovers = make([]protocol.SongCover, len(rows))
 	total := int(a.Pending)
 	if e.covers != nil {
-		var waiting []int
-		stuck := false
-		for i, row := range rows {
-			if row.Key == "" {
-				continue
-			}
-			if ref, ok := e.covers.Lookup(row.Key); ok {
-				l.SongCovers[i] = songCover(ref)
-				continue
-			}
-			switch {
-			case len(row.Cell) > 0:
-				switch e.covers.QueueCell(row.Key, row.Cell) {
-				case art.CellPlaced:
-					ref, _ := e.covers.Lookup(row.Key)
-					l.SongCovers[i] = songCover(ref)
-				case art.CellQueued:
-					waiting = append(waiting, i)
-				default:
-					if e.covers.NeedsReload() {
-						total++ // not final: the game has to reload first
-					} else if e.covers.SheetStuck() {
-						total++ // not final: the full sheet is waiting on a write
-						stuck = true
-					}
-				}
-			case e.covers.Held(row.Key):
-				waiting = append(waiting, i) // another list queued it
-			}
-		}
-		waiting = e.settleSongRows(l.SongCovers, rows, waiting)
+		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.covers.QueueCell)
+		total += extra
+		waiting = e.settleCovers(l.SongCovers, rows, waiting)
 		if (len(waiting) > 0 || stuck) && a.Pending == 0 && (p == nil || !p.flushed) {
 			if p != nil {
 				p.flushed = true
 			}
-			if e.d.Timing != nil {
-				t0 := time.Now()
-				written := e.covers.FlushOpenSheet()
-				e.d.Timing.Begin("sheet").Word("for", "songs").Word("stage", "write").Int("cells", int64(len(waiting))).
-					Ms("writeMs", time.Since(t0)).Int("bytes", int64(art.SheetBytes)).Bool("placed", written).End()
-			} else {
-				e.covers.FlushOpenSheet()
+			e.flushOpenSheet("songs", len(waiting))
+			waiting = e.settleCovers(l.SongCovers, rows, waiting)
+		}
+		total += len(waiting)
+		e.noteOpenSheet(now)
+	}
+	l.Total = protocol.ClampU16(total)
+	return l, total > 0 && patient
+}
+
+// isRowPlacesRequest reports whether req asks for the place (file and cell) of
+// each row's picture. The flag is only read on the two covers kinds: on other
+// kinds the item means something else.
+func isRowPlacesRequest(req protocol.ListRequest) bool {
+	return (req.Kind == protocol.ListCovers || req.Kind == protocol.ListSearchCovers) && req.Item == protocol.RowPlaces
+}
+
+// isNoRowArtRequest reports whether req asks for rows without art: the game
+// draws their pictures from the places of a row-pictures request. As above, the
+// item of a request of any other kind (a row number, for one) is not the flag.
+func isNoRowArtRequest(req protocol.ListRequest) bool {
+	return (req.Kind == protocol.ListIndex || req.Kind == protocol.ListSearch) && req.Item == protocol.NoRowArt
+}
+
+// rowCoversList asks the player for the picture of each library or search row
+// of a run and gives each the file and cell the picture has in the store, the
+// way songCoversList does for songs: one open sheet is shared, a picture the
+// store holds already costs nothing, and the rows are answered by identity.
+// The answer echoes the form (Item RowPlaces) in every status. The open sheet
+// is written, once per request, when rows of the answer wait in it and either
+// nothing more is being fetched for the run or its oldest picture has waited
+// RowSheetWait; a picture still being fetched is answered "no file" and asked
+// again, and goes into the next sheet. Total is what the answer is still
+// waiting for, and hold is true while Total is above 0 and ListWait has not
+// passed since the request was first seen. A call with no pending request (a
+// test) flushes on every call.
+func (e *Engine) rowCoversList(req protocol.ListRequest, now time.Time) (l protocol.List, hold bool) {
+	l = protocol.List{Kind: req.Kind, Status: protocol.ListNone, Item: protocol.RowPlaces, Offset: req.Offset}
+	held := func(string) bool { return false }
+	if e.covers != nil {
+		// A picture the store will refuse is answered like one it holds: the
+		// row gets none, and the source does not fetch bytes nobody can place.
+		held = func(key string) bool { return e.covers.Held(key) || e.covers.RefusesRow(key) }
+	}
+	a := media.AskRowCovers(e.player, req, held)
+	l.Status, l.Rev, l.Offset = a.Status, a.Rev, a.Offset
+	if a.Status != protocol.ListOK {
+		return l, false
+	}
+	p := e.pending
+	if p == nil || p.list == nil || *p.list != req {
+		p = nil
+	}
+	patient := p != nil && now.Sub(p.first) < ListWait
+	rows := a.Rows[:min(len(a.Rows), protocol.MaxCoverRows)]
+	l.SongCovers = make([]protocol.SongCover, len(rows))
+	total := int(a.Pending)
+	if e.covers != nil {
+		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.covers.QueueRowCell)
+		total += extra
+		waiting = e.settleCovers(l.SongCovers, rows, waiting)
+		e.noteOpenSheet(now)
+		waited := !e.openedAt.IsZero() && now.Sub(e.openedAt) >= RowSheetWait
+		if (len(waiting) > 0 || stuck) && (a.Pending == 0 || waited) && (p == nil || !p.flushed) {
+			if p != nil {
+				p.flushed = true
 			}
-			waiting = e.settleSongRows(l.SongCovers, rows, waiting)
+			e.flushOpenSheet(listForWord(req.Kind), len(waiting))
+			waiting = e.settleCovers(l.SongCovers, rows, waiting)
+			e.noteOpenSheet(now)
 		}
 		total += len(waiting)
 	}
@@ -459,10 +502,72 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 	return l, total > 0 && patient
 }
 
-// settleSongRows fills in the rows of out whose picture has a place by now and
+// placeCovers gives each row of out the place of its picture where the store
+// has one, and queues the pictures it has bytes for with queue. It returns the
+// rows that wait in the open sheet, how many rows are not final for another
+// reason (the game must reload first, or a full sheet waits on a write), and
+// whether a full sheet waits on a write. A row without an identity, or that the
+// store refuses for good, gets no picture and is not pending.
+func (e *Engine) placeCovers(out []protocol.SongCover, rows []protocol.SongPicture, queue func(key string, cell []byte) art.CellState) (waiting []int, extra int, stuck bool) {
+	for i, row := range rows {
+		if row.Key == "" {
+			continue
+		}
+		if ref, ok := e.covers.Lookup(row.Key); ok {
+			out[i] = songCover(ref)
+			continue
+		}
+		switch {
+		case len(row.Cell) > 0:
+			switch queue(row.Key, row.Cell) {
+			case art.CellPlaced:
+				ref, _ := e.covers.Lookup(row.Key)
+				out[i] = songCover(ref)
+			case art.CellQueued:
+				waiting = append(waiting, i)
+			default:
+				if e.covers.NeedsReload() {
+					extra++ // not final: the game has to reload first
+				} else if e.covers.SheetStuck() {
+					extra++ // not final: the full sheet is waiting on a write
+					stuck = true
+				}
+			}
+		case e.covers.Held(row.Key):
+			waiting = append(waiting, i) // another list queued it
+		}
+	}
+	return waiting, extra, stuck
+}
+
+// flushOpenSheet writes the open sheet, part full, and records the write for
+// the timing aid; cells is how many rows of the answer wait in it.
+func (e *Engine) flushOpenSheet(forWord string, cells int) {
+	if e.d.Timing == nil {
+		e.covers.FlushOpenSheet()
+		return
+	}
+	t0 := time.Now()
+	written := e.covers.FlushOpenSheet()
+	e.d.Timing.Begin("sheet").Word("for", forWord).Word("stage", "write").Int("cells", int64(cells)).
+		Ms("writeMs", time.Since(t0)).Int("bytes", int64(art.SheetBytes)).Bool("placed", written).End()
+}
+
+// noteOpenSheet keeps openedAt: when the open sheet first held a picture, so
+// that a row-pictures request can tell how long its pictures have waited.
+func (e *Engine) noteOpenSheet(now time.Time) {
+	switch {
+	case e.covers.OpenCells() == 0:
+		e.openedAt = time.Time{}
+	case e.openedAt.IsZero():
+		e.openedAt = now
+	}
+}
+
+// settleCovers fills in the rows of out whose picture has a place by now and
 // returns those still queued. A row neither placed nor queued was refused when
 // the sheet was written: it gets no picture.
-func (e *Engine) settleSongRows(out []protocol.SongCover, rows []protocol.SongPicture, waiting []int) []int {
+func (e *Engine) settleCovers(out []protocol.SongCover, rows []protocol.SongPicture, waiting []int) []int {
 	still := waiting[:0]
 	for _, i := range waiting {
 		if ref, ok := e.covers.Lookup(rows[i].Key); ok {

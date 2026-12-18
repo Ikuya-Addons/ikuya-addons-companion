@@ -133,6 +133,7 @@ func (e *Engine) onHello(w wow.Window, m link.StripMessage, now time.Time) {
 		e.sender = link.NewSender(e.w)
 		e.dedupe = link.Deduper{}
 		e.highest, e.pending, e.cmdWait, e.seekWait = 0, nil, false, false
+		e.openedAt = time.Time{} // the store forgot its open sheet with the old load
 		e.helloSeen = false
 	}
 	// OnHello once per distinct (nonce, token), and again if the same pair is
