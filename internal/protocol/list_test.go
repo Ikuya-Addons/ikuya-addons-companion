@@ -480,3 +480,122 @@ func TestParseListRequestKindRange(t *testing.T) {
 		}
 	}
 }
+
+type rowPlacesGolden struct {
+	RowPlaces struct {
+		Request           goldenListRequest `json:"request"`
+		SearchRequest     goldenListRequest `json:"searchRequest"`
+		IndexRequest      goldenListRequest `json:"indexRequest"`
+		SearchRowsRequest goldenListRequest `json:"searchRowsRequest"`
+		Answer            goldenSongAnswer  `json:"answer"`
+		SearchAnswer      goldenSongAnswer  `json:"searchAnswer"`
+		AnswerNone        goldenSongAnswer  `json:"answerNone"`
+		AnswerStale       goldenSongAnswer  `json:"answerStale"`
+		OldForm           struct {
+			Kind   byte   `json:"kind"`
+			Rev    byte   `json:"rev"`
+			Item   uint16 `json:"item"`
+			Offset uint16 `json:"offset"`
+			Total  uint16 `json:"total"`
+			Rows   []int  `json:"rows"`
+			Bytes  []int  `json:"bytes"`
+		} `json:"oldForm"`
+		TooMany struct {
+			Bytes []int `json:"bytes"`
+		} `json:"tooMany"`
+	} `json:"rowPlaces"`
+}
+
+func loadRowPlacesGolden(t *testing.T) rowPlacesGolden {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g rowPlacesGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.RowPlaces.Answer.Bytes) == 0 {
+		t.Fatal("golden.json has no rowPlaces section")
+	}
+	return g
+}
+
+func TestRowPlacesGoldenRequests(t *testing.T) {
+	if RowPlaces != 1 || NoRowArt != 2 || SearchWithCovers != 1 {
+		t.Fatalf("flags: %d %d %d", RowPlaces, NoRowArt, SearchWithCovers)
+	}
+	g := loadRowPlacesGolden(t).RowPlaces
+	for name, r := range map[string]goldenListRequest{
+		"request": g.Request, "searchRequest": g.SearchRequest,
+		"indexRequest": g.IndexRequest, "searchRowsRequest": g.SearchRowsRequest,
+	} {
+		raw, err := hex.DecodeString(r.Hex)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		slot, req, err := ParseListRequest(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if slot != r.Slot || req != (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset}) {
+			t.Errorf("%s: got slot %d %+v", name, slot, req)
+		}
+	}
+	if g.Request.Item != RowPlaces || g.SearchRequest.Item != RowPlaces ||
+		g.IndexRequest.Item != NoRowArt || g.SearchRowsRequest.Item != NoRowArt {
+		t.Fatal("golden requests do not carry the flags")
+	}
+}
+
+func TestRowPlacesGoldenAnswers(t *testing.T) {
+	g := loadRowPlacesGolden(t).RowPlaces
+	for name, a := range map[string]goldenSongAnswer{
+		"answer": g.Answer, "searchAnswer": g.SearchAnswer,
+		"answerNone": g.AnswerNone, "answerStale": g.AnswerStale,
+	} {
+		if a.Item != RowPlaces {
+			t.Fatalf("%s: golden item %d", name, a.Item)
+		}
+		if got, want := EncodeList(a.list()), toBytes(a.Bytes); !bytes.Equal(got, want) {
+			t.Errorf("%s: got % d\nwant % d", name, got, want)
+		}
+	}
+	if g.Answer.Kind != ListCovers || g.SearchAnswer.Kind != ListSearchCovers {
+		t.Fatalf("golden kinds %d %d", g.Answer.Kind, g.SearchAnswer.Kind)
+	}
+}
+
+func TestEncodeListCoversWithItemZeroIsOneBytePerRow(t *testing.T) {
+	o := loadRowPlacesGolden(t).RowPlaces.OldForm
+	l := List{Kind: o.Kind, Rev: o.Rev, Item: o.Item, Offset: o.Offset, Total: o.Total}
+	for _, f := range o.Rows {
+		l.Covers = append(l.Covers, byte(f))
+	}
+	if got, want := EncodeList(l), toBytes(o.Bytes); !bytes.Equal(got, want) {
+		t.Fatalf("got % d\nwant % d", got, want)
+	}
+	// Any item other than RowPlaces is still the old form.
+	l.Item = 3
+	if got := EncodeList(l); len(got) != 10+len(o.Rows) {
+		t.Fatalf("item %d: got % d", l.Item, got)
+	}
+}
+
+func TestEncodeListRowPlacesSendsAtMostThirtyRows(t *testing.T) {
+	wire := toBytes(loadRowPlacesGolden(t).RowPlaces.TooMany.Bytes)
+	for _, kind := range []byte{ListCovers, ListSearchCovers} {
+		l := List{Kind: kind, Rev: wire[2], Item: RowPlaces}
+		for i := 10; i+1 < len(wire); i += 2 {
+			l.SongCovers = append(l.SongCovers, SongCover{File: wire[i], Cell: wire[i+1]})
+		}
+		if len(l.SongCovers) != MaxCoverRows+1 {
+			t.Fatalf("golden holds %d rows", len(l.SongCovers))
+		}
+		got := EncodeList(l)
+		if got[9] != MaxCoverRows || len(got) != 10+2*MaxCoverRows || !bytes.Equal(got[10:], wire[10:10+2*MaxCoverRows]) {
+			t.Fatalf("kind %d cap: % d", kind, got)
+		}
+	}
+}

@@ -1278,4 +1278,94 @@
    {"name": "kind 11", "bytes": [11, 0, 7, 0, 3, 0, 0, 0, 0, 0], "error": "bad kind"}
   ]
  }
+,
+ "rowPlaces": {
+  "_doc": "MsgList kinds 2 (library) and 6 (search) asked with item 1: the answer echoes item 1 and gives each row its place instead of one file byte. After the usual 10-byte header comes one row of two bytes per asked row: file (0 = none or still being fetched) and cell (0..15 of a 4 x 4 sheet from the top left, 255 = the whole file; 0 whenever file is 0). At most 30 rows; total is the count of asked rows still being fetched; a status other than ok carries none. The same kinds with any other item answer the old form: one file byte per row and item 0. An index or search-rows request (kinds 0 and 4) with item 2 says the game draws pictures from places, and the rows then carry art 0. rejects are bodies DecodeList refuses, with the reason.",
+  "request": {
+   "slot": 305419896,
+   "kind": 2,
+   "rev": 7,
+   "item": 1,
+   "offset": 40,
+   "hex": "12345678020700010028"
+  },
+  "searchRequest": {
+   "slot": 305419896,
+   "kind": 6,
+   "rev": 7,
+   "item": 1,
+   "offset": 40,
+   "hex": "12345678060700010028"
+  },
+  "indexRequest": {
+   "slot": 305419896,
+   "kind": 0,
+   "rev": 7,
+   "item": 2,
+   "offset": 0,
+   "hex": "12345678000700020000"
+  },
+  "searchRowsRequest": {
+   "slot": 305419896,
+   "kind": 4,
+   "rev": 7,
+   "item": 2,
+   "offset": 0,
+   "hex": "12345678040700020000"
+  },
+  "answer": {
+   "kind": 2,
+   "rev": 3,
+   "item": 1,
+   "offset": 40,
+   "total": 2,
+   "rows": [[5, 0], [17, 15], [9, 255]],
+   "bytes": [2, 0, 3, 0, 1, 0, 40, 0, 2, 3, 5, 0, 17, 15, 9, 255]
+  },
+  "searchAnswer": {
+   "kind": 6,
+   "rev": 3,
+   "item": 1,
+   "offset": 40,
+   "total": 2,
+   "rows": [[5, 0], [17, 15], [9, 255]],
+   "bytes": [6, 0, 3, 0, 1, 0, 40, 0, 2, 3, 5, 0, 17, 15, 9, 255]
+  },
+  "answerNone": {
+   "kind": 2,
+   "rev": 3,
+   "item": 1,
+   "offset": 40,
+   "total": 0,
+   "rows": [[0, 0]],
+   "bytes": [2, 0, 3, 0, 1, 0, 40, 0, 0, 1, 0, 0]
+  },
+  "answerStale": {
+   "kind": 2,
+   "status": 2,
+   "rev": 4,
+   "item": 1,
+   "offset": 40,
+   "total": 0,
+   "bytes": [2, 2, 4, 0, 1, 0, 40, 0, 0, 0]
+  },
+  "oldForm": {
+   "_doc": "Item 0 stays the old form: one file byte per row, the cell implied by the row.",
+   "kind": 2,
+   "rev": 3,
+   "item": 0,
+   "offset": 40,
+   "total": 2,
+   "rows": [5, 0, 17],
+   "bytes": [2, 0, 3, 0, 0, 0, 40, 0, 2, 3, 5, 0, 17]
+  },
+  "tooMany": {
+   "_doc": "31 rows on the wire: DecodeList refuses it; EncodeList given 31 rows sends the first 30.",
+   "bytes": [2, 0, 3, 0, 1, 0, 0, 0, 0, 31, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9, 0, 10, 0, 11, 0, 12, 0, 13, 0, 14, 0, 15, 0, 16, 0, 17, 0, 18, 0, 19, 0, 20, 0, 21, 0, 22, 0, 23, 0, 24, 0, 25, 0, 26, 0, 27, 0, 28, 0, 29, 0, 30, 0, 31, 0]
+  },
+  "rejects": [
+   {"name": "cell 16", "bytes": [2, 0, 3, 0, 1, 0, 0, 0, 0, 1, 4, 16], "error": "bad cell"},
+   {"name": "cell 3 with file 0", "bytes": [2, 0, 3, 0, 1, 0, 0, 0, 0, 1, 0, 3], "error": "bad cell"}
+ ]
+ }
 }

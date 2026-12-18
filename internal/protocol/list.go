@@ -50,6 +50,18 @@ const (
 	// wants the rows' covers with them: the answer then names the cover files
 	// that are ready, and no separate covers request is needed for those.
 	SearchWithCovers uint16 = 1
+
+	// RowPlaces, as the item of a ListCovers or ListSearchCovers request, asks
+	// for each row's place: the answer echoes item RowPlaces and gives two
+	// bytes per row, file then cell, like ListSongCovers. A companion that
+	// does not know it ignores the item of these kinds and answers one file
+	// byte per row with item 0, so an echo of 0 tells the game it is the old
+	// form.
+	RowPlaces uint16 = 1
+	// NoRowArt, as the item of a ListIndex or ListSearch request, says the game
+	// draws the rows' pictures from their places: the rows then carry Art 0. A
+	// companion that does not know it ignores the item and sends Art as before.
+	NoRowArt uint16 = 2
 )
 
 // List statuses.
@@ -192,8 +204,9 @@ type List struct {
 	// IndexKeys is the identity of each index row's cover, parallel to
 	// IndexCovers, "" for none. It is never encoded.
 	IndexKeys []string
-	// SongCovers is the file and cell of each song row, when Kind is
-	// ListSongCovers or ListSearchSongCovers.
+	// SongCovers is the file and cell of each row, when Kind is ListSongCovers
+	// or ListSearchSongCovers, or ListCovers or ListSearchCovers with Item
+	// RowPlaces.
 	SongCovers []SongCover
 }
 
@@ -217,7 +230,8 @@ func ClampU16(n int) uint16 {
 }
 
 // EncodeList serializes a MsgList body: kind, status, rev, item u16, offset
-// u16, total u16, count, then the rows (one byte each for covers). Rows beyond
+// u16, total u16, count, then the rows (one byte each for covers, two for
+// covers with Item RowPlaces). Rows beyond
 // MaxListRows (MaxCoverRows for covers) are dropped;
 // a status other than ListOK sends no rows.
 func EncodeList(l List) []byte {
@@ -236,7 +250,11 @@ func EncodeList(l List) []byte {
 		case ListIndex, ListSearch:
 			index = l.Index[:min(len(l.Index), MaxListRows)]
 		case ListCovers, ListSearchCovers:
-			covers = l.Covers[:min(len(l.Covers), MaxCoverRows)]
+			if l.Item == RowPlaces {
+				songCovers = l.SongCovers[:min(len(l.SongCovers), MaxCoverRows)]
+			} else {
+				covers = l.Covers[:min(len(l.Covers), MaxCoverRows)]
+			}
 		case ListSongCovers, ListSearchSongCovers:
 			songCovers = l.SongCovers[:min(len(l.SongCovers), MaxSongCoverRows)]
 		default: // ListTracks, ListSearchTracks
