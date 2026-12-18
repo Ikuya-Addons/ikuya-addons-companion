@@ -1,8 +1,12 @@
 name: CI
 
+# The checks run before every release (the Release workflow calls this one and
+# publishes nothing unless it passes), on pull requests, and by hand from the
+# Actions tab. They do not run on every push.
 on:
-  push:
   pull_request:
+  workflow_dispatch:
+  workflow_call:
 
 jobs:
   go:

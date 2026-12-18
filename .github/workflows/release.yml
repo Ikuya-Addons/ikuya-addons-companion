@@ -26,7 +26,14 @@ env:
   ADDON_REPO: Ikuya-Addons/WoWify
 
 jobs:
+  # Every check of the CI workflow, before anything is built.
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: checks
     # Windows runner: the Go tests need Windows, and 7z is preinstalled.
     runs-on: windows-latest
     defaults:
@@ -69,15 +76,6 @@ jobs:
             throw 'COMPANION_SIGNING_KEY is not the key releases are signed with.'
           }
           "SIGNING_PUBLIC_KEY=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Vet and test
-        run: |
-          go vet ./...
-          if ($LASTEXITCODE -ne 0) { throw 'go vet failed' }
-          go test ./...
-          if ($LASTEXITCODE -ne 0) { throw 'go test failed' }
-          node --test "spicetify/*.test.js"
-          if ($LASTEXITCODE -ne 0) { throw 'the script tests failed' }
 
       - name: Build the companion
         env:
