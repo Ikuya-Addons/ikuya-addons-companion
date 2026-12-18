@@ -75,12 +75,15 @@ const (
 	// HoldPage is how long a request that may be held waits for a page of a
 	// list, a search, a song's id or its lyrics still loading, or for the covers
 	// asked with a page of rows (an older game), before it is answered as it
-	// stands. The hold ends on the first tick at or after HoldPage, and a
-	// tick is CaptureInterval apart while linked. Worst case: capture lag 0.07 s,
-	// the hold 0.25 s, up to one tick 0.05 s and the write 0.02 s make 0.39 s,
-	// inside the game's 0.5 s pause with 0.11 s to spare. The covers requests
-	// keep ListWait.
-	HoldPage = 250 * time.Millisecond
+	// stands. The hold ends on the first tick at or after HoldPage, and a tick
+	// is CaptureInterval apart while linked. Worst case: capture lag 0.07 s, the
+	// hold 0.30 s, up to one tick 0.05 s and the write 0.02 s make 0.44 s,
+	// inside the game's 0.5 s pause with 0.06 s to spare. It is not shorter
+	// because pages commonly arrive 0.24 to 0.32 s after the ask, and a page
+	// that arrives just after a shorter hold costs the game a second round
+	// trip. This is the wait the previous release had, so the margin is the
+	// old one. The covers requests keep ListWait.
+	HoldPage = 300 * time.Millisecond
 	// ListWait is how long a request for a page of songs is held, unanswered,
 	// while the page is still being fetched, before "loading" is sent. The
 	// request stays pending and is looked at again every tick, so nothing

@@ -102,14 +102,25 @@ func TestUnflaggedRowsCoversHoldEndsAtHoldPage(t *testing.T) {
 	}
 }
 
-// The longest answer the game still reads on its long pause: it is shown, the
-// companion captures it up to one tick plus the capture itself later, holds
-// it, and writes it. The sum must stay inside LateAnswer, which is inside the
-// game's pause.
+// The longest wait of a request that keeps the long pause must end inside the
+// game's 0.5 s pause with a margin, and inside the time after which the
+// companion counts an answer late. Two figures are not defined in the code and
+// are named here: how long after the game shows a request the companion first
+// captures it, and how long writing the answer takes.
 func TestHoldPageIsInsideTheLongPause(t *testing.T) {
-	const captureLag, write = 60 * time.Millisecond, 20 * time.Millisecond
-	if got := HoldPage + CaptureInterval + captureLag + write; got > LateAnswer {
-		t.Fatalf("hold %v + tick %v + capture %v + write %v = %v exceeds %v", HoldPage, CaptureInterval, captureLag, write, got, LateAnswer)
+	const (
+		pause      = 500 * time.Millisecond
+		margin     = 50 * time.Millisecond
+		captureLag = 70 * time.Millisecond
+		write      = 20 * time.Millisecond
+	)
+	// From the moment the game showed the request.
+	if got := captureLag + HoldPage + CaptureInterval + write; got > pause-margin {
+		t.Fatalf("lag %v + hold %v + tick %v + write %v = %v exceeds %v", captureLag, HoldPage, CaptureInterval, write, got, pause-margin)
+	}
+	// From the first capture, which is what the late check measures.
+	if got := HoldPage + CaptureInterval + write; got > LateAnswer {
+		t.Fatalf("hold %v + tick %v + write %v = %v exceeds %v", HoldPage, CaptureInterval, write, got, LateAnswer)
 	}
 	r := newRig(t)
 	r.player.list = loadingPage(protocol.ListSearchTracks)
@@ -122,6 +133,9 @@ func TestHoldPageIsInsideTheLongPause(t *testing.T) {
 		if r.now.Sub(start) > HoldPage+CaptureInterval {
 			t.Fatalf("still unanswered %v after the request", r.now.Sub(start))
 		}
+	}
+	if got := r.now.Sub(start); got < HoldPage {
+		t.Fatalf("answered %v after the request, before the hold of %v ran out", got, HoldPage)
 	}
 }
 
@@ -186,8 +200,7 @@ func TestNoHoldStateRequestLateForgets(t *testing.T) {
 }
 
 // A covers request never gets the short holds: flagged or not, it waits for
-// its pictures exactly as long as its unflagged twin, which is ListWait and not
-// HoldPage.
+// its pictures exactly as long as its unflagged twin, which is ListWait.
 func TestCoversRequestsKeepTheirHold(t *testing.T) {
 	cases := []struct {
 		name string
@@ -220,15 +233,15 @@ func TestCoversRequestsKeepTheirHold(t *testing.T) {
 				if r.written(1) {
 					t.Fatal("answered at once")
 				}
-				r.advance(HoldPage)
+				r.advance(ListWait - time.Millisecond)
 				r.e.Tick()
 				if r.written(1) {
-					t.Fatal("the hold ended at the page hold")
+					t.Fatal("released before its wait ran out")
 				}
-				r.advance(ListWait - HoldPage)
+				r.advance(time.Millisecond)
 				r.e.Tick()
 				if !r.written(1) {
-					t.Fatal("the hold did not end after its own wait")
+					t.Fatal("not released when its wait ran out")
 				}
 			})
 		}
