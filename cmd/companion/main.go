@@ -147,7 +147,7 @@ func run() int {
 			logger("main: timing: %v; no timing file", terr)
 			tm = nil
 		}
-		defer tm.Close()
+		defer func() { _ = tm.Close() }()
 	}
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim

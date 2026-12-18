@@ -157,7 +157,7 @@ func TestConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	cover := 0
-	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(buf.String(), "\n"), "\n") {
 		if strings.Contains(line, " cover ") {
 			cover++
 			if !regexp.MustCompile(`^1 cover src=page g=\d+ i=\d+$`).MatchString(line) {

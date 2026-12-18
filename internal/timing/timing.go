@@ -244,7 +244,7 @@ type tickWindow struct {
 	sumTotal  time.Duration
 	maxTotal  time.Duration
 	slowPart  int // 0 scan, 1 cover, 2 serve, of the slowest tick
-	slowMs    time.Duration
+	slowest   time.Duration
 	periods   int64
 	sumPeriod time.Duration
 	maxPeriod time.Duration
@@ -280,10 +280,10 @@ func (r *Recorder) Tick(start time.Time, total time.Duration, parts [3]time.Dura
 	w.sumTotal += total
 	if total >= w.maxTotal {
 		w.maxTotal = total
-		w.slowPart, w.slowMs = 0, parts[0]
+		w.slowPart, w.slowest = 0, parts[0]
 		for i, d := range parts {
-			if d > w.slowMs {
-				w.slowPart, w.slowMs = i, d
+			if d > w.slowest {
+				w.slowPart, w.slowest = i, d
 			}
 		}
 	}
@@ -310,7 +310,7 @@ func (r *Recorder) flushTick() {
 	b = append(b, " part="...)
 	b = append(b, partNames[w.slowPart]...)
 	b = append(b, " partMs="...)
-	b = strconv.AppendInt(b, w.slowMs.Milliseconds(), 10)
+	b = strconv.AppendInt(b, w.slowest.Milliseconds(), 10)
 	if w.periods > 0 {
 		b = append(b, " periodAvgMs="...)
 		b = strconv.AppendInt(b, (w.sumPeriod / time.Duration(w.periods)).Milliseconds(), 10)

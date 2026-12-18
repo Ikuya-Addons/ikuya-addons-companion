@@ -39,7 +39,7 @@ func TestTimingLinesForARequest(t *testing.T) {
 		}
 	}
 	tok := regexp.MustCompile(`^[a-zA-Z]+=[A-Za-z0-9.\-]+$`)
-	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
 		for _, f := range strings.Fields(line)[2:] {
 			if !tok.MatchString(f) {
 				t.Fatalf("token %q in line %q", f, line)
