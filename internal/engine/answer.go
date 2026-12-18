@@ -17,7 +17,7 @@ import (
 // (queue) for the queue. A repeat of the pending slot keeps its first-capture
 // time; a different slot replaces it whatever its kind (the addon has moved on).
 func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
-	slot, _, err := link.ParseRequest(m.Payload)
+	slot, noHold, err := link.ParseRequest(m.Payload)
 	if err != nil {
 		e.logLimited(now, "req", "engine: request: %v", err)
 		return
@@ -28,13 +28,15 @@ func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 	if e.pending != nil && e.pending.slot == slot {
 		return
 	}
-	e.pending = &pendingRequest{slot: slot, queue: queue, first: now}
+	// A queue request has no hold to skip: the flag is read for the state only.
+	noHold = noHold && !queue
+	e.pending = &pendingRequest{slot: slot, queue: queue, first: now, noHold: noHold}
 	if e.d.Timing != nil {
 		kind := "state"
 		if queue {
 			kind = "queue"
 		}
-		e.d.Timing.Begin("req").Word("kind", kind).Int("slot", int64(slot)).End()
+		e.d.Timing.Begin("req").Word("kind", kind).Int("slot", int64(slot)).Bool("noHold", noHold).End()
 	}
 }
 
@@ -52,11 +54,34 @@ func (e *Engine) onListRequest(m link.StripMessage, now time.Time) {
 	if e.pending != nil && e.pending.slot == slot {
 		return
 	}
-	e.pending = &pendingRequest{slot: slot, list: &req, first: now}
+	noHold := req.NoHold && honoursNoHold(req.Kind)
+	e.pending = &pendingRequest{slot: slot, list: &req, first: now, noHold: noHold}
 	if e.d.Timing != nil {
 		e.d.Timing.Begin("req").Word("kind", listKindWord(req.Kind)).Int("slot", int64(slot)).
-			Int("off", int64(req.Offset)).Int("item", int64(req.Item)).End()
+			Int("off", int64(req.Offset)).Int("item", int64(req.Item)).Bool("noHold", noHold).End()
 	}
+}
+
+// honoursNoHold reports whether a request of this kind is answered without
+// its holds when the game asks for that. The covers kinds are not: their own
+// waits (ListWait, the open sheet's) belong to the pictures, and a flag on
+// them changes nothing.
+func honoursNoHold(kind byte) bool {
+	switch kind {
+	case protocol.ListTracks, protocol.ListSearchTracks, protocol.ListSearch, protocol.ListIndex,
+		protocol.ListTrackID, protocol.ListSearchTrackID, protocol.ListLyrics:
+		return true
+	}
+	return false
+}
+
+// late is how long after a request was first captured its answer may finish
+// being written before it is probably never read.
+func (p *pendingRequest) late() time.Duration {
+	if p.noHold {
+		return LateAnswerShort
+	}
+	return LateAnswer
 }
 
 // servePending answers the pending request unless a command is still settling.
@@ -74,7 +99,11 @@ func (e *Engine) servePending(now time.Time) {
 		return
 	}
 	if e.player != nil && e.cmdWait {
-		if now.Sub(e.lastCmdAt) < CommandSettle {
+		settle := CommandSettle
+		if p.noHold {
+			settle = CommandSettleShort
+		}
+		if now.Sub(e.lastCmdAt) < settle {
 			return
 		}
 		// The settle time ran out with no report from the player: the command
@@ -114,12 +143,12 @@ func (e *Engine) servePending(now time.Time) {
 	}
 	took := e.d.Now().Sub(p.first)
 	if e.d.Timing != nil {
-		e.timeAnswer("state", p.slot, kind, 0, time.Since(t0), took)
+		e.timeAnswer("state", p.slot, kind, 0, time.Since(t0), took, p.noHold)
 	}
 	if e.d.Trace != nil {
 		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
-	if took > LateAnswer {
+	if took > p.late() {
 		// The addon reads a slot once, 0.5 s after showing the request, so a
 		// state written this late was probably never read. Send it again in
 		// full next time rather than trust that it arrived.
@@ -159,11 +188,13 @@ func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
 
 // serveList answers a library request with whatever the player makes of it;
 // without a player the answer is "none". An answer that would say "loading",
-// or whose covers are still being fetched, is held for up to ListWait first:
+// or whose covers are still being fetched, is held for up to HoldPage first:
 // the game reads the answer at a fixed moment after asking, so the wait costs
-// it nothing and saves it a second request. Like the queue it leaves the
-// state sender alone. A covers request is answered the same way, with each
-// returned picture turned into a pool file number.
+// it nothing and saves it a second request. A request that asked for no hold
+// (see honoursNoHold) is answered on the tick it is first seen. Like the queue
+// it leaves the state sender alone. A covers request is answered the same way,
+// with each returned picture turned into a pool file number, and keeps its own
+// wait (ListWait, and the open sheet's) whatever the flag says.
 func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 	if now.Before(p.retryAt) {
 		return
@@ -189,13 +220,13 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		}
 	default:
 		l = e.player.List(req)
-		if waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < ListWait {
+		if !p.noHold && waitsForPage(req.Kind) && l.Status == protocol.ListLoading && now.Sub(p.first) < HoldPage {
 			return // the page may arrive within a tick or two: ask again then
 		}
 		// A game that draws row pictures from places asks for them apart and
 		// says so with the flag: its rows carry no art and spend no file.
 		if !isNoRowArtRequest(req) {
-			if l.Status == protocol.ListOK && l.CoversPending > 0 && now.Sub(p.first) < ListWait {
+			if !p.noHold && l.Status == protocol.ListOK && l.CoversPending > 0 && now.Sub(p.first) < HoldPage {
 				return // so may the rows' covers, when the game asked for them with the rows
 			}
 			e.placeIndexCovers(&l)
@@ -216,14 +247,14 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 
 // timeAnswer records one answer written: how long it was held, how long the
 // slot files took to write, and their number and size.
-func (e *Engine) timeAnswer(kind string, slot uint32, result string, pending int, wrote, total time.Duration) {
+func (e *Engine) timeAnswer(kind string, slot uint32, result string, pending int, wrote, total time.Duration, noHold bool) {
 	frames, size := e.w.LastWrite()
 	ln := e.d.Timing.Begin("ans").Word("kind", kind).Int("slot", int64(slot)).Word("result", result)
 	if pending > 0 {
 		ln = ln.Int("pending", int64(pending))
 	}
 	ln.Int("frames", int64(frames)).Int("bytes", int64(size)).
-		Ms("heldMs", max(total-wrote, 0)).Ms("writeMs", wrote).Ms("totalMs", total).End()
+		Ms("heldMs", max(total-wrote, 0)).Ms("writeMs", wrote).Ms("totalMs", total).Bool("noHold", noHold).End()
 }
 
 // listKindWord is a fixed word for a kind of list request, for the timing aid.
@@ -622,12 +653,12 @@ func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind
 		if p.list != nil {
 			word = listKindWord(p.list.Kind)
 		}
-		e.timeAnswer(word, p.slot, result, pending, time.Since(t0), took)
+		e.timeAnswer(word, p.slot, result, pending, time.Since(t0), took, p.noHold)
 	}
 	if e.d.Trace != nil {
 		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
-	if took > LateAnswer {
+	if took > p.late() {
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {

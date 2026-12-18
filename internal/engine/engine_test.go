@@ -178,6 +178,11 @@ func helloPx(nonce, token uint32) []color.RGBA {
 	return stripPx(protocol.MsgHello, 0, append(u32(nonce), u32(token)...))
 }
 func requestPx(slot uint32) []color.RGBA { return stripPx(protocol.MsgRequest, 1, u32(slot)) }
+
+// requestNoHoldPx is a state request that asks to be answered at once.
+func requestNoHoldPx(slot uint32) []color.RGBA {
+	return stripPx(protocol.MsgRequest, 1, append(u32(slot), protocol.RequestNoHold))
+}
 func commandPx(seq byte, c protocol.Command) []color.RGBA {
 	return stripPx(protocol.MsgCommand, seq, protocol.EncodeCommand(c))
 }
@@ -1773,7 +1778,11 @@ func TestEngineLikeReachesPlayerAndSettlesLikeShuffle(t *testing.T) {
 }
 
 func listRequestPx(slot uint32, req protocol.ListRequest) []color.RGBA {
-	p := append(u32(slot), req.Kind, req.Rev, byte(req.Item>>8), byte(req.Item), byte(req.Offset>>8), byte(req.Offset))
+	kind := req.Kind
+	if req.NoHold {
+		kind |= protocol.ListNoHold
+	}
+	p := append(u32(slot), kind, req.Rev, byte(req.Item>>8), byte(req.Item), byte(req.Offset>>8), byte(req.Offset))
 	return stripPx(protocol.MsgListRequest, 1, p)
 }
 
@@ -2123,7 +2132,7 @@ func TestEngineTracksRequestWaitsBrieflyForALoadingPage(t *testing.T) {
 	r.player.list = protocol.List{Kind: protocol.ListTracks, Status: protocol.ListLoading, Rev: 4}
 	r.advance(time.Second)
 	r.see(win1, listRequestPx(2, req))
-	r.advance(ListWait - 50*time.Millisecond)
+	r.advance(HoldPage - 50*time.Millisecond)
 	r.e.Tick()
 	if r.written(2) {
 		t.Fatal("answered before the wait was over")

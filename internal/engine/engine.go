@@ -40,6 +40,10 @@ const (
 	// CommandSettle is how long a request is held after a command, waiting for
 	// the player to report the outcome.
 	CommandSettle = 300 * time.Millisecond
+	// CommandSettleShort is CommandSettle for a state request that asked to be
+	// answered at once, which the game reads 0.2 s after showing it. It is shown
+	// at least 0.3 s after the command, so the hold has ended by then.
+	CommandSettleShort = 200 * time.Millisecond
 	// SeekSettle is how long the player gets to report a seek before the engine
 	// assumes the app ignored it and sends the true position in full.
 	SeekSettle = 2 * time.Second
@@ -64,6 +68,17 @@ const (
 	// finish being written. The addon reads a slot once, 0.5 s after showing the
 	// request, so a later answer is probably never read.
 	LateAnswer = 400 * time.Millisecond
+	// LateAnswerShort is LateAnswer for a request that asked to be answered at
+	// once, which the game reads 0.2 s after showing it: capture lag 0.07 s, the
+	// write 0.02 s and one tick 0.06 s make 0.15 s, inside that pause.
+	LateAnswerShort = 150 * time.Millisecond
+	// HoldPage is how long a request that may be held waits for a page of a
+	// list, a search, a song's id or its lyrics still loading, or for the covers
+	// asked with a page of rows (an older game), before it is answered as it
+	// stands. Worst case: capture lag 0.07 s, the hold 0.25 s and the write
+	// 0.02 s make 0.34 s, inside the game's 0.5 s pause with 0.16 s to spare.
+	// The covers requests keep ListWait.
+	HoldPage = 250 * time.Millisecond
 	// ListWait is how long a request for a page of songs is held, unanswered,
 	// while the page is still being fetched, before "loading" is sent. The
 	// request stays pending and is looked at again every tick, so nothing
@@ -180,6 +195,7 @@ type pendingRequest struct {
 	first   time.Time             // first capture of this request
 	retryAt time.Time             // not before this after a failed write
 	flushed bool                  // the open song sheet was already written for this request
+	noHold  bool                  // the game asked to be answered at once; see honoursNoHold
 }
 
 // Engine is the loop. Only Tick, and the helpers it calls, touch anything but

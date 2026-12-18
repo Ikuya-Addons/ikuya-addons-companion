@@ -33,7 +33,7 @@ func TestTimingLinesForARequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, want := range []string{" tick n=2 ", " req kind=state slot=1\n", " ans kind=state slot=1 result=full frames=1 "} {
+	for _, want := range []string{" tick n=2 ", " req kind=state slot=1 noHold=false\n", " ans kind=state slot=1 result=full frames=1 "} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no %q in %q", want, text)
 		}
