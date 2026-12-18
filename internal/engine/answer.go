@@ -367,8 +367,9 @@ func (e *Engine) placeAll(pictures [][]byte, forWord string) []byte {
 }
 
 // coversList asks the player for a run of row covers and gives each its pool
-// file, for a game that does not ask by place (see rowCoversList). Without a cover store (or when the game cannot see the pool, which
-// Place answers with 0) every byte is 0, and the pending count is still sent.
+// file, for a game that does not ask by place (see rowCoversList). Without a
+// cover store (or when the game cannot see the pool, which Place answers with
+// 0) every byte is 0, and the pending count is still sent.
 func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	a := e.player.Covers(req)
 	l := protocol.List{Kind: req.Kind, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
@@ -418,7 +419,7 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 	l.SongCovers = make([]protocol.SongCover, len(rows))
 	total := int(a.Pending)
 	if e.covers != nil {
-		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.covers.QueueCell)
+		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.sheetTimed(e.covers.QueueCell, now))
 		total += extra
 		waiting = e.settleCovers(l.SongCovers, rows, waiting)
 		if (len(waiting) > 0 || stuck) && a.Pending == 0 && (p == nil || !p.flushed) {
@@ -481,9 +482,12 @@ func (e *Engine) rowCoversList(req protocol.ListRequest, now time.Time) (l proto
 	patient := p != nil && now.Sub(p.first) < ListWait
 	rows := a.Rows[:min(len(a.Rows), protocol.MaxCoverRows)]
 	l.SongCovers = make([]protocol.SongCover, len(rows))
-	total := int(a.Pending)
+	// Without a store nothing can be placed, so nothing is worth waiting for:
+	// every row is answered "no picture" and the game is not asked to ask again.
+	total := 0
 	if e.covers != nil {
-		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.covers.QueueRowCell)
+		total = int(a.Pending)
+		waiting, extra, stuck := e.placeCovers(l.SongCovers, rows, e.sheetTimed(e.covers.QueueRowCell, now))
 		total += extra
 		waiting = e.settleCovers(l.SongCovers, rows, waiting)
 		e.noteOpenSheet(now)
@@ -551,6 +555,23 @@ func (e *Engine) flushOpenSheet(forWord string, cells int) {
 	written := e.covers.FlushOpenSheet()
 	e.d.Timing.Begin("sheet").Word("for", forWord).Word("stage", "write").Int("cells", int64(cells)).
 		Ms("writeMs", time.Since(t0)).Int("bytes", int64(art.SheetBytes)).Bool("placed", written).End()
+}
+
+// sheetTimed wraps queue so that openedAt follows the open sheet through a
+// call: a sheet that fills is written inside the call and the cells after it
+// start a new one, which has waited nothing yet.
+func (e *Engine) sheetTimed(queue func(key string, cell []byte) art.CellState, now time.Time) func(key string, cell []byte) art.CellState {
+	return func(key string, cell []byte) art.CellState {
+		before := e.covers.OpenCells()
+		st := queue(key, cell)
+		switch open := e.covers.OpenCells(); {
+		case open == 0:
+			e.openedAt = time.Time{}
+		case before == 0:
+			e.openedAt = now
+		}
+		return st
+	}
 }
 
 // noteOpenSheet keeps openedAt: when the open sheet first held a picture, so

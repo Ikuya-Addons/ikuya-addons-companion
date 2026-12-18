@@ -27,7 +27,8 @@ type songTable struct {
 	open          []string
 	refuse        map[string]bool // keys the store refuses for good
 	queueCalls    map[string]int
-	rowQueueCalls int // QueueRowCell calls, see rowcovers_test.go
+	rowQueueCalls int             // QueueRowCell calls, see rowcovers_test.go
+	refuseRow     map[string]bool // keys RefusesRow says no place will ever be had for
 	flushes       int
 	registered    []registration
 	nextFile      byte

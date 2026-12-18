@@ -240,7 +240,8 @@ type Engine struct {
 	highest uint32
 	pending *pendingRequest
 	// openedAt is when the store's open sheet first held a picture, zero while
-	// none does; see RowSheetWait.
+	// none does; see RowSheetWait. Song and row answers both write it, only
+	// row answers read it.
 	openedAt time.Time
 
 	// commands

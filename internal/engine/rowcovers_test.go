@@ -25,8 +25,9 @@ func (c *fakeCovers) QueueRowCell(key string, cell []byte) art.CellState {
 	return c.QueueCell(key, cell)
 }
 
-// RefusesRow is false: the fake's refusals are decided when the bytes arrive.
-func (c *fakeCovers) RefusesRow(string) bool { return false }
+// RefusesRow is false unless the test names the key: the fake's other refusals
+// are decided when the bytes arrive.
+func (c *fakeCovers) RefusesRow(key string) bool { return c.songs.refuseRow[key] }
 
 func (c *fakeCovers) OpenCells() int { return len(c.songs.open) }
 
@@ -326,22 +327,24 @@ func TestRowCoversFromAPlayerWithoutThemAnswerNoneWithItemEchoed(t *testing.T) {
 }
 
 func TestCoversWithoutTheFlagAreTheOldOneBytePerRowForm(t *testing.T) {
-	for _, item := range []uint16{0, 7} {
-		t.Run(fmt.Sprint("item ", item), func(t *testing.T) {
-			testOldCoversForm(t, item)
-		})
+	for _, kind := range []byte{protocol.ListCovers, protocol.ListSearchCovers} {
+		for _, item := range []uint16{0, 7} {
+			t.Run(fmt.Sprint("kind ", kind, " item ", item), func(t *testing.T) {
+				testOldCoversForm(t, kind, item)
+			})
+		}
 	}
 }
 
-func testOldCoversForm(t *testing.T, item uint16) {
+func testOldCoversForm(t *testing.T, kind byte, item uint16) {
 	r := newRig(t)
 	r.covers.placeMap = map[string]byte{"sheet": 5, "other": 6}
 	p := r.rowPlayer(rowScripted(protocol.ListOK, 0, "a"))
 	r.player.covers = protocol.CoverAnswer{Status: protocol.ListOK, Rev: 4, Pending: 0,
 		Covers: [][]byte{[]byte("sheet"), nil, []byte("other")}, Keys: []string{"k1", "", "k2"}}
 	r.link(nonceA)
-	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Item: item, Offset: 16}))
-	want := listFonts(1, nonceA, 0, protocol.List{Kind: protocol.ListCovers, Status: protocol.ListOK, Rev: 4, Offset: 16,
+	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: kind, Rev: 4, Item: item, Offset: 16}))
+	want := listFonts(1, nonceA, 0, protocol.List{Kind: kind, Status: protocol.ListOK, Rev: 4, Offset: 16,
 		Covers: []byte{5, 0, 6}})
 	if !bytes.Equal(r.slotBytes(1), want[0]) {
 		t.Fatalf("item %d: the old answer changed", item)
@@ -495,5 +498,100 @@ func TestRowCoversRecordTheSheetWriteWithPlainFields(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("no %q in %q", want, text)
 		}
+	}
+}
+
+func TestRowCoversNewSheetStartedByOverflowGetsItsOwnWait(t *testing.T) {
+	r := newRig(t)
+	first := make([]string, 10)
+	both := make([]string, 20)
+	for i := range both {
+		both[i] = string(rune('A'+i/10)) + string(rune('0'+i%10))
+	}
+	copy(first, both)
+	keys := first
+	r.rowPlayer(func(req protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+		return rowScripted(protocol.ListOK, 1, keys...)(req, held)
+	})
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, rowReq(protocol.ListCovers, 0)))
+	r.advance(ListWait)
+	r.e.Tick()
+	if r.covers.songs.nextFile != 20 {
+		t.Fatal("a file was spent by the first ask")
+	}
+	// Ten more pictures: six fill and write the first sheet, four start a new one now.
+	keys = both
+	r.see(win1, listRequestPx(10, rowReq(protocol.ListCovers, 0)))
+	r.advance(ListWait)
+	r.e.Tick()
+	want := make([]protocol.SongCover, 20)
+	for i := range 16 {
+		want[i] = protocol.SongCover{File: 21, Cell: byte(i)}
+	}
+	// The new sheet has waited ListWait only: it is not written part full.
+	r.wantSong(10, 1, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 5, want))
+	if r.covers.songs.nextFile != 21 || r.covers.songs.flushes != 0 {
+		t.Fatalf("last file %d, %d flushes: the new sheet was written before its own wait", r.covers.songs.nextFile, r.covers.songs.flushes)
+	}
+}
+
+func TestRowCoversWithoutAStoreAnswerNoPicturesAndNothingPending(t *testing.T) {
+	r := newRig(t)
+	r.covers.poolErr = os.ErrPermission // the cover files cannot be made: covers are off
+	r.rowPlayer(rowScripted(protocol.ListOK, 2, "a", "-b", "c"))
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, rowReq(protocol.ListSearchCovers, 0)))
+	if !r.written(1) {
+		t.Fatal("held although nothing can be placed")
+	}
+	r.wantSong(1, 0, rowAnswer(protocol.ListSearchCovers, protocol.ListOK, 0, 0, make([]protocol.SongCover, 3)))
+}
+
+func TestRowCoversRefusedRowIsNotFetchedAndNotPending(t *testing.T) {
+	r := newRig(t)
+	r.covers.songs.init()
+	r.covers.songs.refuseRow = map[string]bool{"x": true}
+	var heldX bool
+	r.rowPlayer(func(req protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+		heldX = held("x")
+		return protocol.RowCoverAnswer{Status: protocol.ListOK, Rev: req.Rev, Offset: req.Offset, Rows: pics(held, "x", "a")}
+	})
+	r.link(nonceA)
+	r.see(win1, listRequestPx(1, rowReq(protocol.ListCovers, 0)))
+	if !heldX {
+		t.Fatal("the source was not told the refused picture is not wanted")
+	}
+	r.wantSong(1, 0, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 0, []protocol.SongCover{{}, {File: 21, Cell: 0}}))
+	if n := r.covers.songs.queueCalls["x"]; n != 0 {
+		t.Fatalf("the refused picture was queued %d times", n)
+	}
+}
+
+// A game that asks for art with its rows is answered as before: the rows carry
+// pool files and wait briefly for pictures still being fetched.
+func TestRowsAskedWithCoversCarryArtAndWaitForThem(t *testing.T) {
+	for _, kind := range []byte{protocol.ListIndex, protocol.ListSearch} {
+		t.Run(fmt.Sprint("kind ", kind), func(t *testing.T) {
+			r := newRig(t)
+			r.covers.placeMap = map[string]byte{"sheet": 5}
+			r.player.list = protocol.List{Kind: kind, Status: protocol.ListOK, Rev: 4, Total: 2, Index: indexRows(),
+				IndexCovers: [][]byte{nil, nil}, IndexKeys: []string{"k1", ""}, CoversPending: 1}
+			r.link(nonceA)
+			r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: kind, Rev: 4, Item: protocol.SearchWithCovers}))
+			if r.written(1) || r.e.pending == nil {
+				t.Fatal("answered while the covers asked with the rows were still coming")
+			}
+			r.advance(100 * time.Millisecond)
+			r.player.list.IndexCovers, r.player.list.CoversPending = [][]byte{[]byte("sheet"), nil}, 0
+			r.e.Tick()
+			withArt := indexRows()
+			withArt[0].Art = 5
+			want := listFonts(1, nonceA, 0, protocol.List{Kind: kind, Status: protocol.ListOK, Rev: 4, Item: protocol.SearchWithCovers,
+				Total: 2, Index: withArt})
+			if !bytes.Equal(r.slotBytes(1), want[0]) {
+				t.Fatal("the rows did not go out with their art")
+			}
+		})
 	}
 }
