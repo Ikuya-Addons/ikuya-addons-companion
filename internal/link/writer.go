@@ -305,20 +305,27 @@ func (w *Writer) writeSession(token uint32) error {
 	return w.writeAtomic(SessionFileName, protocol.SlotBody(protocol.SlotKindSession, 0, token, nil))
 }
 
-// newToken draws a random nonzero token different from the current one.
+// maxTokenDraws bounds the redraws of newToken. Only the top 16 bits of a draw
+// reach the token, so a draw repeats the current token one time in 65536; a
+// source that never leaves it is broken, and ending in an error beats a hang.
+const maxTokenDraws = 64
+
+// newToken draws a random token that carries the capability marker (so it is
+// never zero) and differs from the current one.
 func (w *Writer) newToken() (uint32, error) {
-	for {
-		t, err := w.rand()
+	for range maxTokenDraws {
+		r, err := w.rand()
 		if err != nil {
 			return 0, err
 		}
-		if t != 0 && t != w.token {
+		if t := protocol.ComposeToken(r, protocol.CapNoHold); t != w.token {
 			return t, nil
 		}
 	}
+	return 0, fmt.Errorf("link: no new session token after %d draws", maxTokenDraws)
 }
 
-// StartSession writes a fresh random nonzero token to the sentinel and
+// StartSession writes a fresh random token carrying the capability marker to the sentinel and
 // remembers it.
 func (w *Writer) StartSession() (uint32, error) {
 	w.mu.Lock()

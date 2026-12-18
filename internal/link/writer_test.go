@@ -559,13 +559,13 @@ func TestWriteSessionMatchesGolden(t *testing.T) {
 
 func TestStartSessionWritesARandomNonzeroToken(t *testing.T) {
 	w, _, dir := newTest(t)
-	seq := []uint32{0, 0, 0x11223344}
+	seq := []uint32{0x11223344}
 	w.rand = func() (uint32, error) { v := seq[0]; seq = seq[1:]; return v, nil }
 	tok, err := w.StartSession()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok != 0x11223344 || sentinelToken(t, dir) != tok {
+	if tok != protocol.ComposeToken(0x11223344, protocol.CapNoHold) || sentinelToken(t, dir) != tok {
 		t.Fatalf("token %#x, sentinel %#x", tok, sentinelToken(t, dir))
 	}
 	// And with the real generator: nonzero and different run to run.
@@ -586,7 +586,7 @@ func TestStartSessionWritesARandomNonzeroToken(t *testing.T) {
 func TestOnHelloRotatesOnlyWhenTheCurrentTokenWasRead(t *testing.T) {
 	w, _, dir := newTest(t)
 	next := uint32(100)
-	w.rand = func() (uint32, error) { next++; return next, nil }
+	w.rand = func() (uint32, error) { next += 0x10000; return next, nil }
 	if err := w.OnHello(0); err != nil { // before any session
 		t.Fatal(err)
 	}
@@ -623,16 +623,67 @@ func TestOnHelloRotatesOnlyWhenTheCurrentTokenWasRead(t *testing.T) {
 
 func TestRotationNeverRepeatsTheCurrentToken(t *testing.T) {
 	w, _, dir := newTest(t)
-	seq := []uint32{5, 5, 5, 6}
+	// Draws that differ only in the low 16 bits compose to the same token.
+	seq := []uint32{0x00050000, 0x00050000, 0x0005FFFF, 0x00060000}
 	w.rand = func() (uint32, error) { v := seq[0]; seq = seq[1:]; return v, nil }
+	first, err := w.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.OnHello(first); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sentinelToken(t, dir), protocol.ComposeToken(0x00060000, protocol.CapNoHold); got != want {
+		t.Fatalf("rotated to %#x, want %#x", got, want)
+	}
+}
+
+func TestStartSessionTokenCarriesCaps(t *testing.T) {
+	w, _, dir := newTest(t)
+	seq := []uint32{0xFFFFFFFF, 0x00000000, 0x12340000}
+	w.rand = func() (uint32, error) { v := seq[0]; seq = seq[1:]; return v, nil }
+	prev := uint32(0)
+	for range 3 {
+		w.token = 0
+		tok, err := w.StartSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok == 0 || tok == prev || protocol.TokenCaps(tok) != protocol.CapNoHold || sentinelToken(t, dir) != tok {
+			t.Fatalf("token %#x after %#x: caps %d, sentinel %#x", tok, prev, protocol.TokenCaps(tok), sentinelToken(t, dir))
+		}
+		prev = tok
+	}
+}
+
+func TestOnHelloRotatedTokenCarriesCaps(t *testing.T) {
+	w, _, dir := newTest(t)
+	seq := []uint32{0xFFFFFFFF, 0xFFFF0000, 0x00000000, 0x12340000}
+	w.rand = func() (uint32, error) { v := seq[0]; seq = seq[1:]; return v, nil }
+	tok, err := w.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := w.OnHello(tok); err != nil {
+			t.Fatal(err)
+		}
+		next := sentinelToken(t, dir)
+		if next == 0 || next == tok || protocol.TokenCaps(next) != protocol.CapNoHold {
+			t.Fatalf("rotated %#x to %#x", tok, next)
+		}
+		tok = next
+	}
+}
+
+func TestNewTokenGivesUpOnAStuckSource(t *testing.T) {
+	w, _, _ := newTest(t)
+	w.rand = func() (uint32, error) { return 0x00070000, nil }
 	if _, err := w.StartSession(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnHello(5); err != nil {
-		t.Fatal(err)
-	}
-	if got := sentinelToken(t, dir); got != 6 {
-		t.Fatalf("rotated to %d", got)
+	if err := w.OnHello(w.Token()); err == nil {
+		t.Fatal("a source that only repeats the current token did not end in an error")
 	}
 }
 
