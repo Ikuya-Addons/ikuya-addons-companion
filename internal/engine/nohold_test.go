@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 )
@@ -183,23 +184,53 @@ func TestNoHoldStateRequestLateForgets(t *testing.T) {
 	}
 }
 
+// A covers request never gets the short holds: flagged or not, it waits for
+// its pictures exactly as long as its unflagged twin, which is ListWait and not
+// HoldPage.
 func TestCoversRequestsKeepTheirHold(t *testing.T) {
-	r := newRig(t)
-	r.player.covers.Status, r.player.covers.Rev, r.player.covers.Pending = protocol.ListOK, 4, 1
-	r.link(nonceA)
-	r.see(win1, listRequestPx(1, protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, NoHold: true}))
-	if r.written(1) {
-		t.Fatal("a flagged covers request was answered at once")
+	cases := []struct {
+		name string
+		req  protocol.ListRequest
+	}{
+		{"covers", protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4}},
+		{"search covers", protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: 4}},
+		{"covers by place", protocol.ListRequest{Kind: protocol.ListCovers, Rev: 4, Item: protocol.RowPlaces}},
+		{"search covers by place", protocol.ListRequest{Kind: protocol.ListSearchCovers, Rev: 4, Item: protocol.RowPlaces}},
+		{"song covers", protocol.ListRequest{Kind: protocol.ListSongCovers, Rev: 4, Item: 1}},
+		{"search song covers", protocol.ListRequest{Kind: protocol.ListSearchSongCovers, Rev: 4, Item: 1}},
 	}
-	r.advance(HoldPage)
-	r.e.Tick()
-	if r.written(1) {
-		t.Fatal("the covers hold was shortened to the page hold")
-	}
-	r.advance(ListWait - HoldPage)
-	r.e.Tick()
-	if !r.written(1) {
-		t.Fatal("the covers hold did not end after its own wait")
+	for _, tc := range cases {
+		for _, noHold := range []bool{false, true} {
+			name := tc.name + " unflagged"
+			if noHold {
+				name = tc.name + " flagged"
+			}
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				// Every kind has one picture still being fetched.
+				r.player.covers.Status, r.player.covers.Rev, r.player.covers.Pending = protocol.ListOK, 4, 1
+				r.e.d.Player = func() (media.Player, error) {
+					return &picPlayer{fakePlayer: r.player, row: rowScripted(protocol.ListOK, 1, "-a"), song: scripted(protocol.ListOK, 1, "-a")}, nil
+				}
+				r.link(nonceA)
+				req := tc.req
+				req.NoHold = noHold
+				r.see(win1, listRequestPx(1, req))
+				if r.written(1) {
+					t.Fatal("answered at once")
+				}
+				r.advance(HoldPage)
+				r.e.Tick()
+				if r.written(1) {
+					t.Fatal("the hold ended at the page hold")
+				}
+				r.advance(ListWait - HoldPage)
+				r.e.Tick()
+				if !r.written(1) {
+					t.Fatal("the hold did not end after its own wait")
+				}
+			})
+		}
 	}
 }
 
