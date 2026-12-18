@@ -88,8 +88,12 @@ const (
 	ListWait = 300 * time.Millisecond
 	// RowSheetWait is how long a picture of a library or search row may wait in
 	// the open sheet for others still being fetched before the sheet is written
-	// without them. A starting value, to be measured in game.
-	RowSheetWait = 400 * time.Millisecond
+	// without them. A request for row pictures is held for ListWait (300 ms) and
+	// the hold ends on the first tick at or after it, so the sheet must be
+	// written at least one tick (CaptureInterval, 50 ms) before that: 300 - 50 =
+	// 250 ms. The answer then carries the pictures that were fetched, and one
+	// slow picture goes into the next sheet instead of holding them back.
+	RowSheetWait = 250 * time.Millisecond
 )
 
 // Phase is where the engine is in its lifecycle.

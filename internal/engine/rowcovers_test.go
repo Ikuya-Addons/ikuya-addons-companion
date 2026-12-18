@@ -196,35 +196,59 @@ func TestRowCoversNoFlushWhileFetchingBeforeTheWait(t *testing.T) {
 	if r.written(1) {
 		t.Fatal("answered while pictures were still being fetched")
 	}
-	r.advance(ListWait)
+	r.advance(RowSheetWait - time.Millisecond)
 	r.e.Tick()
-	// The pictures were queued ListWait ago, less than RowSheetWait: nothing is written.
-	r.wantSong(1, 0, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 3, make([]protocol.SongCover, 3)))
-	if r.covers.songs.flushes != 0 || r.covers.songs.nextFile != 20 || len(r.covers.songs.cells) != 0 {
-		t.Fatalf("flushes %d, last file %d, %d cells placed", r.covers.songs.flushes, r.covers.songs.nextFile, len(r.covers.songs.cells))
+	// The pictures were queued less than RowSheetWait ago: nothing is written.
+	if r.written(1) || r.covers.songs.flushes != 0 || r.covers.songs.nextFile != 20 || len(r.covers.songs.cells) != 0 {
+		t.Fatalf("written %v, flushes %d, last file %d, %d cells placed", r.written(1), r.covers.songs.flushes, r.covers.songs.nextFile, len(r.covers.songs.cells))
 	}
 }
 
+// The wait is shorter than the hold by at least one tick, so a part-full sheet
+// is written inside the first answer.
+func TestRowSheetWaitEndsOneTickBeforeTheHold(t *testing.T) {
+	if RowSheetWait+CaptureInterval > ListWait {
+		t.Fatalf("RowSheetWait %v + a tick %v is past the covers hold %v", RowSheetWait, CaptureInterval, ListWait)
+	}
+}
+
+// Twelve new pictures, eleven fetched at once and one that never arrives: the
+// first answer carries the eleven, and the slow one gets a place when a later
+// ask finds it.
 func TestRowCoversSlowPictureDoesNotHoldTheOthers(t *testing.T) {
 	r := newRig(t)
-	r.rowPlayer(rowScripted(protocol.ListOK, 1, "a", "b", "-c"))
+	keys := make([]string, 12)
+	for i := range 11 {
+		keys[i] = string(rune('a' + i))
+	}
+	keys[11] = "-z"
+	pending := uint16(1)
+	r.rowPlayer(func(req protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+		return rowScripted(protocol.ListOK, pending, keys...)(req, held)
+	})
 	r.link(nonceA)
 	r.see(win1, listRequestPx(1, rowReq(protocol.ListCovers, 0)))
-	r.advance(ListWait)
-	r.e.Tick()
-	if !r.written(1) || r.covers.songs.flushes != 0 {
-		t.Fatalf("first ask: written %v, flushes %d", r.written(1), r.covers.songs.flushes)
+	start := r.now
+	for !r.written(1) && r.now.Sub(start) <= ListWait+CaptureInterval {
+		r.advance(CaptureInterval)
+		r.e.Tick()
 	}
-	// The slow picture is still not here when the sheet has waited RowSheetWait.
-	r.advance(RowSheetWait - ListWait)
-	r.see(win1, listRequestPx(10, rowReq(protocol.ListCovers, 0)))
-	r.advance(ListWait)
-	r.e.Tick()
-	r.wantSong(10, 1, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 1,
-		[]protocol.SongCover{{File: 21, Cell: 0}, {File: 21, Cell: 1}, {}}))
+	if r.now.Sub(start) > ListWait {
+		t.Fatalf("answered %v after the request, past the hold", r.now.Sub(start))
+	}
+	want := make([]protocol.SongCover, 12)
+	for i := range 11 {
+		want[i] = protocol.SongCover{File: 21, Cell: byte(i)}
+	}
+	r.wantSong(1, 0, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 1, want))
 	if r.covers.songs.flushes != 1 {
-		t.Fatalf("%d flushes, want 1 for one request", r.covers.songs.flushes)
+		t.Fatalf("%d flushes, want 1", r.covers.songs.flushes)
 	}
+	// The slow picture arrives: a later ask places it in a new sheet.
+	keys[11], pending = "z", 0
+	r.see(win1, listRequestPx(10, rowReq(protocol.ListCovers, 0)))
+	want[11] = protocol.SongCover{File: 22, Cell: 0}
+	r.wantSong(10, 1, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 0, want))
 }
 
 func TestRowCoversRowAndSongCellsShareTheOpenSheet(t *testing.T) {
@@ -515,7 +539,7 @@ func TestRowCoversNewSheetStartedByOverflowGetsItsOwnWait(t *testing.T) {
 	})
 	r.link(nonceA)
 	r.see(win1, listRequestPx(1, rowReq(protocol.ListCovers, 0)))
-	r.advance(ListWait)
+	r.advance(RowSheetWait / 2)
 	r.e.Tick()
 	if r.covers.songs.nextFile != 20 {
 		t.Fatal("a file was spent by the first ask")
@@ -523,16 +547,18 @@ func TestRowCoversNewSheetStartedByOverflowGetsItsOwnWait(t *testing.T) {
 	// Ten more pictures: six fill and write the first sheet, four start a new one now.
 	keys = both
 	r.see(win1, listRequestPx(10, rowReq(protocol.ListCovers, 0)))
-	r.advance(ListWait)
+	r.advance(RowSheetWait / 2)
 	r.e.Tick()
-	want := make([]protocol.SongCover, 20)
-	for i := range 16 {
-		want[i] = protocol.SongCover{File: 21, Cell: byte(i)}
+	// The new sheet has waited half RowSheetWait only, the first sheet's time
+	// would have run out: it is not written part full.
+	if r.covers.songs.nextFile != 21 || r.covers.songs.flushes != 0 || r.written(10) {
+		t.Fatalf("last file %d, %d flushes, written %v: the new sheet was written before its own wait",
+			r.covers.songs.nextFile, r.covers.songs.flushes, r.written(10))
 	}
-	// The new sheet has waited ListWait only: it is not written part full.
-	r.wantSong(10, 1, rowAnswer(protocol.ListCovers, protocol.ListOK, 0, 5, want))
-	if r.covers.songs.nextFile != 21 || r.covers.songs.flushes != 0 {
-		t.Fatalf("last file %d, %d flushes: the new sheet was written before its own wait", r.covers.songs.nextFile, r.covers.songs.flushes)
+	r.advance(RowSheetWait)
+	r.e.Tick()
+	if r.covers.songs.nextFile != 22 || r.covers.songs.flushes != 1 {
+		t.Fatalf("last file %d, %d flushes: the new sheet was not written after its own wait", r.covers.songs.nextFile, r.covers.songs.flushes)
 	}
 }
 
