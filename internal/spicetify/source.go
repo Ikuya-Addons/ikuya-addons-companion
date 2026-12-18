@@ -1,6 +1,7 @@
 package spicetify
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -252,6 +253,26 @@ func since(t time.Time) time.Duration {
 func (s *Source) coverEvent(forWord, src string, fetch, decode time.Duration, ok bool, size int) {
 	s.tm.Begin("cover").Word("src", src).Word("for", forWord).Ms("fetchMs", fetch).Ms("decodeMs", decode).
 		Bool("ok", ok).Int("bytes", int64(size)).End()
+}
+
+// coverSteps records, for measuring only, how long the page said each step of
+// one cover took: headers, body, decode, draw, encode, text, and whether its
+// window was hidden. It does nothing unless timing is on.
+func (s *Source) coverSteps(text string) {
+	if s.tm == nil {
+		return
+	}
+	var m struct {
+		Steps []float64 `json:"steps"`
+	}
+	if json.Unmarshal([]byte(text), &m) != nil || len(m.Steps) != 7 {
+		return
+	}
+	ms := func(i int) time.Duration {
+		return time.Duration(min(max(m.Steps[i], 0), 60000)) * time.Millisecond
+	}
+	s.tm.Begin("coverpage").Ms("headMs", ms(0)).Ms("bodyMs", ms(1)).Ms("decodeMs", ms(2)).Ms("drawMs", ms(3)).
+		Ms("encodeMs", ms(4)).Ms("textMs", ms(5)).Bool("hidden", m.Steps[6] == 1).End()
 }
 
 // sheetPending notes that the sheet k was found incomplete, the first time.

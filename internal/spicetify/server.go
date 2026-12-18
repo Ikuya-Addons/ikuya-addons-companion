@@ -516,6 +516,7 @@ func dispatch(src *Source, sess *session, text string) {
 		}
 	case "cover":
 		if id, image, err := parseCover(text); err == nil {
+			src.coverSteps(text)
 			sess.resolveCover(id, image)
 		}
 	case "ack":

@@ -2020,8 +2020,13 @@
       const ctl = typeof AbortController === "function" ? new AbortController() : null;
       try {
         return await withTimeout((async function () {
+          const t0 = performance.now();
           const resp = await fetchCoverResponse(fetch, address, ctl ? ctl.signal : undefined);
-          const bmp = await createImageBitmap(await resp.blob());
+          const t1 = performance.now();
+          const body = await resp.blob();
+          const t2 = performance.now();
+          const bmp = await createImageBitmap(body);
+          const t3 = performance.now();
           try {
             const sq = centreSquare(bmp.width, bmp.height);
             if (!(sq.size > 0)) throw new Error("empty image");
@@ -2029,9 +2034,16 @@
             const g = canvas.getContext("2d");
             if (!g) throw new Error("no canvas");
             g.drawImage(bmp, sq.sx, sq.sy, sq.size, sq.size, 0, 0, COVER_SIZE, COVER_SIZE);
+            const t4 = performance.now();
             const out = await canvas.convertToBlob({ type: "image/jpeg", quality: COVER_QUALITY });
+            const t5 = performance.now();
             if (out.size > COVER_MAX_BYTES) throw new Error("cover too large");
-            return toBase64(new Uint8Array(await out.arrayBuffer()));
+            const image = toBase64(new Uint8Array(await out.arrayBuffer()));
+            // Measuring only: how long each step took, in whole milliseconds
+            // (headers, body, decode, draw, encode, text), and whether the window was hidden.
+            const steps = [t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, performance.now() - t5].map(Math.round);
+            steps.push(typeof document !== "undefined" && document.visibilityState === "hidden" ? 1 : 0);
+            return { image: image, steps: steps };
           } finally {
             if (typeof bmp.close === "function") bmp.close();
           }
@@ -2045,14 +2057,15 @@
     async function onCoverCommand(m) {
       let err = null;
       let image = null;
+      let steps = null;
       try {
         const v = coverFor(m.arg, libItems, libCovers, searchCovers, songCovers);
         if (!v.ok) err = v.error;
-        else image = await makeCover(v.address);
+        else { const made = await makeCover(v.address); image = made.image; steps = made.steps; }
       } catch (e) {
         err = e && /^(images unavailable|cover too large|fetch failed|empty image|no canvas|timeout)$/.test(e.message) ? e.message : "failed";
       }
-      if (image !== null && send({ type: "cover", id: m.id, image: image })) return;
+      if (image !== null && send({ type: "cover", id: m.id, image: image, steps: steps })) return;
       send({ type: "ack", id: m.id, ok: false, error: err || "failed" });
     }
 
