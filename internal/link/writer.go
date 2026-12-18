@@ -8,6 +8,7 @@
 package link
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -311,26 +312,36 @@ func (w *Writer) writeSession(token uint32) error {
 const maxTokenDraws = 64
 
 // newToken draws a random token that carries the capability marker (so it is
-// never zero) and differs from the current one.
-func (w *Writer) newToken() (uint32, error) {
+// never zero) and differs from the current one and from onDisk, the bytes of
+// the session file as they were before this run wrote it (nil for none).
+func (w *Writer) newToken(onDisk []byte) (uint32, error) {
 	for range maxTokenDraws {
 		r, err := w.rand()
 		if err != nil {
 			return 0, err
 		}
-		if t := protocol.ComposeToken(r, protocol.CapNoHold); t != w.token {
+		t := protocol.ComposeToken(r, protocol.CapNoHold|protocol.CapRowPlaces)
+		if t != w.token && !bytes.Equal(onDisk, sessionFile(t)) {
 			return t, nil
 		}
 	}
 	return 0, fmt.Errorf("link: no new session token after %d draws", maxTokenDraws)
 }
 
-// StartSession writes a fresh random token carrying the capability marker to the sentinel and
-// remembers it.
+// sessionFile is the exact content of the session file for token.
+func sessionFile(token uint32) []byte {
+	return BuildFont(protocol.SlotBody(protocol.SlotKindSession, 0, token, nil))
+}
+
+// StartSession writes a fresh random token that carries the capability marker
+// to the sentinel and remembers it. The token also differs from the one the
+// file held before, which a game that is still running may have read: a
+// missing or unreadable file counts as none.
 func (w *Writer) StartSession() (uint32, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	t, err := w.newToken()
+	onDisk, _ := os.ReadFile(filepath.Join(w.dir, SessionFileName))
+	t, err := w.newToken(onDisk)
 	if err != nil {
 		return 0, err
 	}
@@ -351,7 +362,7 @@ func (w *Writer) OnHello(reported uint32) error {
 	if w.token == 0 || reported != w.token {
 		return nil
 	}
-	t, err := w.newToken()
+	t, err := w.newToken(nil)
 	if err != nil {
 		return err
 	}

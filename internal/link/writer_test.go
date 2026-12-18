@@ -565,7 +565,7 @@ func TestStartSessionWritesARandomNonzeroToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tok != protocol.ComposeToken(0x11223344, protocol.CapNoHold) || sentinelToken(t, dir) != tok {
+	if tok != protocol.ComposeToken(0x11223344, tokenCaps) || sentinelToken(t, dir) != tok {
 		t.Fatalf("token %#x, sentinel %#x", tok, sentinelToken(t, dir))
 	}
 	// And with the real generator: nonzero and different run to run.
@@ -633,10 +633,13 @@ func TestRotationNeverRepeatsTheCurrentToken(t *testing.T) {
 	if err := w.OnHello(first); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := sentinelToken(t, dir), protocol.ComposeToken(0x00060000, protocol.CapNoHold); got != want {
+	if got, want := sentinelToken(t, dir), protocol.ComposeToken(0x00060000, tokenCaps); got != want {
 		t.Fatalf("rotated to %#x, want %#x", got, want)
 	}
 }
+
+// tokenCaps is what every session token this writer draws announces.
+const tokenCaps = protocol.CapNoHold | protocol.CapRowPlaces
 
 func TestStartSessionTokenCarriesCaps(t *testing.T) {
 	w, _, dir := newTest(t)
@@ -649,7 +652,7 @@ func TestStartSessionTokenCarriesCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tok == 0 || tok == prev || protocol.TokenCaps(tok) != protocol.CapNoHold || sentinelToken(t, dir) != tok {
+		if tok == 0 || tok == prev || protocol.TokenCaps(tok) != tokenCaps || sentinelToken(t, dir) != tok {
 			t.Fatalf("token %#x after %#x: caps %d, sentinel %#x", tok, prev, protocol.TokenCaps(tok), sentinelToken(t, dir))
 		}
 		prev = tok
@@ -669,7 +672,7 @@ func TestOnHelloRotatedTokenCarriesCaps(t *testing.T) {
 			t.Fatal(err)
 		}
 		next := sentinelToken(t, dir)
-		if next == 0 || next == tok || protocol.TokenCaps(next) != protocol.CapNoHold {
+		if next == 0 || next == tok || protocol.TokenCaps(next) != tokenCaps {
 			t.Fatalf("rotated %#x to %#x", tok, next)
 		}
 		tok = next
@@ -775,5 +778,45 @@ func TestHasSessionIsFalseOnlyForAMissingFile(t *testing.T) {
 	}
 	if NewWriter(t.TempDir(), 0).HasSession() {
 		t.Fatal("a missing session file counted as present")
+	}
+}
+
+func TestStartSessionAvoidsTheTokenOnDisk(t *testing.T) {
+	w, _, dir := newTest(t)
+	old := protocol.ComposeToken(0x12340000, tokenCaps)
+	if err := os.WriteFile(filepath.Join(dir, SessionFileName), sessionFile(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seq := []uint32{0x1234ABCD, 0x56780000}
+	w.rand = func() (uint32, error) { v := seq[0]; seq = seq[1:]; return v, nil }
+	tok, err := w.StartSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok == old || tok != protocol.ComposeToken(0x56780000, tokenCaps) || sentinelToken(t, dir) != tok {
+		t.Fatalf("token %#x, sentinel %#x, on disk before %#x", tok, sentinelToken(t, dir), old)
+	}
+}
+
+func TestStartSessionWithoutAUsableSessionFile(t *testing.T) {
+	for name, content := range map[string][]byte{
+		"missing": nil,
+		"empty":   {},
+		"garbage": []byte("not a font at all"),
+		"short":   sessionFile(0x12345A71)[:5],
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, dir := newTest(t)
+			if content != nil {
+				if err := os.WriteFile(filepath.Join(dir, SessionFileName), content, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.rand = func() (uint32, error) { return 0x12340000, nil }
+			tok, err := w.StartSession()
+			if err != nil || tok != protocol.ComposeToken(0x12340000, tokenCaps) || sentinelToken(t, dir) != tok {
+				t.Fatalf("token %#x, err %v", tok, err)
+			}
+		})
 	}
 }

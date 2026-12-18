@@ -57,7 +57,7 @@ func TestComposeTokenProperties(t *testing.T) {
 	if got := ComposeToken(0x1234FFFF, 0xF1); got != 0x12345A71 {
 		t.Fatalf("got %#x", got)
 	}
-	if CapNoHold != 1 || RequestNoHold != 1 {
+	if CapNoHold != 1 || CapRowPlaces != 2 || RequestNoHold != 1 {
 		t.Fatal("flag values changed")
 	}
 }
