@@ -223,7 +223,7 @@ func (h *harness) Handle(m link.StripMessage, now time.Time) error {
 		}
 		return h.w.OnHello(token)
 	case protocol.MsgRequest:
-		slot, err := link.ParseRequest(m.Payload)
+		slot, _, err := link.ParseRequest(m.Payload)
 		if err != nil {
 			return err
 		}

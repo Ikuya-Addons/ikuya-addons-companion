@@ -1,6 +1,9 @@
 package link
 
 import (
+	"encoding/hex"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 )
@@ -110,11 +113,53 @@ func TestDedupeSeqWrap(t *testing.T) {
 }
 
 func TestParseRequest(t *testing.T) {
-	g, err := ParseRequest([]byte{0x01, 0x02, 0x03, 0x04})
-	if err != nil || g != 0x01020304 {
-		t.Fatalf("got %x, %v", g, err)
+	slot, noHold, err := ParseRequest([]byte{0x01, 0x02, 0x03, 0x04})
+	if err != nil || slot != 0x01020304 || noHold {
+		t.Fatalf("got %x, %v, %v", slot, noHold, err)
 	}
-	if _, err := ParseRequest([]byte{1, 2, 3}); err == nil {
+	if _, _, err := ParseRequest([]byte{1, 2, 3}); err == nil {
 		t.Fatal("short request accepted")
+	}
+}
+
+func TestParseRequestFlags(t *testing.T) {
+	raw, err := os.ReadFile("../protocol/testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g struct {
+		RequestFlags struct {
+			Slot      uint32   `json:"slot"`
+			NoFlags   string   `json:"noFlags"`
+			ZeroFlags string   `json:"zeroFlags"`
+			NoHold    string   `json:"noHold"`
+			Rejects   []string `json:"rejects"`
+		} `json:"requestFlags"`
+	}
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	f := g.RequestFlags
+	for name, c := range map[string]struct {
+		hex  string
+		want bool
+	}{"none": {f.NoFlags, false}, "zero": {f.ZeroFlags, false}, "noHold": {f.NoHold, true}} {
+		payload, err := hex.DecodeString(c.hex)
+		if err != nil || c.hex == "" {
+			t.Fatalf("%s: golden hex %q: %v", name, c.hex, err)
+		}
+		slot, noHold, err := ParseRequest(payload)
+		if err != nil || slot != f.Slot || noHold != c.want {
+			t.Errorf("%s: got %d, %v, %v; want %d, %v", name, slot, noHold, err, f.Slot, c.want)
+		}
+	}
+	if len(f.Rejects) == 0 {
+		t.Fatal("golden.json has no request rejects")
+	}
+	for _, h := range f.Rejects {
+		payload, _ := hex.DecodeString(h)
+		if _, _, err := ParseRequest(payload); err == nil {
+			t.Errorf("%q parsed, want an error", h)
+		}
 	}
 }

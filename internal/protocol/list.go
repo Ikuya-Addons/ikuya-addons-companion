@@ -46,6 +46,11 @@ const (
 	ListSongCovers       byte = 9
 	ListSearchSongCovers byte = 10
 
+	// ListNoHold is bit 0x80 of a request's kind byte: the game asks for the
+	// answer at once, without the companion holding it. ParseListRequest
+	// clears it, so Kind is the base kind. Mirrored by Protocol.LIST_NO_HOLD.
+	ListNoHold byte = 0x80
+
 	// SearchWithCovers, as the item of a ListSearch request, says the game
 	// wants the rows' covers with them: the answer then names the cover files
 	// that are ready, and no separate covers request is needed for those.
@@ -128,22 +133,26 @@ const (
 type ListRequest struct {
 	Kind, Rev    byte
 	Item, Offset uint16
+	NoHold       bool // the kind byte carried ListNoHold
 }
 
 // ParseListRequest reads the 10-byte MsgListRequest payload:
-// slot u32 | kind u8 | rev u8 | item u16 | offset u16, big-endian.
+// slot u32 | kind u8 | rev u8 | item u16 | offset u16, big-endian. The kind
+// byte may carry ListNoHold; the range check applies to the base kind.
 func ParseListRequest(payload []byte) (slot uint32, req ListRequest, err error) {
 	if len(payload) != listRequestBytes {
 		return 0, ListRequest{}, fmt.Errorf("list request: %d bytes, want %d", len(payload), listRequestBytes)
 	}
-	if payload[4] > ListSearchSongCovers {
-		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", payload[4])
+	kind := payload[4] &^ ListNoHold
+	if kind > ListSearchSongCovers {
+		return 0, ListRequest{}, fmt.Errorf("list request: kind %d out of range", kind)
 	}
 	return binary.BigEndian.Uint32(payload), ListRequest{
-		Kind:   payload[4],
+		Kind:   kind,
 		Rev:    payload[5],
 		Item:   binary.BigEndian.Uint16(payload[6:]),
 		Offset: binary.BigEndian.Uint16(payload[8:]),
+		NoHold: payload[4]&ListNoHold != 0,
 	}, nil
 }
 

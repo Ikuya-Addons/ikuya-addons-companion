@@ -95,10 +95,18 @@ func ParseHello(payload []byte) (nonce, token uint32, err error) {
 }
 
 // ParseRequest reads a MsgRequest payload: the slot the addon wants answered
-// in, uint32 big-endian.
-func ParseRequest(payload []byte) (uint32, error) {
-	if len(payload) != 4 {
-		return 0, fmt.Errorf("link: request payload is %d bytes, want 4", len(payload))
+// in, uint32 big-endian, then optionally one flags byte. noHold is the
+// protocol.RequestNoHold bit; any other bit of the flags is an error.
+func ParseRequest(payload []byte) (slot uint32, noHold bool, err error) {
+	if len(payload) != 4 && len(payload) != 5 {
+		return 0, false, fmt.Errorf("link: request payload is %d bytes, want 4 or 5", len(payload))
 	}
-	return uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3]), nil
+	if len(payload) == 5 {
+		flags := payload[4]
+		if flags&^protocol.RequestNoHold != 0 {
+			return 0, false, fmt.Errorf("link: request flags %#02x not understood", flags)
+		}
+		noHold = flags&protocol.RequestNoHold != 0
+	}
+	return binary.BigEndian.Uint32(payload), noHold, nil
 }

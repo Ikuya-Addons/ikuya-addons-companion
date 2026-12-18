@@ -1367,5 +1367,34 @@
    {"name": "cell 16", "bytes": [2, 0, 3, 0, 1, 0, 0, 0, 0, 1, 4, 16], "error": "bad cell"},
    {"name": "cell 3 with file 0", "bytes": [2, 0, 3, 0, 1, 0, 0, 0, 0, 1, 0, 3], "error": "bad cell"}
  ]
+ },
+ "listRequestNoHold": {
+  "_doc": "A list request whose kind byte has bit 0x80 set asks for an answer at once. It parses to the base kind with noHold true; an out-of-range base kind is still refused.",
+  "slot": 305419896,
+  "kind": 6,
+  "rev": 7,
+  "item": 0,
+  "offset": 30,
+  "hex": "1234567886070000001e",
+  "rejects": ["123456788b0701020014", "12345678ff070000001e"]
+ },
+ "requestFlags": {
+  "_doc": "A MsgRequest payload is the slot (u32 BE), then optionally one flags byte; bit 0 asks for an answer at once. Any other bit, or any other length, is refused.",
+  "slot": 305419896,
+  "noFlags": "12345678",
+  "zeroFlags": "1234567800",
+  "noHold": "1234567801",
+  "rejects": ["", "123456", "1234567802", "1234567803", "123456780100"]
+ },
+ "tokens": {
+  "_doc": "Session token = random16 << 16 | marker12 << 4 | caps4, marker12 = 1447 (0x5A7), caps bit 0 = no-hold. cases: compose(random, caps) == token and caps(token) == caps. noMarker: tokens whose bits 4..15 differ from the marker, caps 0.",
+  "marker": 1447,
+  "cases": [
+   {"random": 305397760, "caps": 1, "token": 305420913},
+   {"random": 2882338816, "caps": 0, "token": 2882361968},
+   {"random": 4294901760, "caps": 15, "token": 4294924927},
+   {"random": 0, "caps": 1, "token": 23153}
+  ],
+  "noMarker": [0, 305397760, 305420928, 23136, 4294967295]
  }
 }

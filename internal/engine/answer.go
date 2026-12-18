@@ -17,7 +17,7 @@ import (
 // (queue) for the queue. A repeat of the pending slot keeps its first-capture
 // time; a different slot replaces it whatever its kind (the addon has moved on).
 func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
-	slot, err := link.ParseRequest(m.Payload)
+	slot, _, err := link.ParseRequest(m.Payload)
 	if err != nil {
 		e.logLimited(now, "req", "engine: request: %v", err)
 		return

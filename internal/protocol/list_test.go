@@ -599,3 +599,59 @@ func TestEncodeListRowPlacesSendsAtMostThirtyRows(t *testing.T) {
 		}
 	}
 }
+
+type noHoldGolden struct {
+	ListRequestNoHold struct {
+		Slot    uint32   `json:"slot"`
+		Kind    byte     `json:"kind"`
+		Rev     byte     `json:"rev"`
+		Item    uint16   `json:"item"`
+		Offset  uint16   `json:"offset"`
+		Hex     string   `json:"hex"`
+		Rejects []string `json:"rejects"`
+	} `json:"listRequestNoHold"`
+}
+
+func TestParseListRequestNoHold(t *testing.T) {
+	raw, err := os.ReadFile("testdata/golden.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var g noHoldGolden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	r := g.ListRequestNoHold
+	payload, err := hex.DecodeString(r.Hex)
+	if err != nil || r.Hex == "" {
+		t.Fatalf("golden hex %q: %v", r.Hex, err)
+	}
+	slot, req, err := ParseListRequest(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (ListRequest{Kind: r.Kind, Rev: r.Rev, Item: r.Item, Offset: r.Offset, NoHold: true}); slot != r.Slot || req != want {
+		t.Fatalf("got slot %d %+v, want %+v", slot, req, want)
+	}
+	for kind := ListIndex; kind <= ListSearchSongCovers; kind++ {
+		for _, flag := range []bool{false, true} {
+			k := kind
+			if flag {
+				k |= ListNoHold
+			}
+			_, got, err := ParseListRequest([]byte{0, 0, 0, 1, k, 7, 0, 3, 0, 30})
+			if err != nil || got.Kind != kind || got.NoHold != flag {
+				t.Errorf("kind byte %#x: %+v, %v; want kind %d noHold %v", k, got, err, kind, flag)
+			}
+		}
+	}
+	for _, h := range r.Rejects {
+		raw, _ := hex.DecodeString(h)
+		if _, _, err := ParseListRequest(raw); err == nil {
+			t.Errorf("%q parsed, want an error", h)
+		}
+	}
+	if _, _, err := ParseListRequest([]byte{0, 0, 0, 1, ListNoHold | 11, 7, 0, 3, 0, 30}); err == nil {
+		t.Error("flagged kind 11 accepted")
+	}
+}
