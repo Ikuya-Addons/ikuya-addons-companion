@@ -418,6 +418,22 @@ test("validateListArg for cover needs a listed address with art", () => {
   assert.strictEqual(h.validateListArg("cover", { uri: "u:a" }, null).ok, false);
 });
 
+test("jpegOfDataUrl takes the text of a JPEG address and nothing else", () => {
+  assert.strictEqual(h.jpegOfDataUrl("data:image/jpeg;base64,/9j/4AAQ"), "/9j/4AAQ");
+  assert.strictEqual(h.jpegOfDataUrl("data:image/jpeg;base64,QUI="), "QUI=");
+  assert.strictEqual(h.jpegOfDataUrl("data:image/png;base64,iVBORw0K"), null);
+  assert.strictEqual(h.jpegOfDataUrl("data:,"), null);
+  assert.strictEqual(h.jpegOfDataUrl("data:image/jpeg;base64,"), null);
+  assert.strictEqual(h.jpegOfDataUrl("data:image/jpeg;base64,ab cd"), null);
+  assert.strictEqual(h.jpegOfDataUrl(null), null);
+});
+
+test("base64Bytes counts the bytes a base64 text stands for", () => {
+  for (const n of [1, 2, 3, 4, 5, 255, 4096]) {
+    assert.strictEqual(h.base64Bytes(h.toBase64(new Uint8Array(n))), n);
+  }
+});
+
 test("centreSquare takes the middle of a non-square image", () => {
   assert.deepStrictEqual(h.centreSquare(300, 300), { sx: 0, sy: 0, size: 300 });
   assert.deepStrictEqual(h.centreSquare(400, 200), { sx: 100, sy: 0, size: 200 });

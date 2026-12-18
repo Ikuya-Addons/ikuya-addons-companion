@@ -310,6 +310,22 @@
     return resp;
   }
 
+  // The base64 text of a JPEG data address ("data:image/jpeg;base64,..."), or
+  // null when the address is anything else (a canvas that cannot make a JPEG
+  // answers with a PNG address, a tainted or empty one with "data:,").
+  function jpegOfDataUrl(url) {
+    const head = "data:image/jpeg;base64,";
+    if (typeof url !== "string" || url.slice(0, head.length) !== head) return null;
+    const text = url.slice(head.length);
+    return text.length > 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(text) ? text : null;
+  }
+
+  // How many bytes a base64 text stands for.
+  function base64Bytes(text) {
+    const pad = text.slice(-2) === "==" ? 2 : text.slice(-1) === "=" ? 1 : 0;
+    return Math.floor(text.length / 4) * 3 - pad;
+  }
+
   // The side of the centred square of a w x h image, and where it starts.
   function centreSquare(w, h) {
     const size = Math.min(w, h);
@@ -1602,7 +1618,7 @@
     byteLen, clipBytes, flattenRootlist, suspectPlaylists, saysGone, playlistsToAsk, gonePlaylists, GONE_ASK_MAX, GONE_RECHECK_MS, recentItems, albumItems, holdRecents, readSection, rememberUser, playlistItems, likedItem,
     assembleLibrary, libraryKey, coverKey, imageIdentity, songCoverMap, rememberSongCovers, tracksWire, KEEP_SONG_COVERS, mapTrack, mapTracks, parsePage, parseAlbumTracks,
     listSource, validateListArg, withTimeout, trackUri, validateTrackArg, createStarter, clipChars,
-    imageUrl, coverUrl, fetchCoverResponse, centreSquare, toBase64, coverMap,
+    imageUrl, coverUrl, fetchCoverResponse, centreSquare, jpegOfDataUrl, base64Bytes, toBase64, coverMap,
     volumeLevel, queueUri, queueWire, validateVolumeArg, validateQueueEditArg, checkQueueEdit, createQueueEditor,
     entityUri, entityData, bestSource, resultCover, readResult, searchSections, assembleSearch, parseSearchResponse, parseMixedResponse, searchReply, searchDefinitionSets,
     lyricsUrl, parseLyricsResponse, artistSections, parseArtistResponse, readSearchBudgeted, readArtistBudgeted, validateSearchArg, coverFor, rememberSearchCovers, createLatest, runLatest, listUri,
@@ -2014,7 +2030,8 @@
     // A playlist's picture, shrunk to a small square JPEG. Throws a short
     // reason on failure; never touches state, queue, library or tracks.
     async function makeCover(address) {
-      if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") {
+      const onPage = typeof document !== "undefined" && typeof document.createElement === "function";
+      if (typeof createImageBitmap !== "function" || (!onPage && typeof OffscreenCanvas !== "function")) {
         throw new Error("images unavailable");
       }
       const ctl = typeof AbortController === "function" ? new AbortController() : null;
@@ -2030,15 +2047,35 @@
           try {
             const sq = centreSquare(bmp.width, bmp.height);
             if (!(sq.size > 0)) throw new Error("empty image");
-            const canvas = new OffscreenCanvas(COVER_SIZE, COVER_SIZE);
+            // A canvas of the page encodes at once. An OffscreenCanvas waits for an
+            // idle moment first, and a window in the background has none: each
+            // picture then took a full second. It stays as the way out for a page
+            // whose canvas gives no JPEG.
+            let canvas = null;
+            if (onPage) {
+              canvas = document.createElement("canvas");
+              canvas.width = COVER_SIZE;
+              canvas.height = COVER_SIZE;
+            } else {
+              canvas = new OffscreenCanvas(COVER_SIZE, COVER_SIZE);
+            }
             const g = canvas.getContext("2d");
             if (!g) throw new Error("no canvas");
             g.drawImage(bmp, sq.sx, sq.sy, sq.size, sq.size, 0, 0, COVER_SIZE, COVER_SIZE);
             const t4 = performance.now();
-            const out = await canvas.convertToBlob({ type: "image/jpeg", quality: COVER_QUALITY });
+            let image = onPage ? jpegOfDataUrl(canvas.toDataURL("image/jpeg", COVER_QUALITY)) : null;
+            if (image === null) {
+              if (typeof OffscreenCanvas !== "function") throw new Error("images unavailable");
+              const off = new OffscreenCanvas(COVER_SIZE, COVER_SIZE);
+              const og = off.getContext("2d");
+              if (!og) throw new Error("no canvas");
+              og.drawImage(bmp, sq.sx, sq.sy, sq.size, sq.size, 0, 0, COVER_SIZE, COVER_SIZE);
+              const out = await off.convertToBlob({ type: "image/jpeg", quality: COVER_QUALITY });
+              if (out.size > COVER_MAX_BYTES) throw new Error("cover too large");
+              image = toBase64(new Uint8Array(await out.arrayBuffer()));
+            }
             const t5 = performance.now();
-            if (out.size > COVER_MAX_BYTES) throw new Error("cover too large");
-            const image = toBase64(new Uint8Array(await out.arrayBuffer()));
+            if (base64Bytes(image) > COVER_MAX_BYTES) throw new Error("cover too large");
             // Measuring only: how long each step took, in whole milliseconds
             // (headers, body, decode, draw, encode, text), and whether the window was hidden.
             const steps = [t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4, performance.now() - t5].map(Math.round);
