@@ -35,7 +35,8 @@ Cover art rides on the second channel: the companion writes the cover into one o
 pre-existing image files under `Interface\AddOns\WoWify\art` and names that file in the state
 message. The game caches a texture until `/reload`, so a file is written at most once per UI load: it holds
 one picture (the playing song's cover) or a sheet of up to 16 (rows of lists, search results and
-songs), and an answer names the file and, for songs, the cell.
+songs), and an answer names the file and the cell (a game before this change gets the file alone
+for rows, and the cell is implied by the row's position).
 
 Protocol constants (message ids, CRC-8, frame layout) live in `internal/protocol` here and in
 `addon/WoWify/Link/Protocol.lua` in the WoWify repository, and must stay byte-identical. Both
