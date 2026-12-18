@@ -105,7 +105,7 @@ func (s *Store) queue(key string, cell []byte, songs bool) CellState {
 	if len(cell) != CellBytes || !s.live || s.mode != poolSeen {
 		return CellRefused
 	}
-	if _, ok := s.refused[key]; ok {
+	if s.remembered(key, songs) {
 		return CellRefused // before the hash: a source sends the bytes again at every ask
 	}
 	if file, ok := s.whole[sha256.Sum256(cell)]; ok {
@@ -120,7 +120,7 @@ func (s *Store) queue(key string, cell []byte, songs bool) CellState {
 		return CellRefused
 	}
 	if len(s.open) == 0 && s.refusesNewSheet(songs) {
-		s.refuse(key)
+		s.refuseNewSheet(key, songs)
 		return CellRefused
 	}
 	if songs && len(s.open) > 0 && !s.openSongs && s.songFiles >= SongSheetBudget {
@@ -147,6 +147,30 @@ func (s *Store) refusesNewSheet(songs bool) bool {
 	return s.rows >= RowCoverBudget || (songs && s.songFiles >= SongSheetBudget)
 }
 
+// refuseNewSheet remembers that key's picture, which would start a sheet, is
+// refused for the rest of the load. When only the song sheets' share is used
+// up, the refusal is the songs' alone: the same picture may still be a row's.
+func (s *Store) refuseNewSheet(key string, songs bool) {
+	if songs && s.rows < RowCoverBudget {
+		s.refuseSong(key)
+		return
+	}
+	s.refuse(key)
+}
+
+// remembered reports whether key was refused for the rest of the load, for
+// songs or, when songs is false, for rows.
+func (s *Store) remembered(key string, songs bool) bool {
+	if _, ok := s.refused[key]; ok {
+		return true
+	}
+	if songs {
+		_, ok := s.songRefused[key]
+		return ok
+	}
+	return false
+}
+
 // Refuses reports whether a song's picture with key, not held, would be refused
 // for the rest of the load: it was refused before, or the song sheets' share or
 // the row budget is used up and no open sheet that holds a song has room. A
@@ -163,7 +187,7 @@ func (s *Store) refuses(key string, songs bool) bool {
 	if s.Held(key) {
 		return false
 	}
-	if _, ok := s.refused[key]; ok {
+	if s.remembered(key, songs) {
 		return true
 	}
 	if !s.live || s.mode != poolSeen {
@@ -226,6 +250,14 @@ func (s *Store) writeOpen() bool {
 // maxRefusedKeys bounds the refusals that are remembered: the keys come from
 // the player's pages. A refusal past the bound is simply decided again.
 const maxRefusedKeys = 4096
+
+// refuseSong remembers that key's picture gets no place as a song's in this
+// load because the song sheets' share is used up; as a row's it still may.
+func (s *Store) refuseSong(key string) {
+	if len(s.songRefused) < maxRefusedKeys {
+		s.songRefused[key] = struct{}{}
+	}
+}
 
 // refuse remembers that key's picture gets no place in this load.
 func (s *Store) refuse(key string) {

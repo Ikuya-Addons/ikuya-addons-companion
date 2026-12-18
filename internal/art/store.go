@@ -58,12 +58,14 @@ type Store struct {
 	// that file instead of taking a cell of its own.
 	whole map[[sha256.Size]byte]byte
 
-	cells     map[string]CellRef // keys with a place: written sheets and registered cells
-	open      []queuedCell       // the sheet being filled, in cell order
-	openKeys  map[string]int     // the keys of open, with their place in it
-	refused   map[string]struct{}
-	openSongs bool // the open sheet holds a song's cell
-	songFiles int  // files song sheets took in the running load
+	cells    map[string]CellRef // keys with a place: written sheets and registered cells
+	open     []queuedCell       // the sheet being filled, in cell order
+	openKeys map[string]int     // the keys of open, with their place in it
+	refused  map[string]struct{}
+	// songRefused holds the keys refused only as songs, for the share.
+	songRefused map[string]struct{}
+	openSongs   bool // the open sheet holds a song's cell
+	songFiles   int  // files song sheets took in the running load
 
 	haveGen bool
 	gen     uint64
@@ -100,11 +102,12 @@ const RowCoverBudget = 120
 func Open(dir string) *Store {
 	s := &Store{
 		dir: dir, mode: poolNew,
-		known:    map[[sha256.Size]byte]byte{},
-		whole:    map[[sha256.Size]byte]byte{},
-		cells:    map[string]CellRef{},
-		openKeys: map[string]int{},
-		refused:  map[string]struct{}{},
+		known:       map[[sha256.Size]byte]byte{},
+		whole:       map[[sha256.Size]byte]byte{},
+		cells:       map[string]CellRef{},
+		openKeys:    map[string]int{},
+		refused:     map[string]struct{}{},
+		songRefused: map[string]struct{}{},
 	}
 	data, err := os.ReadFile(filepath.Join(dir, indexName))
 	if err != nil {
@@ -218,6 +221,7 @@ func (s *Store) OnHello(nonce uint32, sawPool bool) {
 		clear(s.cells)
 		clear(s.openKeys)
 		clear(s.refused)
+		clear(s.songRefused)
 		s.open = nil
 		s.openSongs = false
 		s.rows, s.songFiles = 0, 0
