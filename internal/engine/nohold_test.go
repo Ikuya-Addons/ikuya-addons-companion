@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"fmt"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -275,5 +276,66 @@ func TestTimingLinesCarryTheNoHoldFlag(t *testing.T) {
 	}
 	if !strings.Contains(text, " ans kind=tracks slot=1 ") {
 		t.Fatalf("no ans line in %q", text)
+	}
+}
+
+// A flagged state request is read early, so a read that misses its answer
+// leaves the game on the old state without either side knowing. A full state
+// is therefore sent once more to the next flagged request; one with nothing
+// changed after that is "no change". Each change costs one extra full state.
+func TestNoHoldFullStateIsRepeatedOnce(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	slot := uint32(0)
+	ask := func(want string) {
+		t.Helper()
+		slot++
+		r.advance(CaptureInterval)
+		r.see(win1, requestNoHoldPx(slot))
+		if r.logged(fmt.Sprintf("slot=%d kind=%s", slot, want)) != 1 {
+			t.Fatalf("slot %d is not %s: %q", slot, want, r.logs)
+		}
+	}
+	ask("full") // the first state of the link
+	ask("full") // once more, in case the first was not read
+	ask("nochange")
+	ask("nochange")
+	r.player.state.Title = "Another song"
+	ask("full")
+	ask("full")
+	ask("nochange")
+	if r.logged("late") != 0 {
+		t.Fatalf("an answer was late: %q", r.logs)
+	}
+}
+
+func TestUnflaggedFullStateIsNotRepeated(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.see(win1, requestPx(1))
+	r.advance(CaptureInterval)
+	r.see(win1, requestPx(2))
+	if r.logged("slot=1 kind=full") != 1 || r.logged("slot=2 kind=nochange") != 1 {
+		t.Fatalf("an unflagged request was answered differently from before: %q", r.logs)
+	}
+}
+
+// A late flagged answer already makes the next one full; the repeat rule does
+// not forget a second time, and the late line is logged once.
+func TestNoHoldLateFullStateIsForgottenOnce(t *testing.T) {
+	r := newRig(t)
+	r.link(nonceA)
+	r.cap.onCap = func() { r.advance(LateAnswerShort + 10*time.Millisecond); r.cap.onCap = nil }
+	r.see(win1, requestNoHoldPx(1))
+	for slot, want := range []string{"full", "full", "nochange"} {
+		r.advance(CaptureInterval)
+		n := uint32(slot + 2)
+		r.see(win1, requestNoHoldPx(n))
+		if r.logged(fmt.Sprintf("slot=%d kind=%s", n, want)) != 1 {
+			t.Fatalf("slot %d is not %s: %q", n, want, r.logs)
+		}
+	}
+	if r.logged("late") != 1 {
+		t.Fatalf("the late line was logged %d times", r.logged("late"))
 	}
 }

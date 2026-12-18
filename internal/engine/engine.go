@@ -257,6 +257,10 @@ type Engine struct {
 	// whole "already answered" memory. Anything <= highest is ignored.
 	highest uint32
 	pending *pendingRequest
+	// repeatFull is set when a full state answered a no-hold request and the
+	// sender was told to send it once more; that second full state is not
+	// repeated again.
+	repeatFull bool
 	// openedAt is when the store's open sheet first held a picture, zero while
 	// none does; see RowSheetWait. Song and row answers both write it, only
 	// row answers read it.

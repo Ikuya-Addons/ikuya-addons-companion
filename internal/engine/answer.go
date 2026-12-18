@@ -148,12 +148,21 @@ func (e *Engine) servePending(now time.Time) {
 	if e.d.Trace != nil {
 		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
+	repeat := e.repeatFull
+	e.repeatFull = false
 	if took > p.late() {
 		// The addon reads a slot once, 0.5 s after showing the request, so a
 		// state written this late was probably never read. Send it again in
 		// full next time rather than trust that it arrived.
 		e.sender.Forget()
 		e.logLimited(e.d.Now(), "late", "engine: answer slot=%d was late: ms=%d", p.slot, took.Milliseconds())
+	} else if full && p.noHold && !repeat {
+		// The game reads such a request early, and a read that finds nothing
+		// leaves it on the old state without a sign. Send a full state once
+		// more to the next request, so a missed one is made good; that one is
+		// not repeated in its turn.
+		e.sender.Forget()
+		e.repeatFull = true
 	}
 	if err := e.w.Sweep(SweepKeep); err != nil {
 		e.logSweep(err)
