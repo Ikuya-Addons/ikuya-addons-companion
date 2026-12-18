@@ -630,3 +630,233 @@ func TestRefusedKeysAreRememberedOnlyUpToABound(t *testing.T) {
 		t.Fatalf("%d refused keys remembered, want %d", len(s.refused), maxRefusedKeys)
 	}
 }
+
+func TestQueueRowCellSharesTheOpenSheetWithSongs(t *testing.T) {
+	s, dir := visible(t, 5)
+	if got := s.QueueCell("song", cellN(1)); got != CellQueued {
+		t.Fatalf("song: %v", got)
+	}
+	if got := s.QueueRowCell("row", cellN(2)); got != CellQueued {
+		t.Fatalf("row: %v", got)
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("flush wrote nothing")
+	}
+	song, okSong := s.Lookup("song")
+	row, okRow := s.Lookup("row")
+	if !okSong || !okRow || song != (CellRef{File: 1, Cell: 0}) || row != (CellRef{File: 1, Cell: 1}) {
+		t.Fatalf("song %v %v, row %v %v", song, okSong, row, okRow)
+	}
+	if !bytes.Equal(readFile(t, fileOf(dir, 1)), Sheet([][]byte{cellN(1), cellN(2)})) {
+		t.Fatal("the sheet does not hold both pictures in order")
+	}
+	if s.songFiles != 1 || s.rows != 1 {
+		t.Fatalf("song files %d, rows %d", s.songFiles, s.rows)
+	}
+}
+
+func TestQueueRowCellIgnoresTheSongShare(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range SongSheetBudget * SheetCells {
+		s.QueueCell(keyN(i), cellN(i))
+	}
+	if s.songFiles != SongSheetBudget {
+		t.Fatalf("song files %d", s.songFiles)
+	}
+	n := SongSheetBudget * SheetCells
+	if got := s.QueueCell("late song", cellN(n)); got != CellRefused {
+		t.Fatalf("song past the share: %v", got)
+	}
+	if got := s.QueueRowCell("row", cellN(n+1)); got != CellQueued {
+		t.Fatalf("row past the song share: %v", got)
+	}
+	if !s.FlushOpenSheet() {
+		t.Fatal("the row sheet was not written")
+	}
+	if ref, ok := s.Lookup("row"); !ok || ref.Cell != 0 {
+		t.Fatalf("lookup: %v %v", ref, ok)
+	}
+	if s.songFiles != SongSheetBudget || s.rows != SongSheetBudget+1 {
+		t.Fatalf("song files %d, rows %d", s.songFiles, s.rows)
+	}
+	if s.RefusesRow("another") {
+		t.Fatal("rows are refused though only the song share is used")
+	}
+}
+
+func TestSongCellJoiningARowSheetIsRefusedOnceSongShareIsUsed(t *testing.T) {
+	s, _ := visible(t, 5)
+	for i := range SongSheetBudget * SheetCells {
+		s.QueueCell(keyN(i), cellN(i))
+	}
+	n := SongSheetBudget * SheetCells
+	s.QueueRowCell("row", cellN(n))
+	if got := s.QueueCell("song", cellN(n+1)); got != CellRefused {
+		t.Fatalf("song joining a row sheet: %v", got)
+	}
+	if s.Held("song") {
+		t.Fatal("the refused song cell was kept")
+	}
+	if _, ok := s.refused["song"]; ok {
+		t.Fatal("a refusal that depends on the open sheet was remembered")
+	}
+	if !s.Refuses("song") {
+		t.Fatal("the song share is used up and the open sheet holds no song")
+	}
+	if got := s.QueueRowCell("row2", cellN(n+2)); got != CellQueued {
+		t.Fatalf("a row cell after a refused song: %v", got)
+	}
+
+	// With the share not used, the song joins and the sheet counts as a song sheet.
+	fresh, _ := visible(t, 5)
+	fresh.QueueRowCell("row", cellN(1))
+	if got := fresh.QueueCell("song", cellN(2)); got != CellQueued {
+		t.Fatalf("song joining a row sheet within the share: %v", got)
+	}
+	fresh.FlushOpenSheet()
+	if fresh.songFiles != 1 {
+		t.Fatalf("song files %d", fresh.songFiles)
+	}
+}
+
+func TestRowSheetsStopAtRowCoverBudget(t *testing.T) {
+	s, _ := visible(t, 5)
+	s.QueueRowCell("held", cellN(0))
+	s.FlushOpenSheet()
+	for i := range RowCoverBudget - 1 {
+		if s.Place(cover(t, byte(i))) == 0 {
+			t.Fatalf("cover %d refused inside the budget", i)
+		}
+	}
+	if s.RefusesRow("held") {
+		t.Fatal("a held key is refused")
+	}
+	if !s.RefusesRow("new") {
+		t.Fatal("the budget is used up, but a new key is not refused")
+	}
+	if got := s.QueueRowCell("new", cellN(1)); got != CellRefused {
+		t.Fatalf("past the budget: %v", got)
+	}
+	if _, ok := s.refused["new"]; !ok {
+		t.Fatal("the refusal was not remembered")
+	}
+	if got := s.QueueRowCell("held", cellN(0)); got != CellPlaced {
+		t.Fatalf("held key: %v", got)
+	}
+
+	// Row sheets count against the same total.
+	t2, _ := visible(t, 5)
+	for i := range 100 {
+		t2.Place(cover(t, byte(i)))
+	}
+	for i := range 20 * SheetCells {
+		if got := t2.QueueRowCell(keyN(i), cellN(i)); got == CellRefused {
+			t.Fatalf("row cell %d refused with room left", i)
+		}
+	}
+	n := 20 * SheetCells
+	if got := t2.QueueRowCell(keyN(n), cellN(n)); got != CellRefused {
+		t.Fatalf("past the shared budget: %v", got)
+	}
+}
+
+func TestRowCellOfAHeldKeyChangesNothing(t *testing.T) {
+	s, _ := visible(t, 5)
+	s.QueueRowCell("a", cellN(1))
+	s.FlushOpenSheet()
+	if got := s.QueueRowCell("a", cellN(1)); got != CellPlaced {
+		t.Fatalf("placed key: %v", got)
+	}
+	if s.OpenCells() != 0 || s.FlushOpenSheet() {
+		t.Fatal("a placed key opened a sheet")
+	}
+
+	// A key queued by a song is the same picture: it stays where it is and the
+	// sheet stays a song sheet.
+	s.QueueCell("song", cellN(2))
+	if got := s.QueueRowCell("song", cellN(2)); got != CellQueued {
+		t.Fatalf("queued key: %v", got)
+	}
+	if s.OpenCells() != 1 || !s.openSongs {
+		t.Fatalf("open cells %d, song sheet %v", s.OpenCells(), s.openSongs)
+	}
+}
+
+func TestQueueRowCellFullSheetWriteFailureLeavesCellsQueued(t *testing.T) {
+	s, dir := visible(t, 5)
+	path := fileOf(dir, 1)
+	os.Remove(path)
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := s.loads[0].next
+	for i := range SheetCells {
+		s.QueueRowCell(keyN(i), cellN(i))
+	}
+	if !s.SheetStuck() || s.OpenCells() != SheetCells {
+		t.Fatalf("stuck %v, open %d", s.SheetStuck(), s.OpenCells())
+	}
+	if s.loads[0].next != next || s.rows != 0 {
+		t.Fatalf("a failed write spent a file: next %d, rows %d", s.loads[0].next, s.rows)
+	}
+	if got := s.QueueRowCell("extra", cellN(99)); got != CellRefused {
+		t.Fatalf("extra: %v", got)
+	}
+	if _, ok := s.refused["extra"]; ok {
+		t.Fatal("a transient refusal was remembered")
+	}
+	if s.RefusesRow("extra") {
+		t.Fatal("a refusal that is not final was reported final")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !s.FlushOpenSheet() || s.SheetStuck() {
+		t.Fatal("the retry did not write the sheet")
+	}
+	if ref, ok := s.Lookup(keyN(15)); !ok || ref != (CellRef{File: 1, Cell: 15}) {
+		t.Fatalf("%v %v", ref, ok)
+	}
+	if s.rows != 1 || s.songFiles != 0 {
+		t.Fatalf("rows %d, song files %d", s.rows, s.songFiles)
+	}
+}
+
+func TestOpenCellsCountsQueuedCells(t *testing.T) {
+	s, _ := visible(t, 5)
+	if s.OpenCells() != 0 {
+		t.Fatalf("open %d", s.OpenCells())
+	}
+	s.QueueCell("song", cellN(1))
+	s.QueueRowCell("row", cellN(2))
+	s.QueueRowCell("row", cellN(2))
+	s.QueueRowCell("row2", cellN(3))
+	if s.OpenCells() != 3 {
+		t.Fatalf("open %d, want 3", s.OpenCells())
+	}
+	s.FlushOpenSheet()
+	if s.OpenCells() != 0 {
+		t.Fatalf("open %d after the flush", s.OpenCells())
+	}
+}
+
+func TestRowCellsAreForgottenOnANewLoad(t *testing.T) {
+	s, _ := visible(t, 5)
+	s.QueueRowCell("placed", cellN(1))
+	s.FlushOpenSheet()
+	s.QueueCell("song", cellN(2))
+	s.QueueRowCell("queued", cellN(3))
+	if !s.openSongs {
+		t.Fatal("the setup has no song sheet")
+	}
+	s.OnHello(6, true)
+	if s.OpenCells() != 0 || s.openSongs || s.Held("placed") || s.Held("queued") || s.Held("song") {
+		t.Fatalf("a new load kept state: open %d, song sheet %v", s.OpenCells(), s.openSongs)
+	}
+	if got := s.QueueRowCell("placed", cellN(1)); got != CellQueued {
+		t.Fatalf("the key of the old load: %v", got)
+	}
+	if s.openSongs {
+		t.Fatal("a row sheet of the new load counts as a song sheet")
+	}
+}

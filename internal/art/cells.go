@@ -77,12 +77,25 @@ func (s *Store) RegisterCell(key string, file, cell byte) {
 }
 
 // QueueCell gives key's picture, cell as PrepareCell made it, a place in the
-// running load. A held key changes nothing. A picture that is already a whole
-// file points at that file. Otherwise it joins the open sheet, which is
-// started only when there is none and written when it holds SheetCells.
-// A picture is refused when the game cannot see the pool, and, for the rest of
-// the load, when the song sheets' share or the row budget has run out.
+// running load, as a song's. A held key changes nothing. A picture that is
+// already a whole file points at that file. Otherwise it joins the open sheet,
+// which is started only when there is none and written when it holds
+// SheetCells. A picture is refused when the game cannot see the pool, and, for
+// the rest of the load, when the song sheets' share or the row budget has run
+// out. A song cell is also refused, without being remembered, when it would
+// join a sheet that holds no song while the song sheets' share is used up.
 func (s *Store) QueueCell(key string, cell []byte) CellState {
+	return s.queue(key, cell, true)
+}
+
+// QueueRowCell is QueueCell for the picture of a list row. It shares the open
+// sheet with songs, but only the row budget gates it: the song sheets' share
+// does not apply.
+func (s *Store) QueueRowCell(key string, cell []byte) CellState {
+	return s.queue(key, cell, false)
+}
+
+func (s *Store) queue(key string, cell []byte, songs bool) CellState {
 	if _, ok := s.cells[key]; ok {
 		return CellPlaced
 	}
@@ -106,33 +119,64 @@ func (s *Store) QueueCell(key string, cell []byte) CellState {
 		// asked for.
 		return CellRefused
 	}
-	if len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget) {
+	if len(s.open) == 0 && s.refusesNewSheet(songs) {
 		s.refuse(key)
+		return CellRefused
+	}
+	if songs && len(s.open) > 0 && !s.openSongs && s.songFiles >= SongSheetBudget {
+		// Joining would make the sheet count as a song sheet. Not final: the
+		// sheet may be written and then the song is refused for good.
 		return CellRefused
 	}
 	// The cell is kept: the caller reuses its buffer for the next picture.
 	s.openKeys[key] = len(s.open)
 	s.open = append(s.open, queuedCell{key: key, cell: slices.Clone(cell)})
+	if songs {
+		s.openSongs = true
+	}
 	if len(s.open) == SheetCells && s.writeOpen() {
 		return CellPlaced
 	}
 	return CellQueued
 }
 
-// Refuses reports whether a picture with key, not held, would be refused for
-// the rest of the load: it was refused before, or the song sheets' share or
-// the row budget is used up and no open sheet has room. A source that knows
-// this need not fetch the picture. It is false while the game must reload
-// first and while a full sheet waits on a write, when a refusal is not final.
-func (s *Store) Refuses(key string) bool {
+// refusesNewSheet reports whether a cell that would start a sheet is refused
+// for the rest of the load: the row budget is used up, or, for a song, its
+// share of it.
+func (s *Store) refusesNewSheet(songs bool) bool {
+	return s.rows >= RowCoverBudget || (songs && s.songFiles >= SongSheetBudget)
+}
+
+// Refuses reports whether a song's picture with key, not held, would be refused
+// for the rest of the load: it was refused before, or the song sheets' share or
+// the row budget is used up and no open sheet that holds a song has room. A
+// source that knows this need not fetch the picture. It is false while the game
+// must reload first and while a full sheet waits on a write, when a refusal is
+// not final.
+func (s *Store) Refuses(key string) bool { return s.refuses(key, true) }
+
+// RefusesRow is Refuses for the picture of a list row, which only the row
+// budget limits.
+func (s *Store) RefusesRow(key string) bool { return s.refuses(key, false) }
+
+func (s *Store) refuses(key string, songs bool) bool {
 	if s.Held(key) {
 		return false
 	}
 	if _, ok := s.refused[key]; ok {
 		return true
 	}
-	return s.live && s.mode == poolSeen && len(s.open) == 0 && (s.songFiles >= SongSheetBudget || s.rows >= RowCoverBudget)
+	if !s.live || s.mode != poolSeen {
+		return false
+	}
+	if len(s.open) == 0 {
+		return s.refusesNewSheet(songs)
+	}
+	return songs && !s.openSongs && s.songFiles >= SongSheetBudget
 }
+
+// OpenCells is how many pictures wait in the open sheet.
+func (s *Store) OpenCells() int { return len(s.open) }
 
 // SheetStuck reports whether the open sheet is full and waiting on a write
 // that failed: it takes no more cells until FlushOpenSheet gets it out, so a
@@ -159,7 +203,7 @@ func (s *Store) writeOpen() bool {
 	for i, q := range s.open {
 		cells[i] = q.cell
 	}
-	file, failed := s.placeCounted(Sheet(cells), true, true)
+	file, failed := s.placeCounted(Sheet(cells), true, s.openSongs)
 	switch {
 	case failed:
 		return false
@@ -174,6 +218,7 @@ func (s *Store) writeOpen() bool {
 		}
 	}
 	s.open = nil
+	s.openSongs = false
 	clear(s.openKeys)
 	return file != 0
 }

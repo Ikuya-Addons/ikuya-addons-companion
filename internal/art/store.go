@@ -62,7 +62,8 @@ type Store struct {
 	open      []queuedCell       // the sheet being filled, in cell order
 	openKeys  map[string]int     // the keys of open, with their place in it
 	refused   map[string]struct{}
-	songFiles int // files song sheets took in the running load
+	openSongs bool // the open sheet holds a song's cell
+	songFiles int  // files song sheets took in the running load
 
 	haveGen bool
 	gen     uint64
@@ -218,6 +219,7 @@ func (s *Store) OnHello(nonce uint32, sawPool bool) {
 		clear(s.openKeys)
 		clear(s.refused)
 		s.open = nil
+		s.openSongs = false
 		s.rows, s.songFiles = 0, 0
 		changed = true
 	}
