@@ -11,6 +11,7 @@ import (
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media/smtc"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 )
 
 // spotifyPorts is the range the extension is told to look in.
@@ -24,6 +25,8 @@ type spotifyLink struct {
 	ports []int
 	start func(spicetify.Options) (*spicetify.Server, error)
 	trim  func() // see spicetify.Options.Trim; set before Start
+	// tm is the -timing recorder; nil for none. Set before the engine opens.
+	tm *timing.Recorder
 	// direct is the direct Spotify connection; nil for none. The player chooser
 	// uses it while its switch is on.
 	direct *directLink
@@ -162,7 +165,13 @@ var newSystemPlayer = func(preferred string) (media.Player, error) {
 // extension in front of it while the link runs and the Spotify account
 // connection behind it once there is one.
 func openPlayer(preferred string, spot *spotifyLink, acct *spotifyAccount) (media.Player, error) {
-	p, err := newSystemPlayer(preferred)
+	var p media.Player
+	var err error
+	if spot.tm != nil {
+		p, err = smtc.NewTimed(preferred, art.Prepare, spot.tm)
+	} else {
+		p, err = newSystemPlayer(preferred)
+	}
 	if err != nil {
 		return nil, err
 	}

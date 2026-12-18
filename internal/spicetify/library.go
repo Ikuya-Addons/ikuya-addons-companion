@@ -257,8 +257,14 @@ func (s *Source) runDiskLoad(sess *session, disk *diskCovers, wants []diskWant) 
 		wg.Go(func() {
 			for w := range jobs {
 				var cover []byte
-				if raw := disk.load(imageDiskKey, w.ck); raw != nil {
-					if cover = art.PrepareCell(raw); cover == nil {
+				tl := s.stamp()
+				raw := disk.load(imageDiskKey, w.ck)
+				loaded := since(tl)
+				if raw != nil {
+					td := s.stamp()
+					cover = art.PrepareCell(raw)
+					s.coverEvent("rows", "disk", loaded, since(td), cover != nil, len(raw))
+					if cover == nil {
 						disk.remove(imageDiskKey, w.ck)
 					}
 				}
@@ -362,6 +368,7 @@ func (s *Source) pageList(out protocol.List, uri string) protocol.List {
 	default:
 		out.Total = protocol.ClampU16(e.total)
 		out.Tracks = e.tracks
+		s.tm.Begin("page").Int("off", int64(key.offset)).Int("rows", int64(len(e.tracks))).Ms("ms", 0).Word("cache", "hit").Bool("ok", true).End()
 		s.readAhead(uri, key.offset+protocol.MaxListRows, e.total)
 	}
 	return out
@@ -417,17 +424,21 @@ func (s *Source) readAhead(uri string, offset, total int) {
 			return
 		}
 	}
-	s.startFetch(key)
+	s.startFetchFor(key, "readahead")
 }
 
 // startFetch begins fetching the page unless that is already under way. It
 // reports false when the server is closing. Callers hold mu.
-func (s *Source) startFetch(key pageKey) bool {
+func (s *Source) startFetch(key pageKey) bool { return s.startFetchFor(key, "miss") }
+
+// startFetchFor is startFetch for a page wanted now ("miss") or read ahead of
+// the game's ask ("readahead"), which the timing aid tells apart.
+func (s *Source) startFetchFor(key pageKey, cache string) bool {
 	if _, busy := s.lib.inflight[key]; busy {
 		return true
 	}
 	sess, gen := s.sess, s.lib.gen
-	if !s.spawn(func() { s.fetchPage(sess, key, gen) }) {
+	if !s.spawn(func() { s.fetchPage(sess, key, gen, cache) }) {
 		return false
 	}
 	if s.lib.inflight == nil {
@@ -439,12 +450,14 @@ func (s *Source) startFetch(key pageKey) bool {
 
 // fetchPage asks the extension for one page of songs and keeps the answer,
 // unless the connection or the library changed meanwhile.
-func (s *Source) fetchPage(sess *session, key pageKey, gen uint64) {
+func (s *Source) fetchPage(sess *session, key pageKey, gen uint64, cache string) {
 	e := pageEntry{failed: true}
+	tf := s.stamp()
 	arg := map[string]any{"uri": key.uri, "offset": key.offset, "limit": protocol.MaxListRows}
 	if r, err := s.exchange(sess, "tracks", arg, pageTimeout); err == nil && r.err == nil && r.tracks != nil {
 		e = pageEntry{total: r.tracks.total, tracks: r.tracks.tracks, ids: r.tracks.ids, cks: r.tracks.cks}
 	}
+	s.tm.Begin("page").Int("off", int64(key.offset)).Int("rows", int64(len(e.tracks))).Ms("ms", since(tf)).Word("cache", cache).Bool("ok", !e.failed).End()
 	moved := false
 	s.mu.Lock()
 	if s.lib.inflight[key] == gen {

@@ -81,6 +81,10 @@ type Writer struct {
 	token  uint32 // current session token; 0 until StartSession
 	rand   func() (uint32, error)
 	pool   uint32 // slot count; 0 means protocol.PoolSize
+
+	// lastFrames and lastBytes count the slot files and font bytes written by
+	// the latest SendNoChange or Send, for the timing aid. Guarded by mu.
+	lastFrames, lastBytes int
 }
 
 // Option configures a Writer.
@@ -145,6 +149,8 @@ func (w *Writer) writeAtomic(name string, body []byte) error {
 		return errors.New("link: slot body too large")
 	}
 	tmp := filepath.Join(w.dir, w.tmpName())
+	w.lastFrames++
+	w.lastBytes += len(font)
 	if err := w.fs.WriteFile(tmp, font); err != nil {
 		_ = w.fs.Remove(tmp)
 		return err
@@ -231,11 +237,20 @@ func (w *Writer) EnsurePool() (created int, err error) {
 	return created, nil
 }
 
+// LastWrite is how many slot files, and how many bytes of them, the latest
+// SendNoChange or Send wrote (attempted, when it failed). It is a measuring aid.
+func (w *Writer) LastWrite() (frames, bytes int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastFrames, w.lastBytes
+}
+
 // SendNoChange answers slot with "nothing changed: your own extrapolation still
 // stands". It does not advance the message sequence.
 func (w *Writer) SendNoChange(slot uint32) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.lastFrames, w.lastBytes = 0, 0
 	if err := w.checkSlots(slot, 1); err != nil {
 		return err
 	}
@@ -253,6 +268,7 @@ func (w *Writer) SendNoChange(slot uint32) error {
 func (w *Writer) Send(slot uint32, msgType byte, payload []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.lastFrames, w.lastBytes = 0, 0
 	frames := protocol.Encode(msgType, w.seq, payload)
 	if frames == nil {
 		return errors.New("link: payload too large")

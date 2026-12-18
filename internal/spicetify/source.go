@@ -10,6 +10,7 @@ import (
 
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 )
 
 // ackTimeout is how long Do waits for the extension's answer. A variable so
@@ -211,6 +212,81 @@ type Source struct {
 	disk        *diskCovers // prepared covers kept between runs; nil for none
 	closer      func()      // stops the work of a Source made by NewSource; nil when a Server owns it
 	trim        func()      // asked for when a burst of cover work ends; nil for none. Set before use
+
+	// tm records the measuring lines of the -timing flag; nil for none. Set
+	// before use. tmWait is when each sheet was first found incomplete, kept
+	// only while tm is set; mu guards it.
+	tm     *timing.Recorder
+	tmWait map[sheetWaitKey]time.Time
+}
+
+// sheetWaitKey names one sheet of covers for the timing aid.
+type sheetWaitKey struct {
+	search bool
+	rev    uint8
+	block  int
+}
+
+// SetTiming makes the Source record its fetches and builds into r (nil for
+// none). Call it before the first Attach.
+func (s *Source) SetTiming(r *timing.Recorder) { s.tm = r }
+
+// stamp is the time to measure from, the zero time when nothing is recorded.
+func (s *Source) stamp() time.Time {
+	if s.tm == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+// since is the time since a stamp, 0 for the zero stamp.
+func since(t time.Time) time.Duration {
+	if t.IsZero() {
+		return 0
+	}
+	return time.Since(t)
+}
+
+// coverEvent records one picture got: from the page or the disk cache, for
+// the library's rows, a search's rows or a song.
+func (s *Source) coverEvent(forWord, src string, fetch, decode time.Duration, ok bool, size int) {
+	s.tm.Begin("cover").Word("src", src).Word("for", forWord).Ms("fetchMs", fetch).Ms("decodeMs", decode).
+		Bool("ok", ok).Int("bytes", int64(size)).End()
+}
+
+// sheetPending notes that the sheet k was found incomplete, the first time.
+// Callers hold mu.
+func (s *Source) sheetPending(k sheetWaitKey) {
+	if s.tm == nil {
+		return
+	}
+	if _, ok := s.tmWait[k]; ok {
+		return
+	}
+	if s.tmWait == nil || len(s.tmWait) > 256 {
+		s.tmWait = map[sheetWaitKey]time.Time{}
+	}
+	s.tmWait[k] = time.Now()
+}
+
+// sheetBuilt records the sheet k built from cells covers: how long it waited
+// for its covers since first found incomplete, and how long building took.
+// Callers hold mu.
+func (s *Source) sheetBuilt(k sheetWaitKey, cells int, build time.Duration, size int) {
+	if s.tm == nil {
+		return
+	}
+	var wait time.Duration
+	if at, ok := s.tmWait[k]; ok {
+		wait = time.Since(at)
+		delete(s.tmWait, k)
+	}
+	forWord := "rows"
+	if k.search {
+		forWord = "search"
+	}
+	s.tm.Begin("sheet").Word("for", forWord).Word("stage", "build").Int("cells", int64(cells)).
+		Ms("waitMs", wait).Ms("buildMs", build).Int("bytes", int64(size)).End()
 }
 
 // trimMemory tells the owner a burst of cover work has ended, so freed memory

@@ -29,6 +29,13 @@ func (e *Engine) onRequest(m link.StripMessage, now time.Time, queue bool) {
 		return
 	}
 	e.pending = &pendingRequest{slot: slot, queue: queue, first: now}
+	if e.d.Timing != nil {
+		kind := "state"
+		if queue {
+			kind = "queue"
+		}
+		e.d.Timing.Begin("req").Word("kind", kind).Int("slot", int64(slot)).End()
+	}
 }
 
 // onListRequest records a request for a page of the library, with the same
@@ -46,6 +53,10 @@ func (e *Engine) onListRequest(m link.StripMessage, now time.Time) {
 		return
 	}
 	e.pending = &pendingRequest{slot: slot, list: &req, first: now}
+	if e.d.Timing != nil {
+		e.d.Timing.Begin("req").Word("kind", listKindWord(req.Kind)).Int("slot", int64(slot)).
+			Int("off", int64(req.Offset)).Int("item", int64(req.Item)).End()
+	}
 }
 
 // servePending answers the pending request unless a command is still settling.
@@ -83,7 +94,12 @@ func (e *Engine) servePending(now time.Time) {
 	// The addon dates a position by when it showed the request, so the answer
 	// must carry the position as of then, not as of now: an answer held for a
 	// command to settle would otherwise run the bar that much ahead.
-	full, err := e.sender.Answer(p.slot, asOf(e.state(now), now, p.first), p.first)
+	st := asOf(e.state(now), now, p.first)
+	var t0 time.Time
+	if e.d.Timing != nil {
+		t0 = time.Now()
+	}
+	full, err := e.sender.Answer(p.slot, st, p.first)
 	if err != nil {
 		// Not marked answered: it stays pending and is retried every AnswerRetry.
 		p.retryAt = now.Add(AnswerRetry)
@@ -97,6 +113,9 @@ func (e *Engine) servePending(now time.Time) {
 		kind = "full"
 	}
 	took := e.d.Now().Sub(p.first)
+	if e.d.Timing != nil {
+		e.timeAnswer("state", p.slot, kind, 0, time.Since(t0), took)
+	}
 	if e.d.Trace != nil {
 		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
@@ -125,13 +144,17 @@ func (e *Engine) serveQueue(p *pendingRequest, now time.Time) {
 		tracks, rev = e.player.Queue()
 	}
 	body := protocol.EncodeQueue(rev, tracks)
+	var t0 time.Time
+	if e.d.Timing != nil {
+		t0 = time.Now()
+	}
 	if err := e.w.Send(p.slot, protocol.MsgQueue, body); err != nil {
 		p.retryAt = now.Add(AnswerRetry)
 		e.logLimited(now, fmt.Sprintf("ans:%d", p.slot), "engine: answer slot=%d failed: %v", p.slot, err)
 		return
 	}
 	// A long queue takes consecutive slots; the addon cannot ask inside them.
-	e.sideAnswered(p, protocol.MsgQueue, body, "queue")
+	e.sideAnswered(p, protocol.MsgQueue, body, "queue", "ok", 0, t0)
 }
 
 // serveList answers a library request with whatever the player makes of it;
@@ -170,12 +193,96 @@ func (e *Engine) serveList(p *pendingRequest, now time.Time) {
 		e.placeIndexCovers(&l)
 	}
 	body := protocol.EncodeList(l)
+	var t0 time.Time
+	if e.d.Timing != nil {
+		t0 = time.Now()
+	}
 	if err := e.w.Send(p.slot, protocol.MsgList, body); err != nil {
 		p.retryAt = now.Add(AnswerRetry)
 		e.logLimited(now, fmt.Sprintf("ans:%d", p.slot), "engine: answer slot=%d failed: %v", p.slot, err)
 		return
 	}
-	e.sideAnswered(p, protocol.MsgList, body, "list")
+	e.sideAnswered(p, protocol.MsgList, body, "list", listResult(l), listPending(l), t0)
+}
+
+// timeAnswer records one answer written: how long it was held, how long the
+// slot files took to write, and their number and size.
+func (e *Engine) timeAnswer(kind string, slot uint32, result string, pending int, wrote, total time.Duration) {
+	frames, size := e.w.LastWrite()
+	ln := e.d.Timing.Begin("ans").Word("kind", kind).Int("slot", int64(slot)).Word("result", result)
+	if pending > 0 {
+		ln = ln.Int("pending", int64(pending))
+	}
+	ln.Int("frames", int64(frames)).Int("bytes", int64(size)).
+		Ms("heldMs", max(total-wrote, 0)).Ms("writeMs", wrote).Ms("totalMs", total).End()
+}
+
+// listKindWord is a fixed word for a kind of list request, for the timing aid.
+func listKindWord(kind byte) string {
+	switch kind {
+	case protocol.ListIndex:
+		return "index"
+	case protocol.ListTracks:
+		return "tracks"
+	case protocol.ListCovers:
+		return "covers"
+	case protocol.ListTrackID:
+		return "trackid"
+	case protocol.ListSearch:
+		return "search"
+	case protocol.ListSearchTracks:
+		return "searchtracks"
+	case protocol.ListSearchCovers:
+		return "searchcovers"
+	case protocol.ListLyrics:
+		return "lyrics"
+	case protocol.ListSearchTrackID:
+		return "searchtrackid"
+	case protocol.ListSongCovers:
+		return "songcovers"
+	case protocol.ListSearchSongCovers:
+		return "searchsongcovers"
+	}
+	return "other"
+}
+
+// listForWord says whose pictures a list answer places: the library's rows or
+// a search's.
+func listForWord(kind byte) string {
+	if kind == protocol.ListSearch || kind == protocol.ListSearchCovers {
+		return "search"
+	}
+	return "rows"
+}
+
+// listResult is a fixed word for a list answer's status; an ok answer that
+// still waits on pictures reads "pending".
+func listResult(l protocol.List) string {
+	switch l.Status {
+	case protocol.ListOK:
+		if listPending(l) > 0 {
+			return "pending"
+		}
+		return "ok"
+	case protocol.ListLoading:
+		return "loading"
+	case protocol.ListStale:
+		return "stale"
+	case protocol.ListNone:
+		return "none"
+	case protocol.ListFailed:
+		return "failed"
+	}
+	return "other"
+}
+
+// listPending is how many pictures a list answer says are still to come.
+func listPending(l protocol.List) int {
+	switch l.Kind {
+	case protocol.ListCovers, protocol.ListSearchCovers, protocol.ListSongCovers, protocol.ListSearchSongCovers:
+		return int(l.Total)
+	}
+	return int(l.CoversPending)
 }
 
 // waitsForPage reports whether a request of this kind is held for ListWait
@@ -199,7 +306,7 @@ func (e *Engine) placeIndexCovers(l *protocol.List) {
 		return
 	}
 	l.Index = slices.Clone(l.Index) // the player's rows are not ours to change
-	files := e.placeAll(l.IndexCovers)
+	files := e.placeAll(l.IndexCovers, listForWord(l.Kind))
 	for i, n := range files {
 		if i < len(l.Index) {
 			l.Index[i].Art = n
@@ -224,7 +331,7 @@ func (e *Engine) registerCells(keys []string, files []byte, offset uint16) {
 // placeAll gives each picture its pool file, 0 for none. Rows next to one
 // another usually share a picture (a sheet of several covers), which is then
 // placed once.
-func (e *Engine) placeAll(pictures [][]byte) []byte {
+func (e *Engine) placeAll(pictures [][]byte, forWord string) []byte {
 	out := make([]byte, len(pictures))
 	var last []byte
 	var lastFile byte
@@ -234,7 +341,15 @@ func (e *Engine) placeAll(pictures [][]byte) []byte {
 		case len(last) == len(c) && &last[0] == &c[0]:
 			out[i] = lastFile
 		default:
-			last, lastFile = c, e.covers.Place(c)
+			last = c
+			if e.d.Timing != nil {
+				t0 := time.Now()
+				lastFile = e.covers.Place(c)
+				e.d.Timing.Begin("sheet").Word("for", forWord).Word("stage", "write").Ms("writeMs", time.Since(t0)).
+					Int("bytes", int64(len(c))).Bool("placed", lastFile != 0).End()
+			} else {
+				lastFile = e.covers.Place(c)
+			}
 			out[i] = lastFile
 		}
 	}
@@ -249,7 +364,7 @@ func (e *Engine) coversList(req protocol.ListRequest) protocol.List {
 	l := protocol.List{Kind: req.Kind, Status: a.Status, Rev: a.Rev, Offset: a.Offset, Total: a.Pending}
 	l.Covers = make([]byte, len(a.Covers))
 	if e.covers != nil {
-		l.Covers = e.placeAll(a.Covers)
+		l.Covers = e.placeAll(a.Covers, listForWord(req.Kind))
 		e.registerCells(a.Keys, l.Covers, a.Offset)
 	}
 	return l
@@ -328,7 +443,14 @@ func (e *Engine) songCoversList(req protocol.ListRequest, now time.Time) (l prot
 			if p != nil {
 				p.flushed = true
 			}
-			e.covers.FlushOpenSheet()
+			if e.d.Timing != nil {
+				t0 := time.Now()
+				written := e.covers.FlushOpenSheet()
+				e.d.Timing.Begin("sheet").Word("for", "songs").Word("stage", "write").Int("cells", int64(len(waiting))).
+					Ms("writeMs", time.Since(t0)).Int("bytes", int64(art.SheetBytes)).Bool("placed", written).End()
+			} else {
+				e.covers.FlushOpenSheet()
+			}
 			waiting = e.settleSongRows(l.SongCovers, rows, waiting)
 		}
 		total += len(waiting)
@@ -365,10 +487,17 @@ func songCover(ref art.CellRef) protocol.SongCover {
 
 // sideAnswered closes a request answered beside the state: every slot the
 // answer took counts as used, and the writer is swept.
-func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind string) {
+func (e *Engine) sideAnswered(p *pendingRequest, msgType byte, body []byte, kind, result string, pending int, t0 time.Time) {
 	last := p.slot + uint32(len(protocol.Encode(msgType, 0, body))) - 1
 	e.highest, e.pending = last, nil
 	took := e.d.Now().Sub(p.first)
+	if e.d.Timing != nil {
+		word := kind
+		if p.list != nil {
+			word = listKindWord(p.list.Kind)
+		}
+		e.timeAnswer(word, p.slot, result, pending, time.Since(t0), took)
+	}
 	if e.d.Trace != nil {
 		e.d.Trace("engine: answer slot=%d kind=%s ms=%d", p.slot, kind, took.Milliseconds())
 	}
@@ -406,7 +535,14 @@ func (e *Engine) onCommand(m link.StripMessage, now time.Time) {
 	default:
 	}
 	start := e.d.Now()
+	var t0 time.Time
+	if e.d.Timing != nil {
+		t0 = time.Now()
+	}
 	err = e.player.Do(c)
+	if e.d.Timing != nil {
+		e.d.Timing.Begin("cmd").Word("kind", cmdWord(c)).Ms("ms", time.Since(t0)).Bool("ok", err == nil).End()
+	}
 	if d := e.d.Now().Sub(start); d > slowDo {
 		e.d.Log("engine: command %#x took %v", c.ID, d)
 	}
@@ -421,6 +557,53 @@ func (e *Engine) onCommand(m link.StripMessage, now time.Time) {
 	}
 	e.lastCmdAt, e.cmdWait, e.lastCmd = now, true, c.ID
 	e.seekWait, e.seekAt = c.ID == protocol.CmdSeek, now // any newer command replaces the seek rule
+}
+
+// cmdWord is a fixed word for a command, for the timing aid.
+func cmdWord(c protocol.Command) string {
+	switch c.ID {
+	case protocol.CmdPlay:
+		return "play"
+	case protocol.CmdPause:
+		return "pause"
+	case protocol.CmdNext:
+		return "next"
+	case protocol.CmdPrev:
+		return "prev"
+	case protocol.CmdSeek:
+		return "seek"
+	case protocol.CmdShuffle:
+		return "shuffle"
+	case protocol.CmdRepeat:
+		return "repeat"
+	case protocol.CmdLike:
+		return "like"
+	case protocol.CmdPlayList:
+		return "playlist"
+	case protocol.CmdPlayTrack:
+		return "playtrack"
+	case protocol.CmdQueueTrack:
+		return "queuetrack"
+	case protocol.CmdVolume:
+		return "volume"
+	case protocol.CmdQueueEdit:
+		return "queueedit"
+	case protocol.CmdSearch:
+		switch c.SearchOp {
+		case protocol.SearchOpQuery:
+			return "search"
+		case protocol.SearchOpSuggest:
+			return "suggest"
+		case protocol.SearchOpArtist:
+			return "artist"
+		case protocol.SearchOpBack:
+			return "searchback"
+		}
+		return "searchop"
+	case protocol.CmdSearchPlay:
+		return "searchplay"
+	}
+	return "other"
 }
 
 // asOf returns st, read at now, as it was at the earlier instant then: a

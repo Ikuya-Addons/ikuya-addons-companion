@@ -17,6 +17,7 @@ import (
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/link"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/wow"
 )
 
@@ -149,6 +150,9 @@ type Deps struct {
 	// default) drops it: a line every few seconds for as long as music plays is
 	// a measurement aid, not something a user's log should fill up with.
 	Trace func(format string, args ...any)
+	// Timing receives the measuring lines of the -timing flag. Nil (production
+	// default) records nothing.
+	Timing *timing.Recorder
 	// NewWriter makes the link.Writer for a link directory. Nil means
 	// link.NewWriter(dir, 0), the production pool. Tests supply one with a small
 	// pool.
@@ -234,6 +238,16 @@ type Engine struct {
 	seekWait  bool      // the last accepted command was a seek and no tick has followed
 	seekAt    time.Time // when that seek was accepted
 
+	// parts is the time the running tick spent in scan, cover and serve; it is
+	// kept only while Deps.Timing is set.
+	parts [3]time.Duration
+	// nowSeenAt is when the playing track was last seen to change, and nowKey
+	// the track it was; nowGen is the cover generation last placed. Kept only
+	// while Deps.Timing is set. nowKey is a hash, never logged.
+	nowSeenAt time.Time
+	nowKey    uint64
+	nowGen    uint64
+
 	logAt map[string]time.Time
 	// logLast is the last message logChanged wrote for each key.
 	logLast map[string]string
@@ -283,6 +297,11 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 	if e.player != nil && p >= Listening {
 		ps := e.player.State(e.d.Now())
 		title, artist = ps.Title, ps.Artist
+		if e.d.Timing != nil {
+			if k := trackHash(title, artist); k != e.nowKey {
+				e.nowKey, e.nowSeenAt = k, time.Now()
+			}
+		}
 	}
 	now := e.d.Now()
 	if p != Listening {
@@ -296,6 +315,19 @@ func (e *Engine) publish(p Phase, fast, minimized bool) {
 	e.fast, e.min = fast, minimized
 	e.slow = p == Listening && now.Sub(e.listenAt) >= ListenFast
 	e.mu.Unlock()
+}
+
+// trackHash is a 64-bit FNV-1a hash of the title and artist, used only to see
+// that the track changed; nothing of the text is kept or written.
+func trackHash(title, artist string) uint64 {
+	h := uint64(14695981039346656037)
+	for _, s := range [2]string{title, artist} {
+		for i := 0; i < len(s); i++ {
+			h = (h ^ uint64(s[i])) * 1099511628211
+		}
+		h = (h ^ 0xff) * 1099511628211
+	}
+	return h
 }
 
 // logLimited logs msg at most once per logEvery for the same key.
@@ -331,6 +363,17 @@ func (e *Engine) clearLogged(key string) { delete(e.logLast, key) }
 
 // Tick performs one step. The runner calls it every Interval().
 func (e *Engine) Tick() {
+	if e.d.Timing == nil {
+		e.tick(false)
+		return
+	}
+	start := time.Now()
+	e.parts = [3]time.Duration{}
+	e.tick(true)
+	e.d.Timing.Tick(start, time.Since(start), e.parts)
+}
+
+func (e *Engine) tick(timed bool) {
 	now := e.d.Now()
 	ws := e.d.Windows()
 	if len(ws) == 0 {
@@ -345,11 +388,24 @@ func (e *Engine) Tick() {
 	e.ensurePlayer(now)
 	e.drainChanges()
 	e.settleSeek(now)
+	var t time.Time
+	if timed {
+		t = time.Now()
+	}
 	e.scan(ws, now)
+	if timed {
+		e.parts[0], t = time.Since(t), time.Now()
+	}
 	if e.linked {
 		e.coverSlot(now) // written now, so the answer that names it is not held up
 	}
+	if timed {
+		e.parts[1], t = time.Since(t), time.Now()
+	}
 	e.servePending(now)
+	if timed {
+		e.parts[2] = time.Since(t)
+	}
 	allMin := allMinimized(ws)
 	if e.linked {
 		e.publish(Linked, !allMin, allMin)
@@ -527,11 +583,29 @@ func (e *Engine) coverSlot(now time.Time) byte {
 		return 0
 	}
 	img, gen := e.player.Cover()
+	var t0 time.Time
+	if e.d.Timing != nil && gen != e.nowGen {
+		t0 = time.Now()
+	}
 	slot := e.covers.Slot(img, gen)
+	if !t0.IsZero() {
+		e.noteNowCover(t0, gen, len(img), slot)
+	}
 	if err := e.covers.Err(); err != nil {
 		e.logLimited(now, "cover", "engine: cover: %v", err)
 	}
 	return slot
+}
+
+// noteNowCover records the playing track's cover being placed in its file: how
+// long since the track change was seen, and how long the placing took.
+func (e *Engine) noteNowCover(t0 time.Time, gen uint64, size int, slot byte) {
+	e.nowGen = gen
+	ln := e.d.Timing.Begin("now").Word("step", "write").Ms("writeMs", time.Since(t0)).Int("bytes", int64(size)).Bool("placed", slot != 0)
+	if !e.nowSeenAt.IsZero() {
+		ln = ln.Ms("sinceChangeMs", time.Since(e.nowSeenAt))
+	}
+	ln.End()
 }
 
 func (e *Engine) ensurePlayer(now time.Time) {

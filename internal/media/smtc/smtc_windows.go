@@ -11,6 +11,7 @@ import (
 
 	mediapkg "github.com/Ikuya-Addons/ikuya-addons-companion/internal/media"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/protocol"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 )
 
 const (
@@ -38,6 +39,7 @@ type request struct {
 type player struct {
 	preferred string
 	prepare   func([]byte) []byte // nil: covers are handed on as the app published them
+	tm        *timing.Recorder    // the -timing aid; nil for none
 
 	mu       sync.Mutex
 	snap     snapshot
@@ -60,9 +62,16 @@ type player struct {
 // when not nil, is applied to each new cover on the worker before Cover hands
 // it out; it returns nil for a picture it cannot use.
 func New(preferred string, prepareCover func([]byte) []byte) (mediapkg.Player, error) {
+	return NewTimed(preferred, prepareCover, nil)
+}
+
+// NewTimed is New with the -timing recorder tm (nil for none), which gets one
+// line per cover read.
+func NewTimed(preferred string, prepareCover func([]byte) []byte, tm *timing.Recorder) (mediapkg.Player, error) {
 	p := &player{
 		preferred: preferred,
 		prepare:   prepareCover,
+		tm:        tm,
 		changes:   make(chan struct{}, 1),
 		refresh:   make(chan struct{}, 1),
 		reqs:      make(chan request),

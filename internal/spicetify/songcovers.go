@@ -418,18 +418,31 @@ func (s *Source) forgetSong(w songWant) bool {
 // disk cache, and starts what waits. It holds no lock while it waits.
 func (s *Source) fetchSong(sess *session, disk *diskCovers, w songWant) {
 	var cover, raw []byte
-	if r := disk.load(imageDiskKey, w.ck); r != nil {
-		if cover = art.PrepareCell(r); cover == nil {
+	tl := s.stamp()
+	r := disk.load(imageDiskKey, w.ck)
+	loaded := since(tl)
+	if r != nil {
+		td := s.stamp()
+		cover = art.PrepareCell(r)
+		s.coverEvent("songs", "disk", loaded, since(td), cover != nil, len(r))
+		if cover == nil {
 			disk.remove(imageDiskKey, w.ck)
 		}
 	}
 	fromDisk := cover != nil
 	forgotten := false
 	if cover == nil {
+		tf := s.stamp()
 		if r, err := s.exchange(sess, "cover", map[string]any{"uri": trackURIPrefix + w.id}, coverTimeout); err == nil && r.err == nil {
+			fetched := since(tf)
+			td := s.stamp()
 			cover, raw = art.PrepareCell(r.image), r.image
-		} else if err == nil && errors.Is(r.err, ErrUnknownSong) {
-			forgotten = true
+			s.coverEvent("songs", "page", fetched, since(td), cover != nil, len(raw))
+		} else {
+			s.coverEvent("songs", "page", since(tf), 0, false, 0)
+			if err == nil && errors.Is(r.err, ErrUnknownSong) {
+				forgotten = true
+			}
 		}
 	}
 	s.mu.Lock()

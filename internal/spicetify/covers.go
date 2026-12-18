@@ -104,6 +104,7 @@ func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 		}
 		e, ok := s.covers.entries[it.uri]
 		if !ok || s.covers.fetching[it.uri] || s.covers.loading[it.uri] || (e.failed && now.Sub(e.at) >= coverRetry) {
+			s.sheetPending(sheetWaitKey{block: block})
 			return nil, true
 		}
 		if e.failed {
@@ -113,7 +114,17 @@ func (s *Source) sheetFor(idx int) (sheet []byte, pending bool) {
 		}
 		cells[n] = e.cover
 	}
+	tb := s.stamp()
 	b := builtSheet{block: block, gen: s.covers.gen, retryAt: retryAt, data: art.Sheet(cells[:])}
+	if s.tm != nil {
+		n := 0
+		for _, it := range items[first:min(len(items), first+art.SheetCells)] {
+			if it.art {
+				n++
+			}
+		}
+		s.sheetBuilt(sheetWaitKey{block: block}, n, since(tb), len(b.data))
+	}
 	s.covers.sheets = slices.DeleteFunc(s.covers.sheets, func(o builtSheet) bool { return o.block == block })
 	s.covers.sheets = append([]builtSheet{b}, s.covers.sheets...)
 	if len(s.covers.sheets) > maxBuiltSheets {
@@ -353,11 +364,17 @@ func (s *Source) nextWanted() string {
 func (s *Source) fetchCover(sess *session, uri, ck string) {
 	for {
 		var cover, raw []byte
+		var decoded time.Duration
+		tf := s.stamp()
 		r, err := s.exchange(sess, "cover", map[string]any{"uri": uri}, coverTimeout)
+		fetched := since(tf)
 		if err == nil && r.err == nil {
+			td := s.stamp()
 			cover = art.PrepareCell(r.image)
+			decoded = since(td)
 			raw = r.image
 		}
+		s.coverEvent("rows", "page", fetched, decoded, cover != nil, len(raw))
 		s.mu.Lock()
 		// A connection that ended is not the picture's fault: leave no entry,
 		// so the next connection asks again.

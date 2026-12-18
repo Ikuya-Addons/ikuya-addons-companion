@@ -27,6 +27,7 @@ import (
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/secret"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spicetify"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/spotifyapi"
+	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/timing"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/tray"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/ui"
 	"github.com/Ikuya-Addons/ikuya-addons-companion/internal/update"
@@ -50,6 +51,7 @@ func main() {
 func run() int {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	trace := flag.Bool("trace", false, "log one line per answer (for measuring; off by default so the log stays small)")
+	timingOn := flag.Bool("timing", false, "write timing.log beside the log: one line per wait (for measuring; off by default)")
 	updated := flag.Bool("updated", false, "set by the updater on the new program it starts")
 	restartGame := flag.Bool("restart-game", false, "set with -updated when the update added addon files, which the game only sees after a restart")
 	addonUpdated := flag.Bool("addon-updated", false, "set with -updated when the update also installed the addon")
@@ -138,9 +140,20 @@ func run() int {
 	// memory goes back to the system; see memtune.
 	trim := memtune.NewReleaser().Request
 	ui.OnClosed = trim
+	var tm *timing.Recorder // nil unless -timing: every method then does nothing
+	if *timingOn && cfgPath != "" {
+		var terr error
+		if tm, terr = timing.Open(filepath.Dir(cfgPath)); terr != nil {
+			logger("main: timing: %v; no timing file", terr)
+			tm = nil
+		}
+		defer tm.Close()
+	}
 	spot := newSpotifyLink(store, logger)
 	spot.trim = trim
+	spot.tm = tm
 	direct := newDirectLink(logger)
+	direct.src.SetTiming(tm)
 	if store.Get().NoPictureCache {
 		_ = spicetify.ClearCovers(coverDir()) // left from before it was turned off
 	}
@@ -163,7 +176,7 @@ func run() int {
 		restart: func() { host.Restart() },
 		// The account asks Spotify nothing unless Spotify Dev App is the picked mode.
 	})
-	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, logger) }, logger)
+	host = newLinkHost(func() (*engine.Engine, func(), error) { return buildEngine(store, spot, acct, traceLog, tm, logger) }, logger)
 	// Before the first engine, so its player already has the connection.
 	acct.Start()
 
@@ -401,7 +414,7 @@ func ownExe() (string, error) {
 // returned function releases what the engine used once its runner has ended.
 // The music app and the game folder are read from the store when the engine
 // asks for them, so a change takes effect without waiting for a rebuild.
-func buildEngine(store *config.Store, spot *spotifyLink, acct *spotifyAccount, trace func(string, ...any), logf func(string, ...any)) (*engine.Engine, func(), error) {
+func buildEngine(store *config.Store, spot *spotifyLink, acct *spotifyAccount, trace func(string, ...any), tm *timing.Recorder, logf func(string, ...any)) (*engine.Engine, func(), error) {
 	cfg := store.Get()
 	capt, err := capture.New(cfg.CaptureMethod)
 	if err != nil {
@@ -413,6 +426,7 @@ func buildEngine(store *config.Store, spot *spotifyLink, acct *spotifyAccount, t
 	}
 	eng := engine.New(engine.Deps{
 		Trace:   trace,
+		Timing:  tm,
 		Windows: wow.Windows,
 		Capture: capt,
 		Player: func() (media.Player, error) {

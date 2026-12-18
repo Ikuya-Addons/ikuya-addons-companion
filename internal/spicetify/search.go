@@ -64,6 +64,11 @@ type resultSet struct {
 	fetching int            // covers under way
 	cgen     uint64         // goes up whenever a cell changes
 	sheets   []builtSheet   // most recent first
+
+	// began and bumped are when the command that made the set arrived and how
+	// long making the set (the revision bump) took; zero unless timing is on.
+	began  time.Time
+	bumped time.Duration
 }
 
 // searchState holds the current result set and the one before it, which Back
@@ -146,6 +151,7 @@ var (
 // extension is asked on a goroutine of the server; the set turns ok or failed
 // when the answer comes or searchTimeout passes.
 func (s *Source) doSearch(c protocol.Command) error {
+	began := s.stamp()
 	s.mu.Lock()
 	sess := s.sess
 	switch {
@@ -207,6 +213,7 @@ func (s *Source) doSearch(c protocol.Command) error {
 		return fmt.Errorf("spicetify: unknown search op %d", c.SearchOp)
 	}
 	s.keepLists(s.lib.items)
+	set.began, set.bumped = began, since(began)
 	if !s.spawn(func() { s.runSearch(sess, set, name, arg) }) {
 		set.status = searchFailed
 	}
@@ -218,11 +225,24 @@ func (s *Source) doSearch(c protocol.Command) error {
 // runSearch asks the extension and settles the set. A set the game has moved on
 // from is still settled (nothing reads it); one from an older connection is not.
 func (s *Source) runSearch(sess *session, set *resultSet, name string, arg any) {
+	tf := s.stamp()
 	r, err := s.exchange(sess, name, arg, searchTimeout)
+	fetched := since(tf)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sess != sess || set.status != searchLoading {
 		return
+	}
+	if s.tm != nil {
+		kind := "query"
+		switch {
+		case set.byArtist:
+			kind = "artist"
+		case set.suggest:
+			kind = "suggest"
+		}
+		s.tm.Begin("search").Word("kind", kind).Ms("ms", fetched).Int("rows", int64(len(r.search))).Bool("ok", err == nil && r.err == nil).
+			Ms("bumpMs", set.bumped).Ms("readyMs", since(set.began)).End()
 	}
 	if err != nil || r.err != nil || (set != s.search.cur && set != s.search.prev) {
 		// A set the game has moved past keeps none of its answer.
@@ -487,11 +507,22 @@ func (s *Source) searchSheetFor(set *resultSet, idx int) (sheet []byte, pending 
 		}
 		c := set.cells[first+n]
 		if c.state != cellDone {
+			s.sheetPending(sheetWaitKey{search: true, rev: set.rev, block: block})
 			return nil, true
 		}
 		cells[n] = c.cover
 	}
+	tb := s.stamp()
 	b := builtSheet{block: block, gen: set.cgen, data: art.Sheet(cells[:])}
+	if s.tm != nil {
+		n := 0
+		for _, it := range set.items[first:min(len(set.items), first+art.SheetCells)] {
+			if it.art {
+				n++
+			}
+		}
+		s.sheetBuilt(sheetWaitKey{search: true, rev: set.rev, block: block}, n, since(tb), len(b.data))
+	}
 	set.sheets = slices.DeleteFunc(set.sheets, func(o builtSheet) bool { return o.block == block })
 	set.sheets = append([]builtSheet{b}, set.sheets...)
 	if len(set.sheets) > maxBuiltSheets {
@@ -569,16 +600,28 @@ func (s *Source) fetchSearchCover(sess *session, set *resultSet, idx int) {
 	var cover, raw []byte
 	fromDisk := false
 	if it.ck != "" {
-		if r := disk.load(imageDiskKey, it.ck); r != nil {
-			if cover = art.PrepareCell(r); cover == nil {
+		tl := s.stamp()
+		r := disk.load(imageDiskKey, it.ck)
+		loaded := since(tl)
+		if r != nil {
+			td := s.stamp()
+			cover = art.PrepareCell(r)
+			s.coverEvent("search", "disk", loaded, since(td), cover != nil, len(r))
+			if cover == nil {
 				disk.remove(imageDiskKey, it.ck)
 			}
 			fromDisk = cover != nil
 		}
 	}
 	if cover == nil {
+		tf := s.stamp()
 		if r, err := s.exchange(sess, "cover", map[string]any{"uri": it.uri}, coverTimeout); err == nil && r.err == nil {
+			fetched := since(tf)
+			td := s.stamp()
 			cover, raw = art.PrepareCell(r.image), r.image
+			s.coverEvent("search", "page", fetched, since(td), cover != nil, len(raw))
+		} else {
+			s.coverEvent("search", "page", since(tf), 0, false, 0)
 		}
 	}
 	s.mu.Lock()

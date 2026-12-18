@@ -323,8 +323,13 @@ func (w *worker) updateCover(snap snapshot) {
 	if newTrack {
 		w.trackAt = w.coverReadAt
 	}
+	var fetched, prepared time.Duration
+	var size int
 	err := safely(func() error {
 		raw, err := fetchCover(w.cur)
+		if w.p.tm != nil {
+			fetched, size = time.Since(w.coverReadAt), len(raw)
+		}
 		if err != nil {
 			return err
 		}
@@ -332,11 +337,22 @@ func (w *worker) updateCover(snap snapshot) {
 		if !w.coverHeld || !bytes.Equal(raw, w.coverRaw) {
 			w.coverHeld, w.coverRaw, w.coverOut = true, raw, raw
 			if w.p.prepare != nil && raw != nil {
+				var tp time.Time
+				if w.p.tm != nil {
+					tp = time.Now()
+				}
 				w.coverOut = w.p.prepare(raw)
+				if w.p.tm != nil {
+					prepared = time.Since(tp)
+				}
 			}
 		}
 		return nil
 	})
+	if w.p.tm != nil {
+		w.p.tm.Begin("now").Word("step", "read").Bool("newTrack", newTrack).Ms("fetchMs", fetched).Ms("prepMs", prepared).
+			Ms("changeMs", time.Since(w.trackAt)).Int("bytes", int64(size)).Bool("ok", err == nil).End()
+	}
 	if err != nil {
 		w.cover.apply(key, nil, false)
 	} else {
