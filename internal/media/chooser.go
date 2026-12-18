@@ -274,6 +274,12 @@ func (c *chooser) SongCovers(req protocol.ListRequest, held func(string) bool) p
 	return AskSongCovers(c.active(), req, held)
 }
 
+// RowCovers asks the active player for the pictures of library or search
+// rows; a player without them answers ListNone.
+func (c *chooser) RowCovers(req protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+	return AskRowCovers(c.active(), req, held)
+}
+
 // lyricSource is the Spotify source that answers now when it can read lyrics.
 func (c *chooser) lyricSource() (LyricsSource, bool) {
 	p, _ := c.spotifySource()

@@ -205,3 +205,14 @@ func TestMergeOffersNoLyrics(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestMergeRowCoversIsTheConnections(t *testing.T) {
+	sys, _ := sysAndWeb()
+	web := &rowSrc{fakeSrc: newSrc()}
+	m := NewMerge(sys, web, nil)
+	t.Cleanup(func() { _ = m.Close() })
+	a := m.(RowCoverSource).RowCovers(rowReq, func(string) bool { return false })
+	if a.Status != protocol.ListOK || len(web.asked) != 1 || web.asked[0] != rowReq {
+		t.Fatalf("answer %+v, asked %+v", a, web.asked)
+	}
+}

@@ -340,6 +340,11 @@ func (l *Layer) SongCovers(r protocol.ListRequest, held func(string) bool) proto
 	return media.AskSongCovers(l.inner, r, held)
 }
 
+// RowCovers is the wrapped player's answer, or ListNone when it has none.
+func (l *Layer) RowCovers(r protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+	return media.AskRowCovers(l.inner, r, held)
+}
+
 // Close stops the fetches in flight and closes the wrapped player. Safe twice.
 func (l *Layer) Close() error {
 	l.mu.Lock()

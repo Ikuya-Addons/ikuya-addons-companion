@@ -569,3 +569,41 @@ func TestChooserWithWebTicksOnSystemChangeAndNudges(t *testing.T) {
 		}
 	}
 }
+
+// rowSrc is a fake source that names row pictures.
+type rowSrc struct {
+	*fakeSrc
+	asked []protocol.ListRequest
+	held  []bool
+}
+
+func (c *rowSrc) RowCovers(req protocol.ListRequest, held func(string) bool) protocol.RowCoverAnswer {
+	c.asked = append(c.asked, req)
+	c.held = append(c.held, held("k"))
+	return protocol.RowCoverAnswer{Status: protocol.ListOK, Rev: 3, Offset: req.Offset,
+		Rows: []protocol.SongPicture{{Key: "k"}}}
+}
+
+var rowReq = protocol.ListRequest{Kind: protocol.ListCovers, Rev: 3, Offset: 12}
+
+func TestChooserRowCoversAsksTheActivePlayer(t *testing.T) {
+	ext := &rowSrc{fakeSrc: newSrc()}
+	p := NewChooser(newSrc(), ext, func() bool { return true })
+	t.Cleanup(func() { _ = p.Close() })
+	s, ok := p.(RowCoverSource)
+	if !ok {
+		t.Fatal("the chooser does not offer row covers")
+	}
+	a := s.RowCovers(rowReq, func(string) bool { return true })
+	if a.Status != protocol.ListOK || len(a.Rows) != 1 || len(ext.asked) != 1 || ext.asked[0] != rowReq || !ext.held[0] {
+		t.Fatalf("answer %+v, asked %+v held %v", a, ext.asked, ext.held)
+	}
+	// A player without row pictures is answered none, echoing the offset.
+	q := NewChooser(newSrc(), newSrc(), func() bool { return true })
+	t.Cleanup(func() { _ = q.Close() })
+	if a := q.(RowCoverSource).RowCovers(rowReq, never); a.Status != protocol.ListNone || a.Offset != rowReq.Offset || len(a.Rows) != 0 {
+		t.Fatalf("answer %+v", a)
+	}
+}
+
+func never(string) bool { return false }

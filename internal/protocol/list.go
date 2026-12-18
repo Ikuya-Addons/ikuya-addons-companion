@@ -177,6 +177,11 @@ type SongCoverAnswer struct {
 	Rows         []SongPicture
 }
 
+// RowCoverAnswer is what a player says to a request for the pictures of
+// library or search rows: the same shape as a song-covers answer, one
+// SongPicture per row from the request's Offset; Item is not used.
+type RowCoverAnswer = SongCoverAnswer
+
 // LyricLine is one line of a track's lyrics. TimeMs is when it starts, 0 for
 // every line of unsynced lyrics.
 type LyricLine struct {
