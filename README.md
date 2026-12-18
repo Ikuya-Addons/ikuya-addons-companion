@@ -1,54 +1,55 @@
 # Ikuya Addons Companion
 
-A small program that runs in the Windows tray and lets World of Warcraft addons talk to the
-outside. Today it serves [WoWify](https://github.com/Ikuya-Addons/WoWify), a music player inside
-World of Warcraft: Forever. The in-game side, with screenshots and the list of commands, is in
-that repository. The companion is built to serve more than one addon; WoWify is the first.
+A small program that sits in the Windows tray and connects World of Warcraft addons to things
+outside the game.
+
+Right now it powers [WoWify](https://github.com/Ikuya-Addons/WoWify), a music player inside
+World of Warcraft: Forever. The WoWify page has the screenshots, the in-game commands and
+everything about the player itself. This page is about the tray program.
 
 **Not affiliated with Spotify or Blizzard Entertainment.**
 
 ## Contents
 
-- [Download and first start](#download-and-first-start)
-- [Why there is a companion](#why-there-is-a-companion)
+- [Setting it up](#setting-it-up)
+- [Why is there a second program?](#why-is-there-a-second-program)
 - [Is it safe for my account?](#is-it-safe-for-my-account)
-- [Spotify connections](#spotify-connections)
+- [Connecting Spotify](#connecting-spotify)
 - [Updates](#updates)
 - [Privacy](#privacy)
-- [Coming from wowify-companion.exe](#coming-from-wowify-companionexe)
-- [Building from source](#building-from-source)
-- [Third-party notices](#third-party-notices)
-- [Licence](#licence)
+- [For developers](#for-developers)
+- [Credits and licence](#credits-and-licence)
 
-## Download and first start
+## Setting it up
+
+You need World of Warcraft: Forever on Windows 10 or 11.
 
 1. Download `IkuyaAddonCompanion.exe` from the
    [latest release](https://github.com/Ikuya-Addons/ikuya-addons-companion/releases/latest) and start it.
-2. The first time, it opens a setup window and finds your game folder. Press `Install addon`.
-   If you would rather copy the addon into the game's `Interface\AddOns` folder yourself,
-   choose `I will install it myself` and the companion waits for it.
-3. Start the game. The companion and the addon find each other; you do not have to do
-   anything.
+2. It finds your game folder. Press `Install addon`.
+3. Start the game and type `/wowify`.
 
-After setup the companion lives in the tray. Click its icon to open the window again.
+That is all. The companion and the addon find each other by themselves. After setup the
+companion lives in the tray; click its icon to open its window again.
 
-You need World of Warcraft: Forever on Windows 10 or 11. The companion's window needs the
-Microsoft Edge WebView2 Runtime, which Windows 10 and 11 normally already have. The link to the
-game works without it.
+If you would rather copy the addon into `Interface\AddOns` yourself, choose
+`I will install it myself` in step 2.
 
-## Why there is a companion
+If the window does not open, you may be missing the Microsoft Edge WebView2 Runtime, which
+Windows 10 and 11 normally already have. The player in game works without it.
 
-A World of Warcraft addon cannot reach outside the game. It has no internet access, cannot see
-other programs, and cannot read or write files while you play. On its own it cannot know what
-Spotify is playing.
+## Why is there a second program?
 
-The companion sits in the tray and passes that information across. While the game is closed it
-does nothing and uses almost no memory or processor time.
+A World of Warcraft addon cannot reach outside the game. It has no internet access and cannot
+see other programs, so on its own it cannot know what Spotify is playing.
+
+The companion sits in the tray and passes that information to the addon. While the game is
+closed it does nothing.
 
 ## Is it safe for my account?
 
-The companion works the way streaming software and voice-chat overlays do: from outside the
-game. It:
+The companion works from outside the game, the way streaming software and voice-chat overlays
+do. It:
 
 - never reads or changes the game's memory, and never injects anything into the game;
 - never sends keystrokes, mouse clicks or chat messages to the game;
@@ -56,108 +57,75 @@ game. It:
 - only looks at a small strip of pixels in the corner of the game window, which the addon
   draws for it, and only writes files inside WoWify's own addon folders.
 
-## Spotify connections
+## Connecting Spotify
 
-The window's Spotify page has one dropdown, "How WoWify connects", with three choices. Only the
-one you pick is used. Picking another turns the first off and removes nothing.
+Without a connection, WoWify still shows the song title and can play, pause and skip in any
+music app. Lyrics, the queue, playlists, search and listen along need a connection to Spotify.
+You pick one on the window's Spotify page. There are three, and you can switch at any time.
 
-- **Native** (the default). Nothing to install and no sign-in. Press Connect once. The
-  companion then starts Spotify itself, and restarts a Spotify that is already open. A Spotify
-  opened this way closes when the companion closes. No Spotify file is changed, but this
-  controls the Spotify app in a way Spotify's terms do not allow.
-- **Spicetify.** For people who use [Spicetify](https://spicetify.app) or want to. The page can
-  install Spicetify and the WoWify extension, and remove them again. Spicetify modifies the
-  Spotify app, which Spotify's terms do not allow.
+- **Native** (the default). Nothing to install and no sign-in. Press Connect once. From then on
+  the companion starts Spotify for you, and Spotify closes when the companion closes.
+- **Spicetify.** For people who use [Spicetify](https://spicetify.app) or want to. The
+  companion can install it for you, and remove it again. After it is installed, open your
+  profile menu in Spotify, choose WoWify, and type the code the companion shows. You do this
+  once.
 - **Spotify Dev App.** For Spotify Premium. You register a small app of your own with Spotify
-  (the page walks you through it, about five minutes) and sign in. The Spotify app is left
-  alone. It has fewer features: no queue editing, and lyrics only when online lyrics are on.
+  (the page walks you through it, about five minutes) and sign in. It leaves the Spotify app
+  alone, but does less: you cannot edit the queue, and lyrics only show with Online lyrics
+  turned on.
 
-None of the three is required, and which one you use is up to you. Without one, the Windows
-media controls still give the song's title and play, pause and skip in any music app.
-
-The full description, including how to set up Spicetify mode, is in the
-[WoWify README](https://github.com/Ikuya-Addons/WoWify#spotify-extras-optional). The scripts that
-run inside Spotify are in [`spicetify/`](spicetify/README.md), with what they send and where.
+A word of honesty: Native controls the Spotify app, and Spicetify modifies it. Spotify's terms
+do not allow either. Spotify Dev App is the one that stays inside Spotify's rules. Which you
+use is up to you.
 
 ## Updates
 
-The companion checks for an update when it starts and then once a day. Each check is one
-anonymous request to GitHub. You can also check from the Updates page.
+The companion looks for updates when it starts and once a day. Its Updates page shows two
+rows, one for the companion and one for the addon, each with its own `Update` button.
 
-The Updates page has two rows: the companion and the WoWify addon. A row shows what is installed
-and whether a newer version is out. It has its own button (`Install` or `Update`) and its own
-switch that lets that part update by itself. Both switches are off by default. `Update all`
-runs every part that has an update, one after another, and stops at the first one that fails.
-
-The companion looks for its own releases in `Ikuya-Addons/ikuya-addons-companion` and for the addon's in
-`Ikuya-Addons/WoWify`. The two have their own version numbers, which have nothing to do with
-each other. Nothing is installed from a release unless its signed `checksums.txt` is valid.
-
-The companion changes the addon only when you press its button or when its switch is on. An
-addon updates by itself only while the game is closed. The companion's own update also waits
-until nothing is playing.
+- Nothing updates by itself unless you turn on the switch on its row. Both are off to begin
+  with.
+- With the switch on, the addon updates only while the game is closed, and the companion only
+  while nothing is playing.
+- Every download is checked against a signature before it is installed. A file that does not
+  match is thrown away.
 
 ## Privacy
 
-The companion has no accounts and collects nothing. These are all the places it can contact:
+The companion has no accounts and collects nothing. It can contact only these:
 
-- **GitHub**, always: to look for and download updates of the companion and the addon, without
-  signing in. If you install or update Spicetify from the companion, its files come from GitHub
-  too.
-- **lrclib.net**, only while **Online lyrics** is on (off by default): when Spotify has no
-  lyrics for a song, the companion looks it up there, sending the song's title, artist, album
-  and length.
-- **Spotify**, only in **Spotify Dev App** mode, after you connect your account: the companion
-  talks to Spotify as you and fetches cover pictures from Spotify. The sign-in is kept in the
+- **GitHub**, to look for and download updates. No sign-in. If you install Spicetify from the
+  companion, its files come from GitHub too.
+- **lrclib.net**, only if you turn on **Online lyrics** (off by default). When Spotify has no
+  lyrics for a song, the companion looks them up there by the song's title, artist, album and
+  length.
+- **Spotify**, only with **Spotify Dev App**, after you sign in. The sign-in is kept in the
   Windows Credential Manager and removed when you disconnect.
 
-Nothing else is contacted. The Native and Spicetify connections are links between two programs
-on your own PC and are off unless you turn them on.
+Native and Spicetify are connections between two programs on your own PC. With Spicetify, the
+WoWify extension reads what is playing, your queue and your playlists so the game can show
+them, and sends them only to the companion. What it sends is listed in
+[`spicetify/`](spicetify/README.md).
 
-The companion keeps a small settings file and a log on your own PC, under
-`%APPDATA%\IkuyaAddonCompanion`. When it shows pictures from Spotify, in any of the three
-modes, it also keeps a folder there (`covers`, never more than 24 MB) of playlist, album and
-song pictures so they show sooner next time. The pictures used least recently are deleted when
-the folder is full, and a picture not used for 30 days is deleted too. **Keep pictures on this
-PC** in the companion's settings turns this off and deletes the folder.
+On your PC the companion keeps its settings, a log, and a folder of cover pictures (at most
+24 MB) so they show sooner next time. They are in `%APPDATA%\IkuyaAddonCompanion`. **Keep
+pictures on this PC** in the settings turns the picture folder off and deletes it.
 
-## Coming from wowify-companion.exe
+## For developers
 
-Older versions were called `wowify-companion.exe`. Version 0.1.6 and older cannot update
-themselves to this program. Download `IkuyaAddonCompanion.exe` once, by hand, and start it.
-Your settings, autostart and Spotify sign-in carry over: an older `%APPDATA%\WoWify` folder is
-moved to `%APPDATA%\IkuyaAddonCompanion` once, by itself, and an older autostart value named
-`WoWify` is replaced once. A copy installed under an older name keeps its file name and is
-updated in place.
-
-## Building from source
-
-You need Go 1.26. The program is Windows only and uses no cgo and no DLL. From the root of this
-repository:
+Players can skip this part. The program is Windows only and needs Go 1.26 to build:
 
 ```
 go build -ldflags "-s -w -H=windowsgui" -o dist/IkuyaAddonCompanion.exe ./cmd/companion
 go vet ./... && go test ./...
-golangci-lint run ./...
-node --test "spicetify/*.test.js"
 ```
 
-The scripts in `spicetify/` are the sources; the program embeds copies. After editing one, run
-`powershell -NoProfile -File tools/sync-extension.ps1`, and the Go tests compare the copies.
+The rest of what a contributor needs is in [CLAUDE.md](CLAUDE.md).
 
-A release build also sets `version.Version`, `update.Repo`, `update.AddonRepo` and
-`update.SigningKey` with `-X`. That is done by the release workflow, not by hand.
+## Credits and licence
 
-The Lua specs of the WoWify repository read the protocol test vectors from
-`internal/protocol/testdata/golden.json` here, so the two repositories are checked out side by
-side when those are run.
-
-## Third-party notices
+The companion is free for your own use. You may not sell it or redistribute it, changed or
+unchanged. The full terms are in [LICENSE](LICENSE).
 
 The background effect in the companion window is adapted from the NoiseField component by
 BAGHERIFarzad (fb-components), used under the MIT licence.
-
-## Licence
-
-The companion is under the same terms as WoWify: free for your own use, and you may not sell it
-or redistribute it, changed or unchanged. The full terms are in the [LICENSE](LICENSE) file.
